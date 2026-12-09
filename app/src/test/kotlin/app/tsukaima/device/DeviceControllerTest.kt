@@ -1,0 +1,237 @@
+package app.tsukaima.device
+
+import app.tsukaima.data.api.HermesJson
+import app.tsukaima.domain.device.DeviceChoice
+import app.tsukaima.domain.device.HealthBucket
+import app.tsukaima.domain.device.HealthLogEntry
+import app.tsukaima.domain.device.HealthMetric
+import app.tsukaima.domain.device.HealthSample
+import app.tsukaima.domain.device.HealthSource
+import app.tsukaima.domain.device.HealthStat
+import app.tsukaima.domain.device.SleepNight
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZonedDateTime
+
+/** The phone access flow, with the request shapes recorded from Hermes Mobile 2.0.3 on 2026-12-09. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class DeviceControllerTest {
+    private fun obj(s: String) = HermesJson.parseToJsonElement(s).jsonObject
+
+    private class Api : DeviceApi {
+        val registrations = mutableListOf<JsonObject>()
+        val queue = ArrayDeque<JsonObject>()
+        val completed = mutableListOf<Triple<String, String, JsonObject>>()
+        var claims = 0
+        var failRegister: Exception? = null
+        override suspend fun register(deviceId: String, registration: JsonObject) {
+            failRegister?.let { throw it }
+            registrations += registration
+        }
+        override suspend fun claim(deviceId: String, token: String): List<JsonObject> {
+            claims++
+            return listOfNotNull(queue.removeFirstOrNull())
+        }
+        override suspend fun complete(deviceId: String, token: String, requestId: String, lease: String, result: JsonObject) {
+            completed += Triple(requestId, lease, result)
+        }
+    }
+
+    private class Store(var state: DeviceState = DeviceState("tsukaima-test", "t".repeat(48))) : DeviceStore {
+        override fun load() = state
+        override fun save(state: DeviceState) { this.state = state }
+    }
+
+    private class Health(var read: Set<HealthMetric> = setOf(HealthMetric.Steps, HealthMetric.Weight), var write: Set<HealthMetric> = setOf(HealthMetric.Weight)) : HealthAccess {
+        var logged = 0
+        override suspend fun granted() = read to write
+        override val source = object : HealthSource {
+            override suspend fun totals(metric: HealthMetric, buckets: List<HealthBucket>) = buckets.map { 8123.0 }
+            override suspend fun stats(metric: HealthMetric, buckets: List<HealthBucket>) = buckets.map<HealthBucket, HealthStat?> { null }
+            override suspend fun latest(metric: HealthMetric, start: Instant, end: Instant): HealthSample? = null
+            override suspend fun nights(start: Instant, end: Instant) = emptyList<SleepNight>()
+            override suspend fun log(entries: List<HealthLogEntry>, at: ZonedDateTime) { logged += entries.size }
+        }
+    }
+
+    private fun request(id: String, operation: String, arguments: String, lease: String = "f97fec53be08407e8de651e57e9b1695", expires: Double = 1_796_780_254.5) =
+        obj("""{"id":"$id","profile":"default","device_id":"tsukaima-test","operation":"$operation","arguments":$arguments,"status":"running","created_at":1796779954.5,"expires_at":$expires,"result":null,"lease":"$lease"}""")
+
+    private val steps = """{"end":"2026-12-02T00:00:00+01:00","interval":"day","metrics":["steps"],"start":"2026-12-01T00:00:00+01:00"}"""
+    private val weight = """{"date":"2026-12-09T02:33:35+01:00","entries":[{"metric":"weight","value":78.4}]}"""
+
+    private class Rig(scope: TestScope, val api: Api = Api(), val store: Store = Store(), val health: Health = Health()) {
+        val toasts = mutableListOf<String>()
+        var now = 1_796_780_000_000L // 2026-12-09 02:33 in Warsaw
+        var active = true
+        val controller = DeviceController(
+            api, store, health, scope.backgroundScope, deviceName = { "samsung SM-F971B" }, active = { active },
+            toast = { toasts += it }, clock = { now }, zone = { ZoneId.of("Europe/Warsaw") },
+        )
+    }
+
+    @Test
+    fun turningHealthOnRegistersWhatHealthConnectGrants() = runTest {
+        val rig = Rig(this)
+        assertTrue(rig.controller.setHealthEnabled(true))
+        val sent = rig.api.registrations.single()
+        assertEquals("samsung SM-F971B", sent["name"]!!.jsonPrimitive.content)
+        assertEquals(listOf("health.read", "health.write"), sent["grants"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(rig.store.state.token, sent["token"]!!.jsonPrimitive.content)
+        val scope = sent["scope"]!!.jsonObject
+        assertEquals(listOf("steps", "weight"), scope["health_metrics"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(listOf("weight"), scope["health_write_metrics"]!!.jsonArray.map { it.jsonPrimitive.content })
+        assertEquals(setOf("calendar_ids", "calendars", "health_metrics", "health_write_metrics", "contact_fields"), scope.keys)
+        assertTrue(rig.store.state.healthEnabled && rig.controller.state.value.healthEnabled)
+
+        // Off: Hermes is told the phone shares nothing.
+        assertFalse(rig.controller.setHealthEnabled(false))
+        assertEquals(0, rig.api.registrations.last()["grants"]!!.jsonArray.size)
+        assertFalse(rig.store.state.healthEnabled)
+    }
+
+    @Test
+    fun healthStaysOffWithNothingGrantedOrNoPlugin() = runTest {
+        val none = Rig(this, health = Health(read = emptySet(), write = emptySet()))
+        assertFalse(none.controller.setHealthEnabled(true))
+        assertEquals(0, none.api.registrations.size)
+        assertEquals(listOf("Health Connect shares nothing with Tsukaima yet"), none.toasts)
+
+        val noPlugin = Rig(this, api = Api().apply { failRegister = java.io.IOException("HTTP 404") })
+        assertFalse(noPlugin.controller.setHealthEnabled(true))
+        assertEquals(listOf("This Hermes has no Hermes Mobile plugin"), noPlugin.toasts)
+        assertFalse(noPlugin.store.state.healthEnabled)
+    }
+
+    @Test
+    fun aRequestWaitsOnACardAndAllowOnceAnswersIt() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), healthEnabled = true)))
+        rig.api.queue += request("r1", "health.summary", steps)
+        rig.controller.start()
+        runCurrent()
+        val prompt = rig.controller.state.value.prompt!!
+        assertEquals("Hermes wants your health data", prompt.title)
+        assertEquals(listOf("Steps"), prompt.chips)
+        assertEquals(0, rig.api.completed.size)
+        // While a card is open nothing more is claimed.
+        val claims = rig.api.claims
+        advanceTimeBy(25_000)
+        assertEquals(claims, rig.api.claims)
+
+        rig.controller.answer(DeviceChoice.Once)
+        runCurrent()
+        assertNull(rig.controller.state.value.prompt)
+        val (id, lease, result) = rig.api.completed.single()
+        assertEquals("r1" to "f97fec53be08407e8de651e57e9b1695", id to lease)
+        assertEquals("succeeded", result["status"]!!.jsonPrimitive.content)
+        assertEquals(8123, result["data"]!!.jsonObject["metrics"]!!.jsonObject["steps"]!!.jsonObject["total"]!!.jsonPrimitive.content.toInt())
+        assertTrue(result["observed_at"]!!.jsonPrimitive.content.startsWith("2026-12-09T"))
+
+        // Once covers nothing later: the same request asks again.
+        rig.api.queue += request("r2", "health.summary", steps)
+        advanceTimeBy(3_000)
+        assertEquals("r2", rig.controller.state.value.prompt!!.request.id)
+    }
+
+    @Test
+    fun alwaysIsKeptAndAnswersTheNextRequestUnasked() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), healthEnabled = true)))
+        rig.api.queue += request("r1", "health.log", weight)
+        rig.controller.start()
+        runCurrent()
+        assertEquals("Hermes wants to log health data", rig.controller.state.value.prompt!!.title)
+        rig.controller.answer(DeviceChoice.Always)
+        runCurrent()
+        assertEquals(1, rig.health.logged)
+        assertEquals(setOf("health.write:weight"), rig.store.state.always)
+        assertEquals(setOf("health.write:weight"), rig.controller.state.value.always)
+
+        rig.api.queue += request("r2", "health.log", weight)
+        advanceTimeBy(3_000)
+        assertNull("no card", rig.controller.state.value.prompt)
+        assertEquals(listOf("r1", "r2"), rig.api.completed.map { it.first })
+        assertEquals(2, rig.health.logged)
+
+        // Reading is asked separately, and "Ask again" takes the grant back.
+        rig.api.queue += request("r3", "health.summary", steps)
+        advanceTimeBy(3_000)
+        assertEquals("r3", rig.controller.state.value.prompt!!.request.id)
+        rig.controller.answer(DeviceChoice.Deny)
+        runCurrent()
+        rig.controller.forget("health.write:weight")
+        assertTrue(rig.store.state.always.isEmpty())
+        rig.api.queue += request("r4", "health.log", weight)
+        advanceTimeBy(3_000)
+        assertEquals("r4", rig.controller.state.value.prompt!!.request.id)
+    }
+
+    @Test
+    fun denyAndUnservableRequestsAnswerFailedAndNothingRuns() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), healthEnabled = true)))
+        rig.api.queue += request("r1", "health.log", weight)
+        rig.controller.start()
+        runCurrent()
+        rig.controller.answer(DeviceChoice.Deny)
+        runCurrent()
+        val denied = rig.api.completed.single().third
+        assertEquals("failed", denied["status"]!!.jsonPrimitive.content)
+        assertEquals("The user declined this request on the phone.", denied["error"]!!.jsonPrimitive.content)
+        assertEquals(0, rig.health.logged)
+
+        // An operation this app does not have, and a category that is not shared: refused without a card.
+        rig.api.queue += request("r2", "calendar.events", "{}")
+        advanceTimeBy(3_000)
+        rig.api.queue += request("r3", "health.summary", """{"start":"2026-12-01T00:00:00+01:00","end":"2026-12-02T00:00:00+01:00","metrics":["sleep"]}""")
+        advanceTimeBy(3_000)
+        assertNull(rig.controller.state.value.prompt)
+        assertEquals(listOf("failed", "failed", "failed"), rig.api.completed.map { it.third["status"]!!.jsonPrimitive.content })
+        assertTrue(rig.api.completed[1].third["error"]!!.jsonPrimitive.content.contains("calendar.events"))
+    }
+
+    @Test
+    fun aLateAnswerIsPostedUnderAFreshLease() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), healthEnabled = true)))
+        rig.api.queue += request("r1", "health.summary", steps, lease = "a".repeat(32))
+        rig.controller.start()
+        runCurrent()
+        // The user answers a minute later: the 35 s lease is gone, the plugin hands the request out again.
+        rig.now += 60_000
+        rig.api.queue += request("r1", "health.summary", steps, lease = "b".repeat(32))
+        rig.controller.answer(DeviceChoice.Once)
+        runCurrent()
+        assertEquals("r1" to "b".repeat(32), rig.api.completed.single().let { it.first to it.second })
+    }
+
+    @Test
+    fun nothingIsClaimedWhileTheAppIsAwayOrHealthIsOff() = runTest {
+        val away = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), healthEnabled = true)))
+        away.active = false
+        away.controller.start()
+        advanceTimeBy(60_000)
+        assertEquals(0, away.api.claims)
+        away.active = true
+        away.controller.poke()
+        runCurrent()
+        assertTrue("claimed once the app is back", away.api.claims >= 1)
+
+        val off = Rig(this)
+        off.controller.start()
+        off.controller.poke()
+        advanceTimeBy(60_000)
+        assertEquals(0, off.api.claims)
+    }
+}

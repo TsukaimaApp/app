@@ -1,5 +1,7 @@
 package app.tsukaima.ui.chat
 
+import app.tsukaima.device.DeviceController
+import app.tsukaima.ui.chat.components.PhoneAccessCard
 import app.tsukaima.ui.chat.components.AudioPlayback
 import app.tsukaima.ui.chat.components.RecordingBar
 import app.tsukaima.domain.chat.LocationText
@@ -239,8 +241,11 @@ fun ChatScreen(
     onOpenSession: (String) -> Unit = {},
     /** Open with voice mode starting (the Voice shortcut, the widget's mic): once, not again after a rotation. */
     startVoice: Boolean = false,
+    /** Phone access: its open request shows as a card above the composer, whichever chat is open. */
+    devices: DeviceController? = null,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    val phonePrompt = devices?.state?.collectAsStateWithLifecycle()?.value?.prompt
     // While resumed, this chat's live session is "on screen": its approvals show here, not as notifications.
     val live = state.chat.liveSessionId
     if (visibleSession != null) {
@@ -333,6 +338,7 @@ fun ChatScreen(
         showMenu = showMenu,
         onDrawer = onMenu,
         onStatus = onStatus,
+        aboveComposer = { if (phonePrompt != null && devices != null) PhoneAccessCard(phonePrompt, devices::answer) },
         actions = ChatActions(
             onInput = vm::setInput,
             onSend = vm::send,
@@ -469,6 +475,8 @@ fun ChatContent(
     onStatus: () -> Unit,
     actions: ChatActions,
     listState: LazyListState = rememberLazyListState(),
+    /** Shown right above the composer: the phone access card while Hermes waits for one. */
+    aboveComposer: @Composable () -> Unit = {},
 ) {
     val search = remember { ChatSearchState() }
     val overflow = overflowItems(state, actions, onSearch = { search.open = true })
@@ -511,7 +519,7 @@ fun ChatContent(
                 },
             )
         } else {
-            ChatColumn(state, showMenu, onDrawer, onStatus, actions, listState, overflow, composerFocus, search)
+            ChatColumn(state, showMenu, onDrawer, onStatus, actions, listState, overflow, composerFocus, search, aboveComposer)
         }
     }
     ChatSheets(state, actions, overflow)
@@ -528,6 +536,7 @@ private fun ChatColumn(
     overflow: List<MenuItem>,
     composerFocus: FocusRequester,
     search: ChatSearchState,
+    aboveComposer: @Composable () -> Unit,
 ) {
     val colors = MaterialTheme.tsukaima
     val found = remember(state.chat.items, search.query, search.open) { if (search.open) ChatSearch.matches(state.chat.items, search.query) else emptyList() }
@@ -602,6 +611,7 @@ private fun ChatColumn(
         if (state.archived) ArchivedBanner(onUnarchive = actions.onUnarchive)
         state.recordingSince?.let { RecordingBar(it, onStop = actions.onRecordStop, onCancel = actions.onRecordCancel) }
         CommandSuggestions(state.commandMatches, onPick = { actions.onInput(it.name + " ") })
+        aboveComposer()
         Composer(
             value = state.input,
             onValueChange = actions.onInput,

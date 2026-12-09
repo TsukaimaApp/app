@@ -1,6 +1,14 @@
 package app.tsukaima.di
 
 import android.content.Context
+import android.os.Build
+import app.tsukaima.device.DeviceApi
+import app.tsukaima.device.DeviceController
+import app.tsukaima.device.HealthConnectAccess
+import app.tsukaima.device.PrefsDeviceStore
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import android.os.LocaleList
 import android.os.SystemClock
 import android.util.Log
@@ -279,6 +287,28 @@ class AppContainer(context: Context) {
     /** True while some activity is started (ProcessLifecycle STARTED); written by [background]. */
     val inForeground = MutableStateFlow(false)
 
+    /** Health Connect on this phone, for [devices] and the Settings switch. */
+    val healthAccess = HealthConnectAccess(appContext)
+
+    /**
+     * Phone access: answers the agent's `mobile_*` tools (the Hermes Mobile plugin) from this phone, each request
+     * confirmed on a card. It claims requests only while the app is in front and connected.
+     */
+    val devices = DeviceController(
+        api = object : DeviceApi {
+            override suspend fun register(deviceId: String, registration: JsonObject) = api.registerDevice(deviceId, registration)
+            override suspend fun claim(deviceId: String, token: String) = api.claimDeviceRequests(deviceId, token)
+            override suspend fun complete(deviceId: String, token: String, requestId: String, lease: String, result: JsonObject) =
+                api.completeDeviceRequest(deviceId, token, requestId, lease, result)
+        },
+        store = PrefsDeviceStore(appContext),
+        health = healthAccess,
+        scope = appScope,
+        deviceName = { listOf(Build.MANUFACTURER, Build.MODEL).filter { it.isNotBlank() }.joinToString(" ") },
+        active = { inForeground.value && gateway.state.value == ConnectionState.Connected },
+        toast = { toastState.show(it) },
+    )
+
     /** A notification asked to open a screen (`chat` / `settings`); the shell navigates and clears it. */
     val openScreen = MutableStateFlow<OpenScreen?>(null)
 
@@ -376,6 +406,13 @@ class AppContainer(context: Context) {
         }
         // A live voice session ended in the background: the hand-off it kept may no longer be allowed.
         appScope.launch { liveVoiceOpen.drop(1).collect { background.reevaluate() } }
+        // The agent started one of the Hermes Mobile plugin's tools: its request for this phone is waiting now.
+        appScope.launch {
+            gateway.events.collect { event ->
+                if (event.type == "tool.start" && (event.payload["name"] as? JsonPrimitive)?.contentOrNull?.startsWith("mobile_") == true) devices.poke()
+            }
+        }
+        devices.start()
     }
 
     /**

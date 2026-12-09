@@ -613,6 +613,39 @@ class HermesApi(
         call(newRequest(method, path, effectiveBody, true, true, emptyArray(), segments)) { }
     }
 
+    // ---- phone access: the Hermes Mobile plugin's device routes (docs/protocol/README.md, v0.17.0) ----
+
+    /** `GET …/setup`: the plugin's protocol and state. A Hermes without the plugin answers 404 ([ApiException]). */
+    suspend fun deviceSetup(): JsonObject = call(deviceRequest("GET", null, null)) { HermesJson.parseToJsonElement(it).jsonObject }
+
+    /** `PUT …/devices/{id}`: saves this phone's grants and scope for the profile ([registration], with its token). */
+    suspend fun registerDevice(deviceId: String, registration: JsonObject) {
+        call(deviceRequest("PUT", registration, null, "devices", deviceId)) { }
+    }
+
+    /** `POST …/devices/{id}/pending`: claims up to four waiting requests, each under a new 35 s lease. */
+    suspend fun claimDeviceRequests(deviceId: String, token: String): List<JsonObject> =
+        call(deviceRequest("POST", EMPTY_BODY, token, "devices", deviceId, "pending")) { text ->
+            HermesJson.parseToJsonElement(text).jsonObject["requests"]?.jsonArray.orEmpty().mapNotNull { it as? JsonObject }
+        }
+
+    /** `POST …/devices/{id}/results/{request}`: answers a claimed request under its [lease]. A repeat is a no-op. */
+    suspend fun completeDeviceRequest(deviceId: String, token: String, requestId: String, lease: String, result: JsonObject) {
+        val body = buildJsonObject {
+            put("lease", lease)
+            put("result", result)
+        }
+        call(deviceRequest("POST", body, token, "devices", deviceId, "results", requestId)) { }
+    }
+
+    private fun deviceRequest(method: String, body: JsonObject?, token: String?, vararg segments: String): Request {
+        val path = if (segments.isEmpty()) "$DEVICE_PLUGIN/setup" else DEVICE_PLUGIN
+        val builder = Request.Builder().url(url(path, managed = true, segments = segments))
+        builder.method(method, body?.let { HermesJson.encodeToString(JsonObject.serializer(), it).toRequestBody(JSON) })
+        token?.let { builder.header("X-Hermes-Mobile-Device-Token", it) }
+        return builder.build()
+    }
+
     private suspend fun <T> call(request: Request, decode: (String) -> T): T =
         withContext(Dispatchers.IO) { client.newCall(request).execute().use { decode(request, it, decode) } }
 
@@ -721,6 +754,7 @@ class HermesApi(
         const val MEDIA_MAX_IMAGE_BYTES = 25L * 1024 * 1024
 
         private const val SESSION_COOKIE = "hermes_session_at"
+        private const val DEVICE_PLUGIN = "api/plugins/hermes-mobile-app-connector"
         private val DISPOSITION_PARAM = Regex(""";\s*([^=;\s]+)\s*=\s*(\"((?:[^\"\\]|\\.)*)\"|[^;]*)""")
         private val QUOTED_PAIR = Regex("""\\(.)""")
         private val COOKIE_PREFIXES = listOf("", "__Host-", "__Secure-")

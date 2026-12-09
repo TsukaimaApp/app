@@ -386,3 +386,26 @@ Hermes 1.0 (2026-12-08) runs dashboard chats in the gateway by default. Rulings:
   the app sends the cookies back, stored in the one credential slot behind a `cookie:` prefix. The 401 → password
   re-login path is unchanged.
 - **Not done:** the official mobile connector plugin (push relay, device tools) is a feature question for the user.
+
+## v0.17.0
+
+Phone access through the official Hermes Mobile plugin; the user chose Health Connect first, card style A (design
+canvas "Tsukaima 0.17 phone access"), a Settings switch, and a confirmation for every request.
+
+- **The card sits above the composer, not in the transcript.** A device request carries no session id, so it belongs
+  to no chat; above the composer it shows in whichever chat is open and needs no reducer state.
+- **Requests are claimed only in front.** A card needs someone to see it, and a claim starts a 35 s lease. Claiming
+  in the background would burn leases nobody answers. Without push there is no wake, so a request made while the app
+  is closed waits for it to be opened (five minutes at most).
+- **A late answer is posted under a fresh lease**: the request is claimed again once the old lease lapsed.
+- **Grants are per kind of data and per direction** (`health.read:steps`, `health.write:weight`). "Always" for a
+  weight entry does not allow reading sleep. "This session" is the app's process lifetime: a device request names no
+  chat to tie it to.
+- **What Health Connect grants is what Hermes is told.** The switch has no category list of its own: Health Connect's
+  permission screen is the list, and the registration mirrors it each time.
+- **Aggregation by Health Connect**, one call per bucket: it counts overlapping sources once. Simple and correct
+  first; one grouped call per category is the optimisation if long ranges prove slow.
+- **Ten categories first**, the ones with a clear Health Connect record and unit. Unknown ones are left out of the
+  answer, as the plugin says unshared categories are.
+- **Not verified:** Health Connect itself (no device here), and the answer shape against the official app.
+

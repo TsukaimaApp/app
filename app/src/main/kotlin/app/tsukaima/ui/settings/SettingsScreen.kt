@@ -1,5 +1,10 @@
 package app.tsukaima.ui.settings
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.health.connect.client.HealthConnectClient
+import androidx.health.connect.client.PermissionController
+import app.tsukaima.device.HealthConnectAccess
+import app.tsukaima.domain.device.DevicePrompts
 import app.tsukaima.security.AppLock
 import app.tsukaima.ui.theme.TsukaimaShapes
 import app.tsukaima.diagnostics.Diagnostics
@@ -134,6 +139,10 @@ class SettingsActions(
     val onSaveReport: () -> Unit = {},
     /** The crash banner's "Save": the same, then forget the crash. */
     val onSaveCrashReport: () -> Unit = {},
+    /** The Health switch of Phone access (turning it on asks Health Connect first). */
+    val onHealth: (Boolean) -> Unit = {},
+    /** "Ask again" beside an always-allowed kind of phone request. */
+    val onForgetPhoneGrant: (String) -> Unit = {},
     /** The crash banner's "Dismiss". */
     val onDismissCrash: () -> Unit = {},
     val onAskSignOut: (Boolean) -> Unit = {},
@@ -150,6 +159,9 @@ fun SettingsScreen(
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val healthAvailable = remember(context) { HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE }
+    // Health Connect's own screen picks what is shared; whatever it grants is what Hermes is told.
+    val healthPermissions = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { vm.setHealth(true) }
     val roleManager = remember(context) { context.getSystemService(RoleManager::class.java) }
     // Re-read on every resume: the user picks the assistant in the system's settings and comes back.
     LifecycleResumeEffect(roleManager) {
@@ -209,6 +221,14 @@ fun SettingsScreen(
             onTheme = vm::setTheme,
             onMaterialYou = vm::setMaterialYou,
             onSimulateOffline = vm::setSimulateOffline,
+            onHealth = { on ->
+                when {
+                    !on -> vm.setHealth(false)
+                    !healthAvailable -> vm.healthConnectUnavailable()
+                    else -> runCatching { healthPermissions.launch(HealthConnectAccess.permissions()) }.onFailure { vm.healthConnectUnavailable() }
+                }
+            },
+            onForgetPhoneGrant = vm::forgetPhoneGrant,
             onReportProblem = { vm.reportProblem() },
             onReportCrash = { vm.reportProblem(fromCrash = true) },
             onSaveReport = { vm.saveReportFile() },
@@ -352,6 +372,7 @@ enum class SettingsPage(val title: String, val icon: IconName, val hermes: Boole
     Pairing("Pairing", IconName.Link, true),
     Notifications("Notifications", IconName.Notifications, false),
     Voice("Voice", IconName.GraphicEq, false),
+    Phone("Phone access", IconName.MonitorHeart, false),
     Offline("Offline", IconName.CloudOff, false),
     Lock("App lock", IconName.Lock, false),
     Appearance("Appearance", IconName.Palette, false),
@@ -384,6 +405,7 @@ internal fun settingsSummary(page: SettingsPage, s: SettingsUiState): String = w
         }
     }
     SettingsPage.Voice -> (if (s.voiceProcessing == VoiceProcessing.Server) "On Hermes" else PHONE_PROCESSING) + " · Live voice " + if (s.liveVoice) "on" else "off"
+    SettingsPage.Phone -> if (!s.phone.healthEnabled) "Off" else "Health: " + (s.phone.read + s.phone.write).size.let { n -> if (n == 0) "on" else "$n ${if (n == 1) "category" else "categories"} shared" }
     SettingsPage.Offline -> if (s.offlineSendMinutes == 0) "Offline messages stay drafts" else "Send within ${offlineSendLabel(s.offlineSendMinutes).lowercase()}"
     SettingsPage.Lock -> if (s.appLock) "On · locks ${AppLock.waitLabel(s.appLockAfterSeconds).lowercase()}" else "Off"
     SettingsPage.Appearance -> when (s.theme) {
@@ -637,6 +659,37 @@ private fun SettingsPageBody(
                     modifier = Modifier.bleed(12.dp),
                 )
             }
+            }
+            SettingsPage.Phone -> {
+                Section(null, hint = "What Hermes may ask this phone for, through the Hermes Mobile plugin on your Hermes. Everything is off until you turn it on, and Hermes still asks in the chat each time unless you tell it otherwise there.") {
+                    Column(Modifier.bleed(12.dp)) {
+                        val shared = state.phone.read.map { it.label } + state.phone.write.map { "log ${it.label.lowercase()}" }
+                        TsukaimaRow(
+                            title = "Health",
+                            subtitle = when {
+                                state.phoneBusy -> "Telling Hermes…"
+                                !state.phone.healthEnabled -> "Read and log Health Connect data"
+                                shared.isEmpty() -> "On"
+                                else -> shared.joinToString(", ")
+                            },
+                            leading = IconName.MonitorHeart,
+                            trailing = { TsukaimaSwitch(state.phone.healthEnabled, { if (!state.phoneBusy) actions.onHealth(it) }) },
+                            onClick = { if (!state.phoneBusy) actions.onHealth(!state.phone.healthEnabled) },
+                        )
+                    }
+                }
+                if (state.phone.always.isNotEmpty()) {
+                    Section("Always allowed", hint = "Hermes gets these without asking. Ask again makes it ask in the chat once more.") {
+                        Column(Modifier.bleed(12.dp)) {
+                            state.phone.always.sorted().forEach { key ->
+                                TsukaimaRow(
+                                    title = DevicePrompts.grantLabel(key),
+                                    trailing = { GhostButton("Ask again", { actions.onForgetPhoneGrant(key) }, size = ButtonSize.Sm) },
+                                )
+                            }
+                        }
+                    }
+                }
             }
             SettingsPage.Lock -> {
                 val secure = AppLock.deviceSecure(LocalContext.current)

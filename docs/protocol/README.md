@@ -705,5 +705,33 @@ with `session.resume {session_id, omit_messages: true}` and retries a refused ed
 events into `relay-prompt-<id>` server requests. That is why 0.15.3 could answer a clarify there but not start a chat.
 The app does not depend on these: its calls are already the gateway's.
 
+### v0.17.0 — phone access: the Hermes Mobile plugin's device routes (recorded on plugin 2.0.3, Hermes 1.0.0, 2026-12-09)
+
+The plugin `hermes-mobile-app-connector` gives the agent `mobile_*` tools and queues each call for a paired phone.
+Routes under `/api/plugins/hermes-mobile-app-connector/` (dashboard sign-in as for every route; spec: the plugin's
+`openapi.yaml`):
+
+- `GET setup` → `{protocol_version: 2, plugin_version, state: "ready", profiles}`; 404 without the plugin.
+- `PUT devices/{device_id}` `{name, grants: ["health.read","health.write"], token (32-128 chars, the phone's own
+  secret), scope: {calendar_ids, calendars, health_metrics, health_write_metrics, contact_fields}, features}` →
+  `{status: "registered"}`. All five scope keys are required. A grant whose scope list is empty is dropped by the
+  plugin. Registering again replaces the grants; with none the phone shares nothing.
+- `POST devices/{device_id}/pending`, header `X-Hermes-Mobile-Device-Token` → `{requests: [{id, operation, arguments,
+  lease (32 hex), expires_at, status: "running", …}]}`, up to four. A wrong token → 403 "Device is not paired". The
+  lease lapses after 35 s (the request can then be claimed again); the request expires 300 s after it was made.
+- `POST devices/{device_id}/results/{id}` `{lease, result: {status: succeeded|unavailable|failed, data?, error?,
+  observed_at}}` → the request's record; a repeat is 200.
+- The tool waits up to 20 s for the phone, then tells the agent `pending` ("Request saved, not completed") and the
+  agent polls `mobile_request_result`.
+
+Recorded requests: `health.summary` `{start, end, metrics: ["steps"], interval: "day"}` (ISO 8601 with offset, `end`
+exclusive) and `health.log` `{date, entries: [{metric: "weight", value: 78.4}]}`. The plugin defines no answer schema;
+the app builds `data` from the tool descriptions (`HealthAnswers`): `{interval, time_zone, buckets: [{start, end}],
+metrics: {<category>: {unit, total, series} | {unit, average, minimum, maximum, latest: {value, date}, series} |
+{unit, asleep_hours, series, nights}}}`, null for no data. The official app's own answers were not seen.
+
+The plugin's push relay and its `wake` call are not used (push is shelved); the app claims requests while it is in
+front: every 20 s, and every 2 s for a minute after a `tool.start` whose name starts with `mobile_`.
+
 Fixtures: `app/src/test/resources/chat/recorded-gateway-v1-turn.jsonl` (a tool turn's events) and
 `recorded-gateway-v1-calls.json` (calls with results, a clarify prompt, a snapshot holding one).

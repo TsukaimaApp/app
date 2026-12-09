@@ -21,8 +21,8 @@ android {
         applicationId = "app.tsukaima"
         minSdk = 29
         targetSdk = 36
-        versionCode = 39
-        versionName = "0.16.1"
+        versionCode = 40
+        versionName = "0.17.0"
         // libwebrtc (live voice) is 11.5 MB of native code per ABI; every Android 10+ phone is 64-bit ARM.
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -99,6 +99,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.jlatexmath.android)
     implementation(libs.stream.webrtc.android)
+    implementation(libs.androidx.health.connect.client)
     debugImplementation(libs.androidx.compose.ui.tooling)
     // The empty ComponentActivity that createComposeRule() launches (debug only; the release APK never has it).
     debugImplementation(libs.androidx.compose.ui.test.manifest)

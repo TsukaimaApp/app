@@ -37,6 +37,8 @@ import app.tsukaima.data.prefs.ServerUrl
 import app.tsukaima.data.prefs.SettingsStore
 import app.tsukaima.data.prefs.ThemeMode
 import app.tsukaima.data.prefs.VoiceProcessing
+import app.tsukaima.device.DeviceController
+import app.tsukaima.device.DeviceUiState
 import app.tsukaima.diagnostics.CrashRecord
 import app.tsukaima.domain.voice.VoiceLanguage
 import java.util.Locale
@@ -114,6 +116,10 @@ data class SettingsUiState(
     val lastCrash: CrashRecord? = null,
     /** A problem report is being built (logcat runs for up to a few seconds). */
     val reporting: Boolean = false,
+    /** Phone access: what the agent may ask this phone for ([DeviceController.state]). */
+    val phone: DeviceUiState = DeviceUiState(),
+    /** The Health switch is being turned on or off (Hermes is being told). */
+    val phoneBusy: Boolean = false,
 ) {
     /** The URL field was edited to a different server than the one signed in to, and not yet signed in again. */
     val urlChangedWithoutSignIn: Boolean
@@ -145,6 +151,8 @@ class SettingsViewModel(
     private val lastCrash: () -> CrashRecord? = { null },
     /** Forgets the recorded crash (`Diagnostics.clearCrash`); blocking, run on [io]. */
     private val clearCrash: () -> Unit = {},
+    /** Phone access; null where there is none (tests of other pages). */
+    private val devices: DeviceController? = null,
 ) : ViewModel() {
     private val _state = MutableStateFlow(SettingsUiState())
     val state: StateFlow<SettingsUiState> = _state.asStateFlow()
@@ -179,6 +187,7 @@ class SettingsViewModel(
     private var reportsResumed = false
 
     init {
+        devices?.let { d -> viewModelScope.launch { d.state.collect { phone -> _state.update { it.copy(phone = phone) } } } }
         viewModelScope.launch {
             val crash = withContext(io) { runCatching(lastCrash).getOrNull() }
             _state.update { it.copy(lastCrash = crash) }
@@ -590,6 +599,32 @@ class SettingsViewModel(
             _state.update { it.copy(reporting = false) }
         }
     }
+
+    // ---- phone access -------------------------------------------------------------------
+
+    /**
+     * The Health switch. On: called once Health Connect answered the permission request, it registers what was
+     * granted with Hermes and stays off when nothing was. Off: Hermes is told the phone shares nothing.
+     */
+    fun setHealth(on: Boolean) {
+        val d = devices ?: return
+        if (_state.value.phoneBusy) return
+        _state.update { it.copy(phoneBusy = true) }
+        viewModelScope.launch {
+            try {
+                d.setHealthEnabled(on)
+            } finally {
+                _state.update { it.copy(phoneBusy = false) }
+            }
+        }
+    }
+
+    /** "Ask again" beside an always-allowed kind of request. */
+    fun forgetPhoneGrant(key: String) {
+        devices?.forget(key)
+    }
+
+    fun healthConnectUnavailable() = toast("Health Connect is not available on this phone")
 
     /**
      * "Save report to Downloads": builds the report and writes it as `tsukaima-report-<date>-<time>.txt` into the

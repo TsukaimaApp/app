@@ -47,6 +47,32 @@ class HermesApiTest {
     )
 
     @Test
+    fun deviceRoutesGoToTheMobilePluginWithThePhonesToken() = runBlocking {
+        val base = "/api/plugins/hermes-mobile-app-connector"
+        server.enqueue(MockResponse.Builder().code(200).body("""{"status":"registered"}""").build())
+        server.enqueue(MockResponse.Builder().code(200).body("""{"requests":[{"id":"r1","operation":"health.summary","arguments":{},"lease":"l","expires_at":1.5}]}""").build())
+        server.enqueue(MockResponse.Builder().code(200).body("""{"id":"r1","status":"succeeded"}""").build())
+        val api = api()
+        api.registerDevice("tsukaima-ab12", kotlinx.serialization.json.buildJsonObject { put("name", kotlinx.serialization.json.JsonPrimitive("Phone")) })
+        val put = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("PUT $base/devices/tsukaima-ab12", "${put.method} ${put.url.encodedPath}")
+        assertEquals("""{"name":"Phone"}""", put.body!!.utf8())
+        assertEquals(null, put.headers["X-Hermes-Mobile-Device-Token"])
+
+        val claimed = api.claimDeviceRequests("tsukaima-ab12", "tok-123")
+        assertEquals("r1", claimed.single()["id"]!!.jsonPrimitive.content)
+        val pending = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("POST $base/devices/tsukaima-ab12/pending", "${pending.method} ${pending.url.encodedPath}")
+        assertEquals("tok-123", pending.headers["X-Hermes-Mobile-Device-Token"])
+
+        api.completeDeviceRequest("tsukaima-ab12", "tok-123", "r1", "lease-1", kotlinx.serialization.json.buildJsonObject { put("status", kotlinx.serialization.json.JsonPrimitive("succeeded")) })
+        val done = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("POST $base/devices/tsukaima-ab12/results/r1", "${done.method} ${done.url.encodedPath}")
+        assertEquals("""{"lease":"lease-1","result":{"status":"succeeded"}}""", done.body!!.utf8())
+        assertEquals("tok-123", done.headers["X-Hermes-Mobile-Device-Token"])
+    }
+
+    @Test
     fun loginReturnsCookieToken() = runBlocking {
         server.enqueue(
             MockResponse.Builder()

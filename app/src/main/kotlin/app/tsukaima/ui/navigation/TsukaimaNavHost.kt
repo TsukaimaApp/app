@@ -127,6 +127,7 @@ fun TsukaimaNavHost(
                 visibleSession = container.visibleLiveSessionId,
                 onOpenSession = { navController.navigateTop(Route.Chat.create(it)) },
                 startVoice = entry.arguments?.getBoolean(Route.ARG_VOICE) == true,
+                devices = container.devices,
             )
         }
         composable(Route.Cron.path) {
@@ -167,6 +168,7 @@ fun TsukaimaNavHost(
                                 )
                             },
                             saveReport = { name, text -> container.fileSaver.save(name, "text/plain", okio.Buffer().writeUtf8(text)) },
+                            devices = container.devices,
                             lastCrash = { Diagnostics.lastCrash(appContext) },
                             clearCrash = { Diagnostics.clearCrash(appContext) },
                         )

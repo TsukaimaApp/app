@@ -3,6 +3,27 @@
 All notable changes to Tsukaima. Versions follow `versionName` in `app/build.gradle.kts`. Decisions behind each
 release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers/2026-10-20-build-rulings.md).
 
+## 0.17.0 — 2026-12-09 (versionCode 40)
+
+Not checked on a phone: Health Connect itself was never run (this build machine has no phone). The request flow was
+checked against a test Hermes 1.0.0 with the Hermes Mobile plugin 2.0.3.
+
+### Added
+- Phone access, Health first: Hermes can read and log your Health Connect data through the official Hermes Mobile
+  plugin (`hermes-mobile-app-connector`, on Hermes 0.23.6 or later), when the agent uses its `mobile_health_summary`
+  and `mobile_health_log` tools.
+  - Settings → Phone access → Health turns it on. Health Connect then asks what to share; Hermes is told exactly that.
+    Off by default.
+  - Every request asks first, on a card above the composer: what is asked (categories, period, or the entry to log),
+    with Deny, Allow, and "Allow for…" → This session, or Always for the kinds of data shown. Reading and logging
+    are asked separately.
+  - Settings lists what is always allowed, each with Ask again.
+  - Read: steps, distance, active energy, exercise minutes, heart rate, resting heart rate, sleep, weight, body fat,
+    water. Log: weight, body fat, water. The plugin knows about 35 categories; the others are answered as not shared.
+  - Requests are answered while Tsukaima is open and connected. A request made while it is closed waits up to five
+    minutes for the app to be opened, then Hermes gives up on it.
+  - "This session" lasts until the app is closed.
+
 ## 0.16.1 — 2026-12-09 (versionCode 39)
 
 Not checked on a phone.
