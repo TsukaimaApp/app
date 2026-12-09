@@ -35,6 +35,42 @@ invocation and then waits at "Tap to speak"; "Continue in Tsukaima" opens the ch
 opened it in Tsukaima."). Launches of the sheet by other apps (`ACTION_ASSIST`) open idle on a new chat and never
 listen until tapped.
 
+### Live voice in the sheet
+
+With "Live voice (GPT-Live)" on and GPT-Live on your Hermes, the gesture opens a live conversation in the sheet. The
+sheet shows the running time, "Live voice · billed by the minute" and an End button. The conversation ends when the
+sheet closes (back, a tap outside, a swipe down, another app, the screen lock); it never continues behind a
+notification here. "Continue in Tsukaima" opens the same chat without the live session. If a live session cannot
+start, the sheet uses phone voice.
+
+### Read the screen
+
+Settings → Voice → Device assistant → Read the screen, off by default. With it on, the gesture holds the screenshot
+Android gives the assistant, in memory, under the sheet. Nothing is sent on the gesture. Then:
+
+- Draw a loop around something. It becomes a frame around what you circled, and that part goes to Hermes at once
+  with the line "Look at this part of my screen."; the answer is spoken. Speak while it answers to interrupt and
+  ask your own question, with the picture already in the chat. Drag a corner of the frame to correct it: the
+  corrected part is sent and the earlier answer stops.
+- Or speak without circling. The whole screen goes with what you said.
+
+The picture is sent once per gesture, scaled so its long side is at most 1600 pixels, to your Hermes and nowhere
+else. In live voice the app sends no turn of its own: the picture goes with the next request the voice hands to
+Hermes, and for a circle the voice is told to hand over at once.
+
+A screen an app protects (banking apps, private browser tabs) comes back as one flat colour. It is not sent and the
+sheet says "This screen can't be read". If Android gives no screenshot within 0.7 s (you can switch it off in
+Android's assistant settings), the sheet opens as a plain voice sheet. A launch by another app never gets a picture.
+Only the picture is read: the screen's text and view structure are neither requested nor read.
+
+### Assistant model
+
+Settings → Voice → Device assistant → Assistant model picks the model that answers in the sheet: "Same as new chats",
+one from Hermes' list, or a name you type, sent to Hermes as typed. It is set on the sheet's chat for that session
+only, in phone voice and live voice alike, and replaces only the text model: the GPT-Live voice stays the server's.
+Pick one that reads images if you use Read the screen. If Hermes refuses the name, the sheet says so and the chat
+keeps its model. A chat continued in the app keeps the assistant model until you change it there.
+
 Not supported: a hotword, and anything on the lock screen. Android 10 and 11: while Tsukaima is the assistant, its
 recogniser becomes the device's default speech recogniser and forwards to the system one, so voice input from the
 assistant gesture and other apps keeps working there (only for apps that hold the microphone permission
@@ -61,7 +97,7 @@ notification shows the time and has an End button. Leaving the chat ends it; ano
 call) ends it too. If a session can’t start, the app says "Live voice couldn’t start — using phone voice" and opens
 phone voice instead. A session that drops later is not retried: the voice screen shows "Live voice dropped" until
 End or Keyboard. The voice, its persona and the language are the server’s; the language and voice-processing
-settings do not apply, and the assistant sheet always uses phone voice. Audio is routed to a connected headset, else
+settings do not apply. The assistant sheet uses live voice too when this switch is on (see below). Audio is routed to a connected headset, else
 the loudspeaker; headphones help on phones whose echo cancelling is weak.
 
 The OpenAI key never reaches the phone: the app sends its WebRTC offer and the seed history to Hermes, which opens

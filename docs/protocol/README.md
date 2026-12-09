@@ -705,6 +705,14 @@ with `session.resume {session_id, omit_messages: true}` and retries a refused ed
 events into `relay-prompt-<id>` server requests. That is why 0.15.3 could answer a clarify there but not start a chat.
 The app does not depend on these: its calls are already the gateway's.
 
+### v0.18.0 — the assistant sheet (2026-12-09)
+
+- A model name without a provider: `config.set {key:"model", value:"<name> --session"}` on 0.23;
+  `session.mutate {operation:"model", payload:{model}}` on the 1.0 wire (no `provider` key). Not probed again for
+  0.18: it is the payload the `/model <name>` slash path has sent since 0.16.
+- Live voice client event `session.instructions.append {event_id, delegation_id:null, content}` (as the desktop
+  client's `voice-live.ts`): the app sends it to tell the voice that the user circled part of their screen.
+
 ### v0.17.0 — phone access: the Hermes Mobile plugin's device routes (recorded on plugin 2.0.3, Hermes 1.0.0, 2026-12-09)
 
 The plugin `hermes-mobile-app-connector` gives the agent `mobile_*` tools and queues each call for a paired phone.

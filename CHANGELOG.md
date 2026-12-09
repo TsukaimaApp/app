@@ -3,6 +3,38 @@
 All notable changes to Tsukaima. Versions follow `versionName` in `app/build.gradle.kts`. Decisions behind each
 release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers/2026-10-20-build-rulings.md).
 
+## 0.18.0 — 2026-12-09 (versionCode 41)
+
+Not checked on a phone: the screenshot Android hands the assistant, the drawing on the sheet and live voice in the
+sheet were never run, as this build machine has no phone. The rules for when the picture is sent, the selection's
+geometry and the model switch are unit-tested.
+
+The device assistant update: the sheet behind the long press on home.
+
+### Added
+- Read the screen (Settings → Voice → Device assistant, off by default). With it on, the assistant gesture holds a
+  picture of the screen under the sheet. Nothing is sent until you do one of two things:
+  - draw a loop around something: it becomes a frame around what you circled, that part goes to Hermes at once with
+    "Look at this part of my screen.", and the answer is spoken. Talking over the answer interrupts it, as before.
+    The frame's corners can be dragged; letting one go sends the corrected part and stops the answer to the first.
+  - speak without circling: the whole screen goes with what you said.
+  The sheet shows what was sent. A screen an app protects (a banking app, a private tab) comes back blank; it is not
+  sent and the sheet says "This screen can't be read". Only the picture is read, never the screen's text or
+  structure. A launch of the sheet by another app gets no picture.
+- Live voice in the assistant sheet. It follows the "Live voice (GPT-Live)" switch: on, and with GPT-Live on your
+  Hermes, the long press opens a live conversation, with its running time and an End button. It ends when the sheet
+  closes; "Continue in Tsukaima" opens the same chat without the live session. In live voice the picture rides on
+  the request the voice hands to Hermes.
+- Assistant model (Settings → Voice → Device assistant): the model that answers in the assistant sheet, apart from
+  the one your chats use. "Same as new chats", a model from Hermes' list, or any name you type, which goes to Hermes
+  as typed (`fast:syn:small:vision`). It is set on the sheet's chat only. If Hermes refuses the name the sheet says
+  so and keeps the model the chat had; a model Hermes flags as expensive is confirmed without asking.
+
+### Changed
+- The assistant session waits up to 0.7 s for Android's screenshot before the sheet opens, only while Read the
+  screen is on.
+- A request that needs your approval during live voice in the sheet opens the app, as it does in phone voice.
+
 ## 0.17.0 — 2026-12-09 (versionCode 40)
 
 Smoke-tested on a phone. The request flow was also checked against a test Hermes 1.0.0 with the Hermes Mobile

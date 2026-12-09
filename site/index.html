@@ -246,7 +246,7 @@
 <div class="fact"><b>On the phone</b><span>Android's own recogniser and speech, on the device where the system supports it.</span></div>
 <div class="fact"><b>On your Hermes</b><span>Each utterance goes to your server as Opus and comes back in the voices you set up there.</span></div>
 <div class="fact"><b>Live</b><span>With GPT-Live on your Hermes, it is a running conversation while the agent works. The minutes are on screen, because that session is billed by time.</span></div>
-<div class="fact"><b>Device assistant</b><span>Make Tsukaima the assistant and a long press on home asks one question from anywhere.</span></div>
+<div class="fact"><b>Device assistant</b><span>Make Tsukaima the assistant and a long press on home asks from anywhere. Circle part of the screen, or just ask about it.</span></div>
 </div>
 </section>
 
@@ -280,7 +280,7 @@
 <details><summary>Do I need a Hermes instance?</summary><p>Yes. Tsukaima is a client. It needs a running Hermes Agent to connect to, on a home server, a VPS or a laptop.</p></details>
 <details><summary>Which Hermes versions?</summary><p>Hermes 0.23 and 1.0. Phone access needs the Hermes Mobile plugin, on Hermes 0.23.6 or later.</p></details>
 <details><summary>Can I reach it from outside my network?</summary><p>The same way you reach Hermes: Tailscale, WireGuard, or a reverse proxy with TLS. Plain http is allowed only for loopback, LAN, tailnet and single-label hosts.</p></details>
-<details><summary>Does anything go to Nous or to the author?</summary><p>No. There is no telemetry. Images from other hosts load only when you tap them. Phone voice uses Android's speech services. Live voice, if your Hermes runs it, streams audio to OpenAI with the key held on your server.</p></details>
+<details><summary>Does anything go to Nous or to the author?</summary><p>No. There is no telemetry. Images from other hosts load only when you tap them. Phone voice uses Android's speech services. Live voice, if your Hermes runs it, streams audio to OpenAI with the key held on your server. A picture of your screen goes to your Hermes only if you turn that on, and then only after you circle or speak.</p></details>
 <details><summary>What is kept on the phone?</summary><p>Your sign-in, in encrypted storage. A copy of each chat you have opened, your drafts and any message waiting to send, in the app's private files. Signing out deletes all of it.</p></details>
 <details><summary>What can Hermes read from my phone?</summary><p>Nothing until you turn on a switch in Settings, Phone access. After that, each request for health data, the calendar, your location, a contact or an alarm waits for your answer on its card, unless you chose Always for that kind. Requests are answered only while the app is open and connected, and the answer goes to your Hermes.</p></details>
 <details><summary>Which tool calls need approval?</summary><p>The ones your Hermes asks about. Its settings decide; the app shows every request and never answers one for you.</p></details>

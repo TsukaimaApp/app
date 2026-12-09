@@ -169,9 +169,10 @@ while it streams. Approvals, questions and password prompts still need a tap.
 | On this phone | Android's recogniser (on-device first) and the system text-to-speech engine. |
 | On Hermes | Each utterance is uploaded as Opus and transcribed by your Hermes; replies come back in its voices. |
 | Live voice | With GPT-Live on your Hermes, a running conversation while the agent works. Billed per minute on the server's OpenAI account, so the time is always on screen. |
-| Device assistant | Make Tsukaima the assistant and a long press on home asks one question from anywhere. |
+| Device assistant | Make Tsukaima the assistant and a long press on home asks from anywhere, in phone voice or live voice. With Read the screen on, circle part of the screen or just ask about it. The sheet can use its own, faster model. |
 
-There is no hotword and nothing on the lock screen. The details, including what reaches OpenAI in live voice, are in
+There is no hotword and nothing on the lock screen. The picture of the screen is sent only after you circle or
+speak, and only to your Hermes. The details, including what reaches OpenAI in live voice, are in
 [`docs/voice.md`](docs/voice.md).
 
 ### Outside the chat
@@ -229,7 +230,7 @@ every Android 10+ phone is 64-bit ARM.
 
 ## Docs
 
-- [`CHANGELOG.md`](CHANGELOG.md): changes per release. The current version is **0.17.0** (versionCode 40).
+- [`CHANGELOG.md`](CHANGELOG.md): changes per release. The current version is **0.18.0** (versionCode 41).
 - [`docs/protocol/README.md`](docs/protocol/README.md): auth, WebSocket RPC and REST endpoints.
 - [`docs/voice.md`](docs/voice.md): voice mode, live voice and the assistant slot in detail.
 - [`docs/building.md`](docs/building.md): release signing and the smoke test.

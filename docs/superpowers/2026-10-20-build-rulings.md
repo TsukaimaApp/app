@@ -417,3 +417,24 @@ canvas "Tsukaima 0.17 phone access"), a Settings switch, and a confirmation for 
   the plugin's tools need.
 - **Location without Play services:** `LocationManager.getCurrentLocation` (fused, GPS, network), else a last fix no
   older than ten minutes.
+
+## v0.18.0
+
+Design: `specs/2026-12-09-device-assistant-design.md`; plan: `plans/2026-12-09-device-assistant.md`.
+
+- **The screenshot is the assistant's own** (`VoiceInteractionSession.onHandleScreenshot`): no permission and no
+  dialog per use. MediaProjection asks every time; an accessibility service is far too broad a permission.
+- **Nothing leaves on the gesture.** `ScreenAsk` is the one place that decides: a circle sends the part, first speech
+  sends the whole screen, a blank picture and a closed sheet send nothing.
+- **The picture reaches the sheet through `CaptureSlot`**, keyed by the launch nonce and taken once, so an
+  `ACTION_ASSIST` launch by another app cannot read it. Never through the intent.
+- **The assistant model is a session-scoped switch** on the sheet's chat (`applyAssistModel`), never the saved model
+  for new chats. A typed name goes as `<name> --session` on 0.23 and as a model-only `session.mutate` on 1.0, the
+  payload the `/model <name>` path already used in 0.16.
+- **Live voice in the sheet sends no turn of its own** for a picture: the live controller speaks only the turn it
+  delegated and a new delegation interrupts a running turn. The picture rides on the next delegation, and
+  `session.instructions.append` asks the voice to delegate at once after a circle.
+- **A picture offered with speech goes only if its upload finished** when the spoken turn starts, since the user
+  bubble must exist before `sendText` returns. On a slow link it waits for the next turn.
+- **Not verified:** everything on a device. Whether `onHandleScreenshot` arrives before 0.7 s on the user's phone,
+  the drawing, and whether the live voice obeys the instruction to delegate.
