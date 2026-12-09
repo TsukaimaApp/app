@@ -123,6 +123,12 @@ class ChatViewModel(
         val voiceContext: String? = null,
         /** What is submitted when it is not [text] with its attachments: a slash command's expansion (a skill, `/plan`). */
         val prompt: String? = null,
+        /**
+         * A spoken turn that must run on the chat's own model: Hermes runs a `voice_turn` on its voice chat model
+         * (`auxiliary.voice_chat`) whatever the chat's model is, so a turn with a picture of the screen, or one in a
+         * chat the assistant model was set on, is sent without the mark.
+         */
+        val ownModel: Boolean = false,
     )
 
     private val failedSends = mutableMapOf<String, FailedSend>()
@@ -677,7 +683,7 @@ class ChatViewModel(
             )
             if (fromComposer) it.copy(input = "", chat = chat) else it.copy(chat = chat)
         }
-        val request = FailedSend(text, sent, voice, interrupted, surface, voiceContext, prompt)
+        val request = FailedSend(text, sent, voice, interrupted, surface, voiceContext, prompt, ownModel = screen != null || assistModelFor == live)
         val modelSwitch = assistModelJob
         launch {
             modelSwitch?.join() // the assistant's first turn runs on its own model, not the one before it
@@ -701,7 +707,7 @@ class ChatViewModel(
     ) {
         try {
             val accepted = session.submit(
-                live, request.prompt ?: Attachments.promptText(text, sent), request.voice, request.interrupted, queued = queued,
+                live, request.prompt ?: Attachments.promptText(text, sent), request.voice && !request.ownModel, request.interrupted, queued = queued,
                 surface = request.surface, voiceContext = request.voiceContext,
             )
             attachments.sent(sent)

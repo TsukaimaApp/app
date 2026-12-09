@@ -1895,6 +1895,22 @@ class ChatViewModelTest {
         val calls = b.transport.methods()
         assertEquals(1, calls.count { it == "image.attach_bytes" })
         assertTrue("the picture is queued before its turn", calls.indexOf("image.attach_bytes") < calls.indexOf("prompt.submit"))
+        // Hermes runs a `voice_turn` on its voice chat model (auxiliary.voice_chat), which may not read images.
+        assertNull("a turn with a picture runs on the chat's own model", b.transport.last("prompt.submit")["voice_turn"])
+    }
+
+    @Test
+    fun aSpokenTurnWithTheWholeScreenRunsOnTheChatsOwnModelAndTheNextOneIsAVoiceTurnAgain() = runTest(dispatcher) {
+        val b = backend().apply { cannedAttach() }
+        val vm = vm(b)
+        advanceUntilIdle()
+
+        vm.offerScreen(oneShot(png))
+        assertTrue(vm.sendText("what is this", voice = true))
+        advanceUntilIdle()
+        assertNull(b.transport.last("prompt.submit")["voice_turn"])
+        assertTrue(vm.sendText("and that", voice = true))
+        advanceUntilIdle()
         assertEquals("true", b.transport.last("prompt.submit")["voice_turn"]?.jsonPrimitive?.content)
     }
 
@@ -1990,6 +2006,8 @@ class ChatViewModelTest {
         advanceUntilIdle()
         val calls = b.transport.methods()
         assertTrue(calls.indexOf("config.set") < calls.indexOf("prompt.submit"))
+        // A `voice_turn` would run on Hermes' voice chat model instead of the one just set.
+        assertNull("the assistant's turns run on the assistant model", b.transport.last("prompt.submit")["voice_turn"])
     }
 
     private val typedModel = app.tsukaima.domain.assist.AssistModel("fast:syn:small:vision", null)
