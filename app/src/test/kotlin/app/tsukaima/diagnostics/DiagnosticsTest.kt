@@ -132,4 +132,28 @@ class DiagnosticsTest {
         val logAt = report.indexOf("LOGCAT-LINE")
         assertTrue(report, header in 0 until crashAt && crashAt < logAt)
     }
+
+    @Test
+    fun relevantLogDropsThePerFrameLinesOfTheViewSystem() {
+        // Lines from a report of a Samsung phone on Android 17 (2026-12-09), with two of the app's own between them.
+        val raw = """
+            --------- beginning of main
+            12-09 02:04:22.285 I/View    (21648): setRequestedFrameRate frameRate=NaN, this=g2.y{b8b2106 VFED}, caller=android.view.ViewGroup.setRequestedFrameRate:10202
+            12-09 02:04:22.300 W/Gateway (21648): gateway: socket closed, retrying in 1000 ms
+            12-09 02:04:22.883 I/VRI[MainActivity]@2f17dc9(21648): ViewPostIme pointer 0
+            12-09 02:04:23.003 I/VRI[MainActivity]@2f17dc9(21648): Requested frameRateCategory 6 by android.view.View{15e9516 V.ED}
+            12-09 02:04:23.100 E/AndroidRuntime(21648): FATAL EXCEPTION: main
+            12-09 02:04:23.101 I/ViewModel(21648): a tag that only starts like the noisy one stays
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                "12-09 02:04:22.300 W/Gateway (21648): gateway: socket closed, retrying in 1000 ms",
+                "12-09 02:04:23.100 E/AndroidRuntime(21648): FATAL EXCEPTION: main",
+                "12-09 02:04:23.101 I/ViewModel(21648): a tag that only starts like the noisy one stays",
+            ),
+            Diagnostics.relevantLog(raw).lines(),
+        )
+        assertEquals("12-09 02:04:23.101 I/ViewModel(21648): a tag that only starts like the noisy one stays", Diagnostics.relevantLog(raw, max = 1))
+        assertEquals("", Diagnostics.relevantLog(""))
+    }
 }

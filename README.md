@@ -3,7 +3,7 @@
 Native Android client (Kotlin + Jetpack Compose) for a self-hosted [Hermes Agent](https://github.com/NousResearch/hermes-agent).
 Chat with your agent, browse sessions, manage cron jobs, and get actionable notifications from your phone.
 
-Version **0.16.0** (versionCode 38). Changes per release: [`CHANGELOG.md`](CHANGELOG.md).
+Version **0.16.1** (versionCode 39). Changes per release: [`CHANGELOG.md`](CHANGELOG.md).
 
 Runs on Android 10+ phones and tablets with a 64-bit ARM processor (arm64-v8a only: the live voice engine’s native
 WebRTC library would add 7–25 MB per extra ABI, and every Android 10+ phone is 64-bit ARM). The APK is about 18 MB.
@@ -196,8 +196,10 @@ e.g. Tailscale Serve's).
 - `RECORD_AUDIO`: voice mode and the assistant sheet; asked on the first mic tap.
 - `MODIFY_AUDIO_SETTINGS`: live voice switches the phone to call audio (communication mode, headset or
   loudspeaker) for the session and restores it afterwards.
-- `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_DATA_SYNC`: keeps the event connection alive in the background
-  so notifications can arrive; shown as a persistent low-priority notification.
+- `FOREGROUND_SERVICE` / `FOREGROUND_SERVICE_SPECIAL_USE` (Android 14 and later) / `FOREGROUND_SERVICE_DATA_SYNC`
+  (before): keeps the event connection alive in the background so notifications can arrive; shown as a persistent
+  low-priority notification. From Android 15 the system stops a `dataSync` service after six hours a day, so the
+  service runs as `specialUse` where that type exists.
 - `FOREGROUND_SERVICE_MICROPHONE` / `FOREGROUND_SERVICE_MEDIA_PLAYBACK`: keep the mic and the audio of a live voice
   session going with the screen off; the service runs only while a session is open, with its own notification.
 - `ACCESS_NETWORK_STATE`: merged in by the WebRTC library (live voice); the app itself does not use it.

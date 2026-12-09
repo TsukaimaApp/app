@@ -3,9 +3,22 @@
 All notable changes to Tsukaima. Versions follow `versionName` in `app/build.gradle.kts`. Decisions behind each
 release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers/2026-10-20-build-rulings.md).
 
+## 0.16.1 — 2026-12-09 (versionCode 39)
+
+Not checked on a phone.
+
+### Fixed
+- Notifications keep arriving after the app has been in the background for more than six hours in a day. Android 15
+  and later stop a background service of the kind the app used (`dataSync`) at that limit; a phone's report showed
+  it ending the connection twelve times in two weeks, each time until the app was opened again. From Android 14 the
+  service now runs as `specialUse`, which has no time limit.
+- A problem report's log holds the app's own lines. On some phones (Samsung's Android) the view system writes several
+  lines for every frame and touch, and the report's 600 lines held nothing else: the last ten seconds. Those lines
+  are left out, and the report reads further back to fill its 600.
+
 ## 0.16.0 — 2026-12-09 (versionCode 38)
 
-Not checked on a phone. Checked with the app's own socket client against a test Hermes 1.0.0 (`scripts/e2e-live.sh`):
+Checked on a phone (Samsung foldable, Android 17). Also checked with the app's own socket client against a test Hermes 1.0.0 (`scripts/e2e-live.sh`):
 with the dashboard in both of its session modes, and with the backend moved onto the gateway.
 
 Hermes 1.0 runs the dashboard's chats in the profile's gateway by default (`dashboard.sessions: gateway`), over a

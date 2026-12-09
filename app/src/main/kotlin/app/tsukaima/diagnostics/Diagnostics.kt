@@ -250,9 +250,28 @@ object Diagnostics {
         File(filesDir, CRASH_FILE).delete()
     }
 
-    /** `logcat -d -v time --pid=<pid> -t 600`, killed after 3 s; stderr is folded into the output. */
+    /**
+     * The last [max] lines of [raw] (`logcat -v time` output) that say something about the app. Left out: what the
+     * view system writes for every frame and every touch on some phones (tags `View` and `VRI[…]` on Samsung's
+     * Android: a report from one held nothing else, 600 lines covering its last ten seconds), and logcat's own
+     * buffer dividers.
+     */
+    internal fun relevantLog(raw: String, max: Int = LOGCAT_LINES): String =
+        raw.lineSequence().filter { it.isNotBlank() && !it.startsWith("---------") && !FRAME_NOISE.containsMatchIn(it) }
+            .toList().takeLast(max).joinToString("\n")
+
+    /** `MM-DD HH:MM:SS.mmm L/Tag (pid): …` with a per-frame tag of the view system. */
+    private val FRAME_NOISE = Regex("""^\d\d-\d\d \d\d:\d\d:\d\d\.\d+ [VDIWEF]/(View\s*|VRI\[[^\]]*][^(]*)\(""")
+
+    /** How much logcat is read to find [LOGCAT_LINES] lines worth keeping. */
+    private const val LOGCAT_READ_LINES = 8000
+
+    /**
+     * `logcat -d -v time --pid=<pid> -t 8000` narrowed by [relevantLog], killed after 3 s; stderr is folded into the
+     * output.
+     */
     private fun runLogcat(pid: Int): String {
-        val process = ProcessBuilder("logcat", "-d", "-v", "time", "--pid=$pid", "-t", "$LOGCAT_LINES")
+        val process = ProcessBuilder("logcat", "-d", "-v", "time", "--pid=$pid", "-t", "$LOGCAT_READ_LINES")
             .redirectErrorStream(true)
             .start()
         val out = StringBuffer()
@@ -266,6 +285,6 @@ object Diagnostics {
         }
         if (!process.waitFor(LOGCAT_TIMEOUT_S, TimeUnit.SECONDS)) process.destroy()
         reader.join(500)
-        return out.toString()
+        return relevantLog(out.toString())
     }
 }
