@@ -46,11 +46,11 @@ jobs:
       - uses: actions/checkout@v4
 
       # Fails until Pages is enabled with Source: GitHub Actions (see site/README.md).
-      - uses: actions/configure-pages@v5
+      - uses: actions/configure-pages@v6
 
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: site
 
       - id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@v5
