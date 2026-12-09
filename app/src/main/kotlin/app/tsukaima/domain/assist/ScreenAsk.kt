@@ -1,0 +1,67 @@
+package app.tsukaima.domain.assist
+
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/** What the assistant sheet is doing with the picture of the screen. */
+sealed interface ScreenAskState {
+    /** No picture: reading the screen is off, none arrived, or the sheet closed. */
+    data object None : ScreenAskState
+
+    /** The picture is held on the phone; nothing has been sent. */
+    data object Held : ScreenAskState
+
+    /** It went to Hermes: the circled [frame] ([part]) or the whole screen. */
+    data class Sent(val part: Boolean, val frame: Frame?) : ScreenAskState
+
+    /** The picture shows nothing (the app under the sheet does not allow screenshots); it is never sent. */
+    data object Unreadable : ScreenAskState
+}
+
+/** What the sheet must do next with the picture. */
+sealed interface ScreenAskEffect {
+    /** Send this part now, as its own turn; [interruptRunning] when it corrects a part already sent. */
+    data class SendPart(val frame: Frame, val interruptRunning: Boolean) : ScreenAskEffect
+
+    /** Attach the whole screen to what the user is saying. */
+    data object AttachWhole : ScreenAskEffect
+}
+
+/**
+ * The rule for when the picture of the screen leaves the phone: never on the gesture alone. A finished circle sends
+ * that part; speaking without a circle sends the whole screen with the utterance; after that the picture has gone
+ * and only a corrected frame sends again. A blank picture and a closed sheet send nothing.
+ */
+class ScreenAsk(captured: Boolean, blank: Boolean) {
+    private val _state = MutableStateFlow<ScreenAskState>(
+        when {
+            !captured -> ScreenAskState.None
+            blank -> ScreenAskState.Unreadable
+            else -> ScreenAskState.Held
+        },
+    )
+    val state: StateFlow<ScreenAskState> = _state.asStateFlow()
+
+    /** The user finished a circle, or moved a corner of the frame. */
+    fun circled(frame: Frame): ScreenAskEffect? {
+        val now = _state.value
+        val corrects = now is ScreenAskState.Sent && now.part
+        if (now != ScreenAskState.Held && !corrects) return null
+        if (now is ScreenAskState.Sent && now.frame == frame) return null
+        _state.value = ScreenAskState.Sent(part = true, frame = frame)
+        return ScreenAskEffect.SendPart(frame, interruptRunning = corrects)
+    }
+
+    /** The user started to speak. */
+    fun speechStarted(): ScreenAskEffect? {
+        if (_state.value != ScreenAskState.Held) return null
+        _state.value = ScreenAskState.Sent(part = false, frame = null)
+        return ScreenAskEffect.AttachWhole
+    }
+
+    /** The sheet closed: the picture is gone. */
+    fun closed() {
+        _state.value = ScreenAskState.None
+    }
+}

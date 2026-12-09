@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.FlowPreview
+import app.tsukaima.domain.chat.turnLive
 import app.tsukaima.domain.assist.AssistModel
 import app.tsukaima.data.ChatStore
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -571,8 +572,68 @@ class ChatViewModel(
         if (!_state.value.writable) return false.also { backend.toast("Not connected to Hermes") }
         if (_state.value.compacting) return false.also { backend.toast("Compacting the context, try again in a moment") }
         val live = chat.liveSessionId ?: return false.also { backend.toast("Still connecting to Hermes") }
-        startTurn(live, trimmed, emptyList(), fromComposer = false, voice = voice, interrupted = interrupted)
+        startTurn(live, trimmed, if (voice) takeScreen() else emptyList(), fromComposer = false, voice = voice, interrupted = interrupted)
         return true
+    }
+
+    // ---- the assistant sheet's picture of the screen ----------------------------------------------
+
+    private var screenOffered = false
+    private var screenJob: Job? = null
+
+    /**
+     * The assistant sheet: the whole screen, to go with what the user says next. It is uploaded now and rides on
+     * the next spoken turn ([sendText] with `voice`, or a live delegation), once; [closeVoice] drops it unsent. A
+     * picture still uploading when that turn starts waits for the one after.
+     */
+    fun offerScreen(image: PickedFile) {
+        screenOffered = true
+        attachments.attach(listOf(image))
+    }
+
+    /**
+     * The assistant sheet: the part of the screen the user circled, answered at once. Phone voice: its own spoken
+     * turn, [SCREEN_PART_PROMPT] with the picture; [interruptRunning] (a corrected frame) first stops the turn still
+     * answering the earlier part. Live voice: the app sends no turn of its own; the picture waits for the voice's
+     * next request to Hermes, which [SCREEN_NUDGE] asks it to make now.
+     */
+    fun sendScreenPart(image: PickedFile, interruptRunning: Boolean) {
+        screenJob?.cancel()
+        dropScreen()
+        if (voice.liveOpen) {
+            offerScreen(image)
+            voice.nudgeLive(SCREEN_NUDGE)
+            return
+        }
+        screenJob = launch {
+            if (interruptRunning && _state.value.status.turnLive) {
+                interrupt()
+                withTimeoutOrNull(SCREEN_INTERRUPT_MS) { _state.first { !it.status.turnLive } }
+            }
+            attachments.attach(listOf(image))
+            withTimeoutOrNull(SCREEN_UPLOAD_MS) {
+                _state.first { s -> s.attachments.isNotEmpty() && s.attachments.none { it.status == AttachmentStatus.Uploading } }
+            }
+            val live = chat.liveSessionId
+            val sent = attachments.takeReady()
+            if (live == null || sent.isEmpty()) {
+                dropScreen()
+                _state.update { it.copy(assistNote = "Couldn’t send the picture of the screen") }
+                return@launch
+            }
+            startTurn(live, SCREEN_PART_PROMPT, sent, fromComposer = false, voice = true)
+        }
+    }
+
+    /** The offered picture, for the turn starting now (empty when none was offered or it is not uploaded yet). */
+    private fun takeScreen(): List<PendingAttachment> {
+        if (!screenOffered) return emptyList()
+        return attachments.takeReady().also { if (it.isNotEmpty()) screenOffered = false }
+    }
+
+    private fun dropScreen() {
+        screenOffered = false
+        _state.value.attachments.forEach { attachments.remove(it.localId) }
     }
 
     /**
@@ -588,7 +649,7 @@ class ChatViewModel(
             return false.also { backend.toast("Compacting the context, try again in a moment") }
         }
         val live = chat.liveSessionId ?: return false.also { backend.toast("Still connecting to Hermes") }
-        startTurn(live, trimmed, emptyList(), fromComposer = false, surface = VOICE_LIVE, voiceContext = context)
+        startTurn(live, trimmed, takeScreen(), fromComposer = false, surface = VOICE_LIVE, voiceContext = context)
         return true
     }
 
@@ -1044,6 +1105,10 @@ class ChatViewModel(
         voiceStart?.cancel()
         voiceStart = null
         voice.close()
+        if (screenOffered || screenJob?.isActive == true) {
+            screenJob?.cancel()
+            dropScreen()
+        }
     }
 
     fun setVoiceMuted(muted: Boolean) = voice.setMuted(muted)
@@ -1374,6 +1439,14 @@ class ChatViewModel(
         }
 
     private companion object {
+        /** What goes with a circled part of the screen. */
+        const val SCREEN_PART_PROMPT = "Look at this part of my screen."
+
+        /** What the live voice is told when the user circles part of the screen. */
+        const val SCREEN_NUDGE = "The user just circled part of their screen. Ask Hermes to look at it now."
+        const val SCREEN_INTERRUPT_MS = 5_000L
+        const val SCREEN_UPLOAD_MS = 20_000L
+
         /** `prompt.submit` status of a send the server holds until the live turn ends. */
         const val QUEUED = "queued"
 

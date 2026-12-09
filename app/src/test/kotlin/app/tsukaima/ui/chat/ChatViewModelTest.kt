@@ -1873,6 +1873,88 @@ class ChatViewModelTest {
         assertFalse(vm.state.value.offline)
     }
 
+    @Test
+    fun aCircledPartGoesAsOneVoiceTurnWithThePicture() = runTest(dispatcher) {
+        val b = backend().apply { cannedAttach() }
+        val vm = vm(b)
+        advanceUntilIdle()
+
+        vm.sendScreenPart(png, interruptRunning = false)
+        advanceUntilIdle()
+
+        assertEquals(1, b.transport.methods().count { it == "image.attach_bytes" })
+        val bubble = vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single()
+        assertEquals("Look at this part of my screen.", bubble.text)
+        assertEquals(listOf("shot.png"), bubble.attachments)
+        assertEquals("true", b.transport.last("prompt.submit")["voice_turn"]?.jsonPrimitive?.content)
+        assertTrue(vm.state.value.attachments.isEmpty())
+    }
+
+    @Test
+    fun theWholeScreenRidesOnTheNextSpokenTurnOnly() = runTest(dispatcher) {
+        val b = backend().apply { cannedAttach() }
+        val vm = vm(b)
+        advanceUntilIdle()
+
+        vm.offerScreen(png)
+        advanceUntilIdle()
+        assertFalse("nothing is sent before the user speaks", "prompt.submit" in b.transport.methods())
+        assertTrue(vm.sendText("what is this", voice = true))
+        advanceUntilIdle()
+        assertTrue(vm.sendText("and that", voice = true))
+        advanceUntilIdle()
+
+        val bubbles = vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>()
+        assertEquals(listOf("shot.png"), bubbles[0].attachments)
+        assertTrue(bubbles[1].attachments.isEmpty())
+        assertEquals(1, b.transport.methods().count { it == "image.attach_bytes" })
+    }
+
+    @Test
+    fun aTypedMessageNeverTakesTheOfferedScreen() = runTest(dispatcher) {
+        val b = backend().apply { cannedAttach() }
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.offerScreen(png)
+        advanceUntilIdle()
+        assertTrue(vm.sendText("typed, not spoken"))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single().attachments.isEmpty())
+    }
+
+    @Test
+    fun closingVoiceDropsAPictureNotYetSent() = runTest(dispatcher) {
+        val b = backend().apply { cannedAttach() }
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.offerScreen(png)
+        advanceUntilIdle()
+
+        vm.closeVoice()
+        advanceUntilIdle()
+        assertTrue(vm.state.value.attachments.isEmpty())
+        assertTrue(vm.sendText("later", voice = true))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single().attachments.isEmpty())
+    }
+
+    @Test
+    fun aPartStillUploadingWhenVoiceClosesIsNotSent() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val b = backend().apply {
+            cannedAttach()
+            transport.gateNext["image.attach_bytes"] = gate
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.sendScreenPart(png, interruptRunning = false)
+        advanceUntilIdle()
+        vm.closeVoice()
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertFalse("prompt.submit" in b.transport.methods())
+    }
+
     private val typedModel = app.tsukaima.domain.assist.AssistModel("fast:syn:small:vision", null)
 
     @Test

@@ -501,6 +501,22 @@ class LiveVoiceController(
         }
     }
 
+    /**
+     * Tells the voice model something it should act on now (the user circled part of their screen): appended to its
+     * instructions, as the reference client's `session.instructions.append`. Nothing before the session is up.
+     */
+    fun nudge(text: String) {
+        if (!up || closing || ended) return
+        transport.send(
+            buildJsonObject {
+                put("type", "session.instructions.append")
+                put("event_id", nextEventId("instr"))
+                put("delegation_id", null as String?)
+                put("content", text)
+            },
+        )
+    }
+
     /** Quiet progress for the voice model, one short clause. */
     private fun think(delegation: String?, content: String) {
         val text = content.replace(WHITESPACE, " ").trim().take(APPEND_CHAR_LIMIT)

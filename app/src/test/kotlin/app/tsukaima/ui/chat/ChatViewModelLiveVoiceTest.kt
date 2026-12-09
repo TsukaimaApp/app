@@ -178,6 +178,8 @@ class ChatViewModelLiveVoiceTest {
     private fun backend() = Backend(
         Transport(
             mapOf(
+                "image.attach_bytes" to
+                    obj("""{"attached":true,"path":"/h/images/upload_1.png","count":1,"width":1,"height":1}"""),
                 "session.create" to
                     obj("""{"session_id":"$live","stored_session_id":"s-1","info":{},"messages":[]}"""),
                 "session.resume" to
@@ -287,6 +289,31 @@ class ChatViewModelLiveVoiceTest {
         advanceUntilIdle()
         assertTrue(b.liveTransports.isEmpty())
         assertEquals(1, b.speechInputs)
+    }
+
+    private val shot = object : app.tsukaima.ui.chat.PickedFile {
+        override fun describe() = app.tsukaima.ui.chat.FileInfo("screen.jpg", "image/jpeg", 4)
+        override fun open() = byteArrayOf(1, 2, 3, 4).inputStream()
+    }
+
+    @Test
+    fun inLiveVoiceACircleAsksTheVoiceToHandOverAndThePictureRidesOnThatRequest() = liveTest {
+        val b = backend()
+        val vm = liveVoice(b)
+
+        vm.sendScreenPart(shot, interruptRunning = false)
+        advanceTimeBy(500)
+        runCurrent()
+
+        val t = b.liveTransports.single()
+        val nudge = t.sent.single { it["type"]?.jsonPrimitive?.content == "session.instructions.append" }
+        assertEquals("The user just circled part of their screen. Ask Hermes to look at it now.", nudge["content"]?.jsonPrimitive?.content)
+        assertFalse("the app sends no turn of its own", b.transport.calls.any { it.first == "prompt.submit" })
+
+        assertTrue(vm.sendLive("look at this", "user: look at this"))
+        assertEquals(listOf("screen.jpg"), (vm.state.value.chat.items.last() as ChatItem.UserMessage).attachments)
+        assertTrue(vm.sendLive("and now?", "user: and now?"))
+        assertTrue((vm.state.value.chat.items.last() as ChatItem.UserMessage).attachments.isEmpty())
     }
 
     @Test

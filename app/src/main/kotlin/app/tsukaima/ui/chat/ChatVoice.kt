@@ -270,6 +270,9 @@ internal class ChatVoice(
         live?.controller?.setMuted(muted)
     }
 
+    /** Live engine only: see [LiveVoiceController.nudge]. */
+    fun nudgeLive(text: String) = live?.controller?.nudge(text) ?: Unit
+
     fun tapIndicator() {
         controller?.tapIndicator()
         live?.controller?.tapIndicator()
