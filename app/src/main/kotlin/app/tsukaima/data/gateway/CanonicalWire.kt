@@ -307,7 +307,7 @@ class CanonicalWire(
         val confirmed = (params["confirm_expensive_model"] as? JsonPrimitive)?.booleanOrNull == true
         val payload = buildJsonObject {
             put("model", pick.first)
-            put("provider", pick.second)
+            pick.second?.let { put("provider", it) }
             if (confirmed) modelTokens[key]?.let { put("confirm", it) }
         }
         val receipt = mutate(sid, params, "model", payload, true, timeoutMs, send)
@@ -335,7 +335,7 @@ class CanonicalWire(
                 val pick = modelPick(arg)
                 val bare = words.drop(1).singleOrNull()?.takeIf { !it.startsWith("-") }
                 when {
-                    pick != null -> "model" to obj("model" to JsonPrimitive(pick.first), "provider" to JsonPrimitive(pick.second))
+                    pick != null -> "model" to obj("model" to JsonPrimitive(pick.first), "provider" to pick.second?.let(::JsonPrimitive))
                     bare != null -> "model" to obj("model" to JsonPrimitive(bare))
                     else -> return send("slash.exec", params, timeoutMs)
                 }
@@ -494,9 +494,13 @@ class CanonicalWire(
         private const val DESCRIBE_TIMEOUT_MS = 15_000L
         private const val REFRESH_TIMEOUT_MS = 30_000L
 
-        /** `<model> --provider <slug> [--session]`, the picker's `config.set` value, as (model, provider). */
-        internal fun modelPick(value: String): Pair<String, String>? {
+        /**
+         * `<model> --provider <slug> [--session]`, the picker's `config.set` value, as (model, provider); or
+         * `<model> --session`, a name the user typed (the assistant model), with no provider.
+         */
+        internal fun modelPick(value: String): Pair<String, String?>? {
             val words = value.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (words.size == 2 && words[1] == "--session" && !words[0].startsWith("-")) return words[0] to null
             val rest = if (words.lastOrNull() == "--session") words.dropLast(1) else words
             if (rest.size != 3 || rest[0].startsWith("-") || rest[1] != "--provider" || rest[2].startsWith("-")) return null
             return rest[0] to rest[2]

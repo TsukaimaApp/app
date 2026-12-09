@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.FlowPreview
+import app.tsukaima.domain.assist.AssistModel
 import app.tsukaima.data.ChatStore
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
@@ -1139,6 +1140,36 @@ class ChatViewModel(
             return
         }
         launch { switchModel(live, provider, model, confirmed = false) }
+    }
+
+    private var assistModelFor: String? = null
+
+    /**
+     * The assistant sheet's own model ([app.tsukaima.data.prefs.Settings.assistModel]), set on this chat's live
+     * session: once per session, session-scoped on the server, and never saved as the model for new chats. A model
+     * the server's guards flag is confirmed at once (the user chose it in Settings). When Hermes refuses the name
+     * the chat keeps its model and [ChatUiState.assistNote] says why.
+     */
+    fun applyAssistModel(pick: AssistModel) {
+        val live = chat.liveSessionId ?: return
+        if (assistModelFor == live) return
+        assistModelFor = live
+        if (_state.value.model == pick.model && (pick.provider == null || _state.value.provider == pick.provider)) return
+        launch {
+            try {
+                var r = session.switchModel(live, pick.model, pick.provider)
+                if (r.confirmRequired) r = session.switchModel(live, pick.model, pick.provider, confirmExpensive = true)
+                if (r.confirmRequired) throw IllegalStateException(r.confirmMessage.ifBlank { "it needs a confirmation" })
+                _state.update {
+                    val chosen = r.value.ifBlank { pick.model }
+                    it.copy(model = chosen, provider = pick.provider ?: it.provider, chat = ChatReducer.onModelChosen(it.chat, chosen), assistNote = null)
+                }
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                _state.update { it.copy(assistNote = "Couldn’t use ${pick.model}: ${e.message ?: "gateway error"}") }
+            }
+        }
     }
 
     /** Confirm on [ChatDialog.ModelConfirm]: sends the pick again with `confirm_expensive_model`. */

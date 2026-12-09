@@ -66,6 +66,8 @@ data class ChatUiState(
     val gatewayStatus: AgentStatus? = null,
     val model: String? = null,
     val provider: String? = null,
+    /** The assistant sheet only: why its own model could not be used ([ChatViewModel.applyAssistModel]). */
+    val assistNote: String? = null,
     /** The choice sent per answered approval id, for the card's outcome label. */
     val decisions: Map<String, ApprovalChoice> = emptyMap(),
     /** Opened as a new chat (no stored session id in the route). */

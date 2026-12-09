@@ -25,6 +25,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
 import app.tsukaima.data.HermesState
@@ -1870,6 +1871,77 @@ class ChatViewModelTest {
         advanceUntilIdle()
         assertEquals(AgentStatus.Stopped, vm.state.value.status)
         assertFalse(vm.state.value.offline)
+    }
+
+    private val typedModel = app.tsukaima.domain.assist.AssistModel("fast:syn:small:vision", null)
+
+    @Test
+    fun theAssistantModelIsSetOnTheSessionOnceAndNeverSaved() = runTest(dispatcher) {
+        val b = backend().apply {
+            transport.on("config.set", obj("""{"key":"model","value":"fast:syn:small:vision","scope":"session"}"""))
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+        val before = b.settings.value?.model
+
+        vm.applyAssistModel(typedModel)
+        advanceUntilIdle()
+        vm.applyAssistModel(typedModel)
+        advanceUntilIdle()
+
+        assertEquals(1, b.transport.methods().count { it == "config.set" })
+        assertEquals("fast:syn:small:vision --session", b.transport.last("config.set")["value"]!!.jsonPrimitive.content)
+        assertEquals("fast:syn:small:vision", vm.state.value.model)
+        assertEquals(before, b.settings.value?.model)
+        assertNull(vm.state.value.assistNote)
+    }
+
+    @Test
+    fun aListedAssistantModelGoesWithItsProvider() = runTest(dispatcher) {
+        val b = backend().apply { transport.on("config.set", obj("""{"key":"model","value":"haiku","scope":"session"}""")) }
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.applyAssistModel(app.tsukaima.domain.assist.AssistModel("haiku", "anthropic"))
+        advanceUntilIdle()
+        assertEquals("haiku --provider anthropic --session", b.transport.last("config.set")["value"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun anExpensiveAssistantModelIsConfirmedWithoutADialog() = runTest(dispatcher) {
+        val b = backend().apply {
+            transport.on(
+                "config.set",
+                obj("""{"key":"model","value":"","confirm_required":true,"confirm_message":"Expensive."}"""),
+                obj("""{"key":"model","value":"fast:syn:small:vision","scope":"session"}"""),
+            )
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.applyAssistModel(typedModel)
+        advanceUntilIdle()
+        assertEquals(2, b.transport.methods().count { it == "config.set" })
+        assertEquals(true, b.transport.last("config.set")["confirm_expensive_model"]!!.jsonPrimitive.boolean)
+        assertNull(vm.state.value.dialog)
+        assertEquals("fast:syn:small:vision", vm.state.value.model)
+    }
+
+    @Test
+    fun aRefusedAssistantModelLeavesANoteAndTheChatStillSends() = runTest(dispatcher) {
+        val b = backend()
+        val vm = vm(b)
+        advanceUntilIdle()
+        val before = vm.state.value.model
+        b.transport.rpcErrors["config.set"] = app.tsukaima.data.gateway.RpcException(-32000, "unknown model")
+
+        vm.applyAssistModel(typedModel)
+        advanceUntilIdle()
+
+        assertEquals("Couldn’t use fast:syn:small:vision: unknown model", vm.state.value.assistNote)
+        assertEquals(before, vm.state.value.model)
+        assertTrue(b.toasts.isEmpty())
+        assertTrue(vm.sendText("hello", voice = true))
+        advanceUntilIdle()
+        assertTrue("prompt.submit" in b.transport.methods())
     }
 
     @Test

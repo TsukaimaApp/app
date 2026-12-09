@@ -242,11 +242,12 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
      * its selection guards flag comes back `confirm_required` (nothing switched) until it is re-sent with
      * [confirmExpensive].
      */
-    suspend fun switchModel(sessionId: String, model: String, provider: String, confirmExpensive: Boolean = false): ModelSwitched =
+    suspend fun switchModel(sessionId: String, model: String, provider: String?, confirmExpensive: Boolean = false): ModelSwitched =
         decode("config.set", rpc("config.set", buildJsonObject {
             put("session_id", sessionId)
             put("key", "model")
-            put("value", "$model --provider $provider --session")
+            // No provider: a name the user typed, which Hermes resolves itself.
+            put("value", if (provider == null) "$model --session" else "$model --provider $provider --session")
             if (confirmExpensive) put("confirm_expensive_model", true)
         }))
 

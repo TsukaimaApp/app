@@ -236,6 +236,17 @@ class CanonicalWireTest {
     }
 
     @Test
+    fun aTypedModelNameIsAMutationWithoutAProvider() = runBlocking {
+        val w = wire()
+        w.inbound(event("session.info", """{"revision":1,"execution_generation":1}"""))
+        val g = Gateway { _, _ -> result("session.mutate", "model") }
+        w.request("config.set", obj("""{"session_id":"$sid","key":"model","value":"fast:syn:small:vision --session"}"""), 1000, g.send)
+        val mutation = g.params("session.mutate")
+        assertEquals("model", mutation.str("operation"))
+        assertEquals(obj("""{"model":"fast:syn:small:vision"}"""), mutation["payload"])
+    }
+
+    @Test
     fun aGuardedModelIsConfirmedWithTheGatewaysToken() = runBlocking {
         val w = wire()
         w.inbound(event("session.info", """{"revision":1,"execution_generation":1}"""))
@@ -420,5 +431,7 @@ class CanonicalWireTest {
         assertNull(CanonicalWire.modelPick("m --global"))
         assertNull(CanonicalWire.modelPick("--provider p"))
         assertNull(CanonicalWire.modelPick(""))
+        assertEquals("fast:syn:small:vision" to null, CanonicalWire.modelPick("fast:syn:small:vision --session"))
+        assertNull(CanonicalWire.modelPick("two words --session"))
     }
 }
