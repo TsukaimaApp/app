@@ -178,6 +178,8 @@ class GatewayClient(
         post(Input.Disconnect)
     }
 
+    override val stopKeepsQueue: Boolean get() = wire.active
+
     override suspend fun request(method: String, params: JsonObject): JsonObject =
         request(method, params, DEFAULT_TIMEOUT_MS)
 

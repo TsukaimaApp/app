@@ -211,7 +211,7 @@ class CanonicalWireTest {
         val steered = w.request("session.steer", obj("""{"session_id":"$sid","text":"also"}"""), 1000, g.send)
         val stopped = w.request("session.interrupt", obj("""{"session_id":"$sid"}"""), 1000, g.send)
         assertEquals(obj("""{"session_id":"$sid","text":"also","execution_generation":5}"""), g.params("session.steer"))
-        assertEquals(obj("""{"session_id":"$sid","execution_generation":5,"hold_queue":true}"""), g.params("session.interrupt"))
+        assertEquals(obj("""{"session_id":"$sid","execution_generation":5}"""), g.params("session.interrupt"))
         assertEquals("queued", steered.str("status"))
         assertEquals("interrupted", stopped.str("status"))
     }
@@ -411,29 +411,6 @@ class CanonicalWireTest {
         } catch (e: PdfPagesUnavailable) {
             assertEquals(0, g.sent.size)
         }
-    }
-
-    @Test
-    fun stopWithdrawsTheMessagesQueuedBehindTheTurn() = runBlocking {
-        val w = wire()
-        w.inbound(event("message.start", "{}", generation = 2))
-        val g = Gateway { method, _ ->
-            when (method) {
-                "prompt.submit" -> obj("""{"admission_id":"adm-2","status":"queued","ref":{"session_id":"$sid"}}""")
-                "prompt.cancel" -> throw RpcException(4001, "not_found")
-                else -> null
-            }
-        }
-        // The gateway's list names one waiting row; a second is admitted right before the Stop.
-        w.inbound(event("session.info", """{"revision":3,"pending":[{"admission_id":"adm-0","status":"started"},{"admission_id":"adm-1","status":"queued"}]}"""))
-        w.request("prompt.submit", obj("""{"session_id":"$sid","text":"later","queued":true}"""), 1000, g.send)
-        val stopped = w.request("session.interrupt", obj("""{"session_id":"$sid"}"""), 1000, g.send)
-        assertEquals("interrupted", stopped.str("status")) // a row that started meanwhile refuses its cancel: still a Stop
-        assertEquals(listOf("prompt.submit", "session.interrupt", "prompt.cancel", "prompt.cancel"), g.sent.map { it.first })
-        assertEquals(listOf("adm-1", "adm-2"), g.sent.filter { it.first == "prompt.cancel" }.map { it.second.str("admission_id") })
-        // Withdrawn once.
-        w.request("session.interrupt", obj("""{"session_id":"$sid"}"""), 1000, g.send)
-        assertEquals(2, g.count("prompt.cancel"))
     }
 
     @Test

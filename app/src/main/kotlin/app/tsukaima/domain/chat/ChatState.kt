@@ -375,6 +375,8 @@ data class ChatState(
      * the queued echoes.
      */
     val stopRequested: Boolean = false,
+    /** With [stopRequested]: this server runs the queued messages after a Stop instead of dropping them. */
+    val stopKeepsQueue: Boolean = false,
     /**
      * The highest todo revision applied for the live session, kept after a clear so a lower-revision replay (or a
      * stale resume seed) is ignored; -1 before any. A new live session has its own counter and resets it.

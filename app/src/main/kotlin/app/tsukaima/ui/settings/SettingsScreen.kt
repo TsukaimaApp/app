@@ -130,6 +130,10 @@ class SettingsActions(
     val onReportProblem: () -> Unit = {},
     /** The crash banner's "Report": share a report, then forget the crash. */
     val onReportCrash: () -> Unit = {},
+    /** "Save report to Downloads": build the report and write it to the phone's Downloads. */
+    val onSaveReport: () -> Unit = {},
+    /** The crash banner's "Save": the same, then forget the crash. */
+    val onSaveCrashReport: () -> Unit = {},
     /** The crash banner's "Dismiss". */
     val onDismissCrash: () -> Unit = {},
     val onAskSignOut: (Boolean) -> Unit = {},
@@ -207,6 +211,8 @@ fun SettingsScreen(
             onSimulateOffline = vm::setSimulateOffline,
             onReportProblem = { vm.reportProblem() },
             onReportCrash = { vm.reportProblem(fromCrash = true) },
+            onSaveReport = { vm.saveReportFile() },
+            onSaveCrashReport = { vm.saveReportFile(fromCrash = true) },
             onDismissCrash = vm::dismissCrash,
             onAskSignOut = vm::askSignOut,
             onSignOut = vm::signOut,
@@ -707,6 +713,7 @@ private fun SettingsPageBody(
                 Column(Modifier.bleed(12.dp)) {
                     state.lastCrash?.let { CrashBanner(it, actions) }
                     ReportProblemRow(state.reporting, actions.onReportProblem)
+                    SaveReportRow(state.reporting, actions.onSaveReport)
                 }
             }
             }
@@ -831,6 +838,17 @@ private fun ReportProblemRow(reporting: Boolean, onClick: () -> Unit) {
     )
 }
 
+/** "Save report to Downloads": the same report as a file on the phone, for when sharing cannot reach its reader. */
+@Composable
+private fun SaveReportRow(reporting: Boolean, onClick: () -> Unit) {
+    TsukaimaRow(
+        title = "Save report to Downloads",
+        subtitle = if (reporting) "Collecting logs…" else "Keep logs and the last crash as a file on this phone",
+        leading = IconName.Download,
+        onClick = onClick.takeUnless { reporting },
+    )
+}
+
 /** Shown while a crash from an earlier run is recorded: share it ("Report") or forget it ("Dismiss"). */
 @Composable
 private fun CrashBanner(crash: CrashRecord, actions: SettingsActions) {
@@ -847,6 +865,7 @@ private fun CrashBanner(crash: CrashRecord, actions: SettingsActions) {
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
         ) {
             GhostButton("Dismiss", actions.onDismissCrash, size = ButtonSize.Sm)
+            GhostButton("Save", actions.onSaveCrashReport, size = ButtonSize.Sm)
             SecondaryButton("Report", actions.onReportCrash, size = ButtonSize.Sm)
         }
     }

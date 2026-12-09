@@ -40,19 +40,21 @@ class LiveGatewayTest {
     private val http = OkHttpClient.Builder().readTimeout(60, TimeUnit.SECONDS).build()
     private val json = "application/json".toMediaType()
 
-    private fun post(path: String, body: String, token: String? = null): Pair<JsonObject, List<String>> {
+    private fun post(path: String, body: String, auth: Pair<String, String>? = null): Pair<JsonObject, List<String>> {
         val request = Request.Builder().url("$url$path").post(body.toRequestBody(json))
-            .apply { token?.let { header("Authorization", "Bearer $it") } }.build()
+            .apply { auth?.let { header(it.first, it.second) } }.build()
         http.newCall(request).execute().use { response ->
             check(response.isSuccessful) { "$path: HTTP ${response.code}" }
             return HermesJson.parseToJsonElement(response.body.string()).jsonObject to response.headers("Set-Cookie")
         }
     }
 
-    private fun login(): String {
+    /** The header that carries the sign-in: a bearer, or the cookies themselves at a gateway's Webapp address. */
+    private fun login(): Pair<String, String> {
         val body = """{"provider":"basic","username":"${System.getenv("HERMES_TEST_USER")}","password":"${System.getenv("HERMES_TEST_PASSWORD")}"}"""
-        val cookies = post("/auth/password-login", body).second
-        return cookies.first { it.startsWith("hermes_session_at=") }.substringAfter('=').substringBefore(';')
+        val cookies = post("/auth/password-login", body).second.map { it.substringBefore(';') }
+        cookies.firstOrNull { it.startsWith("hermes_session_at=") }?.let { return "Authorization" to "Bearer " + it.substringAfter('=') }
+        return "Cookie" to cookies.filter { it.startsWith("hermes_") }.joinToString("; ")
     }
 
     @Test
@@ -136,11 +138,15 @@ class LiveGatewayTest {
             assertEquals("queued", session.steer(live, "also say: steered"))
             assertEquals("queued", session.submit(live, "Reply with exactly: two", queued = true).status)
             assertEquals("interrupted", session.interrupt(live))
-            // Stop ends the turn and drops what was queued behind it, on either wire.
-            until("the stopped turn's end") { !chat.status.turnLive }
-            delay(6_000)
-            assertTrue("the queued message ran after Stop: ${replies()}", replies().none { "two" in it })
-            assertTrue(!synchronized(lock) { chat.status.turnLive })
+            if (session.stopKeepsQueue) {
+                // Hermes 1.0's gateway: Stop ends the turn, and the queued message runs next.
+                until("the queued turn's reply") { replies().any { "two" in it } && !chat.status.turnLive }
+            } else {
+                // 0.23: Stop also drops what was queued behind the turn.
+                until("the stopped turn's end") { !chat.status.turnLive }
+                delay(6_000)
+                assertTrue("the queued message ran after Stop: ${replies()}", replies().none { "two" in it })
+            }
 
             // Open the chat again, as after a reconnect: stored rows, in display form.
             val resumed = session.resume(made.storedSessionId ?: live)
@@ -165,7 +171,7 @@ class LiveGatewayTest {
             send("image", "l5")
             session.submit(live, "Reply with exactly: four")
             until("the reply to the message with an image") { "four" in replies() && !chat.status.turnLive }
-            val stored = http.newCall(Request.Builder().url("$url/api/sessions/${made.storedSessionId ?: live}/messages?limit=100").header("Authorization", "Bearer $token").build())
+            val stored = http.newCall(Request.Builder().url("$url/api/sessions/${made.storedSessionId ?: live}/messages?limit=100").header(token.first, token.second).build())
                 .execute().use { it.body.string() }
             val name = image.path.substringAfterLast('/')
             assertTrue("the sent image is in the stored turn", name in stored)

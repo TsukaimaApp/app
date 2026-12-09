@@ -87,6 +87,18 @@ class AuthInterceptor(
 
     private fun sameOrigin(a: HttpUrl, b: HttpUrl) = a.scheme == b.scheme && a.host == b.host && a.port == b.port
 
-    private fun Request.withBearer(token: String?): Request =
-        if (token == null) this else newBuilder().header("Authorization", "Bearer $token").build()
+    /**
+     * The stored credential on the request: a bearer token, or the sign-in cookies themselves ([COOKIE_CREDENTIAL])
+     * for a server that takes no bearer made from a cookie (Hermes 1.0's Webapp address, see [HermesApi.loginBlocking]).
+     */
+    private fun Request.withBearer(token: String?): Request = when {
+        token == null -> this
+        token.startsWith(COOKIE_CREDENTIAL) -> newBuilder().header("Cookie", token.removePrefix(COOKIE_CREDENTIAL)).build()
+        else -> newBuilder().header("Authorization", "Bearer $token").build()
+    }
+
+    companion object {
+        /** Prefix of a stored credential that is a `Cookie` header value, not a bearer token. */
+        const val COOKIE_CREDENTIAL = "cookie:"
+    }
 }

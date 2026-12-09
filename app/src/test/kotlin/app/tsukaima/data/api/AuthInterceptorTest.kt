@@ -63,6 +63,16 @@ class AuthInterceptorTest {
     private fun ok(code: Int = 200) = MockResponse.Builder().code(code).body("{}").build()
 
     @Test
+    fun aCookieCredentialGoesOutAsCookiesNotAsABearer() {
+        creds.save("pw", "cookie:hermes_session_at_71fa=at; hermes_webapp_signin_71fa=s", baseUrl())
+        server.enqueue(ok())
+        assertEquals(200, get(client()))
+        val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("hermes_session_at_71fa=at; hermes_webapp_signin_71fa=s", sent.headers["Cookie"])
+        assertEquals(null, sent.headers["Authorization"])
+    }
+
+    @Test
     fun addsBearerHeader() {
         creds.save("pw", "tok", baseUrl())
         server.enqueue(ok())

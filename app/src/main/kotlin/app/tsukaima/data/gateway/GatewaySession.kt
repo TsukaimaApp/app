@@ -22,6 +22,9 @@ import java.io.IOException
  */
 class GatewaySession(private val transport: RpcTransport, private val profile: () -> String? = { null }) {
 
+    /** See [RpcTransport.stopKeepsQueue]. */
+    val stopKeepsQueue: Boolean get() = transport.stopKeepsQueue
+
     suspend fun create(cwd: String?, model: String?, provider: String? = null, source: String = SOURCE): SessionCreated {
         val params = buildJsonObject {
             put("source", source)

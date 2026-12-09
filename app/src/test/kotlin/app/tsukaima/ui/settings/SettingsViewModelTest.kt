@@ -187,6 +187,46 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun saveReportWritesAFileWithoutTheScreenAndAFailureToasts() = runBlocking<Unit> {
+        val saved = java.util.concurrent.CopyOnWriteArrayList<Pair<String, String>>()
+        var fail = false
+        val cleared = java.util.concurrent.atomic.AtomicInteger()
+        val vm = SettingsViewModel(
+            repo, store, creds, connection,
+            toast = { toasts += it },
+            buildReport = { "REPORT" },
+            saveReport = { name, text -> if (fail) throw java.io.IOException("no Downloads") else saved += name to text },
+            clock = { 1_796_775_000_000L },
+            lastCrash = { crash },
+            clearCrash = { cleared.incrementAndGet() },
+        ).also { vms += it }
+        vm.await { it.lastCrash != null }
+        val name = reportFileName(1_796_775_000_000L)
+
+        // The screen is not resumed: a save needs none.
+        vm.saveReportFile()
+        vm.await { !it.reporting && saved.size == 1 }
+        assertEquals(name to "REPORT", saved.single())
+        assertTrue("Report saved to Downloads: $name" in toasts)
+        assertEquals(crash, vm.state.value.lastCrash) // the plain row keeps the banner
+
+        vm.saveReportFile(fromCrash = true)
+        vm.await { it.lastCrash == null && !it.reporting }
+        assertEquals(2, saved.size)
+
+        fail = true
+        vm.saveReportFile()
+        vm.await { !it.reporting }
+        withTimeout(STORE_TIMEOUT_MS) { while ("Couldn’t save the report" !in toasts) kotlinx.coroutines.delay(10) }
+        assertEquals(2, saved.size)
+    }
+
+    @Test
+    fun reportFileNameCarriesTheLocalDateAndTime() {
+        assertEquals("tsukaima-report-20261209-142233.txt", reportFileName(1_796_826_153_000L, java.time.ZoneId.of("UTC")))
+    }
+
+    @Test
     fun reportShareDoesNotLeakIntoALaterVisit() = runBlocking<Unit> {
         val gate = java.util.concurrent.CountDownLatch(1)
         val vm = SettingsViewModel(

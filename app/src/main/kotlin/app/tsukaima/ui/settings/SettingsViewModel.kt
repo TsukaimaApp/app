@@ -138,6 +138,9 @@ class SettingsViewModel(
     private val voiceLanguages: (includeEngine: Boolean) -> List<VoiceLanguage> = { emptyList() },
     /** Builds the problem report (`Diagnostics.buildReport`); blocking, run on [io]. */
     private val buildReport: () -> String = { "" },
+    /** Writes report text as file `name` into the phone's Downloads; blocking, run on [io]. Throws when it cannot. */
+    private val saveReport: (name: String, text: String) -> Unit = { _, _ -> },
+    private val clock: () -> Long = System::currentTimeMillis,
     /** The crash recorded on an earlier run (`Diagnostics.lastCrash`); blocking, run on [io]. */
     private val lastCrash: () -> CrashRecord? = { null },
     /** Forgets the recorded crash (`Diagnostics.clearCrash`); blocking, run on [io]. */
@@ -589,6 +592,26 @@ class SettingsViewModel(
     }
 
     /**
+     * "Save report to Downloads": builds the report and writes it as `tsukaima-report-<date>-<time>.txt` into the
+     * phone's Downloads, for when the share sheet cannot reach where the report should go. Unlike a share it needs no
+     * screen, so it finishes after the screen was left too. With [fromCrash] the recorded crash is forgotten once the
+     * file is written. A tap while a report is being built is ignored.
+     */
+    fun saveReportFile(fromCrash: Boolean = false) {
+        if (_state.value.reporting) return
+        _state.update { it.copy(reporting = true) }
+        viewModelScope.launch {
+            val name = reportFileName(clock())
+            val saved = withContext(io) { runCatching { saveReport(name, buildReport()) } }
+            saved.onSuccess {
+                if (fromCrash) dismissCrash()
+                toast("Report saved to Downloads: $name")
+            }.onFailure { toast("Couldn’t save the report") }
+            _state.update { it.copy(reporting = false) }
+        }
+    }
+
+    /**
      * The screen's lifecycle: [resumed] while the settings screen is resumed. A pause (or leaving) drops the report
      * being built for it.
      */
@@ -673,3 +696,7 @@ data class ReportShare(val id: Long, val text: String)
 
 /** One [SettingsViewModel.reportProblem] request. */
 private class ReportRequest(val id: Long, val fromCrash: Boolean)
+
+/** `tsukaima-report-20261209-142233.txt` for a report built at [at] (ms), in the phone's time zone. */
+internal fun reportFileName(at: Long, zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
+    "tsukaima-report-" + java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmmss").format(java.time.Instant.ofEpochMilli(at).atZone(zone)) + ".txt"

@@ -25,6 +25,12 @@ interface RpcTransport {
      */
     fun respond(id: String, result: JsonObject): Boolean
 
+    /**
+     * Whether a Stop leaves the messages queued behind the turn to run next (Hermes 1.0's gateway). False: the
+     * server drops them with the Stop (Hermes 0.23), and the chat marks them Not sent.
+     */
+    val stopKeepsQueue: Boolean get() = false
+
     /** Declines a server→client request with a JSON-RPC error frame; same return contract as [respond]. */
     fun respondError(id: String, code: Int, message: String): Boolean
 }

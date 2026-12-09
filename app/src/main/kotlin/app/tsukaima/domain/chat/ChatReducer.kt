@@ -508,7 +508,8 @@ object ChatReducer {
         val settled = s.items.mapIndexed { i, it ->
             when {
                 it is ChatItem.ConnectionRequest && !it.settled -> it.copy(settled = true)
-                stopped && it is ChatItem.UserMessage && it.queued -> it.copy(queued = false, failed = true)
+                // Hermes 1.0's gateway keeps the queue through a Stop: the echoes stay queued and run next.
+                stopped && !s.stopKeepsQueue && it is ChatItem.UserMessage && it.queued -> it.copy(queued = false, failed = true)
                 // Stop drops a steer the agent has not read (Hermes `clear_interrupt`, hard cancel).
                 stopped && it is ChatItem.UserMessage && it.steerWaiting -> it.copy(steer = false, steerWaiting = false, failed = true)
                 interrupted && it is ChatItem.ToolCall && it.status == ToolStatus.Running && i >= turnStart -> it.copy(status = ToolStatus.Interrupted)
@@ -520,7 +521,7 @@ object ChatReducer {
         val unread = settled.filter { it is ChatItem.UserMessage && it.steerWaiting }
         val items = if (unread.isEmpty()) settled
         else settled - unread.toSet() + unread.map { (it as ChatItem.UserMessage).copy(steer = false, steerWaiting = false, queued = true) }
-        return s.copy(items = items, stopRequested = false, compacting = false, queuedTurnNext = items.any { it is ChatItem.UserMessage && it.queued })
+        return s.copy(items = items, stopRequested = false, stopKeepsQueue = false, compacting = false, queuedTurnNext = items.any { it is ChatItem.UserMessage && it.queued })
     }
 
     /**
@@ -650,7 +651,8 @@ object ChatReducer {
     }
 
     /** The app sent Stop ([requested]), or it turned out there was nothing to stop: see [afterTurnEnd]. */
-    fun onStopRequested(state: ChatState, requested: Boolean): ChatState = state.copy(stopRequested = requested)
+    fun onStopRequested(state: ChatState, requested: Boolean, keepsQueue: Boolean = false): ChatState =
+        state.copy(stopRequested = requested, stopKeepsQueue = requested && keepsQueue)
 
     /** The turn that just started is the oldest queued echo's: it is sent now and its reply lands below it. */
     private fun startQueuedTurn(s: ChatState): ChatState {

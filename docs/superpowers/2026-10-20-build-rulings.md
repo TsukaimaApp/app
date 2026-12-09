@@ -371,8 +371,9 @@ Hermes 1.0 (2026-12-08) runs dashboard chats in the gateway by default. Rulings:
   to test. Rejected: a second set of wrappers per wire (two code paths in every chat feature).
 - **Create label `gui`.** The gateway's label list is closed. `gui` puts the app's chats in the lists people read
   (Desktop, Webapp); `tool` would hide them from every picker. The app's name rides as `client`.
-- **Stop withdraws the queue.** The gateway would run queued messages after a Stop; the chat already shows them as
-  Not sent, as 0.23 dropped them. The same behaviour on both servers beats the gateway's default.
+- **Stop keeps the queue on 1.0** (the user's choice, 2026-12-09, over my first build that withdrew it to match
+  0.23). The gateway runs queued messages after a Stop; the chat keeps their bubbles queued there
+  (`RpcTransport.stopKeepsQueue` → `ChatState.stopKeepsQueue`). On 0.23 the server drops them and they read Not sent.
 - **PDF as a file.** The gateway renders no PDF pages. A file in the workspace still reaches the agent; refusing the
   PDF would not. The user can overrule this (it changes what the model sees: text it extracts, not page images).
 - **A refused fence is retried once** after reading the fences again. A refusal wrote nothing, and one phone is
@@ -380,5 +381,8 @@ Hermes 1.0 (2026-12-08) runs dashboard chats in the gateway by default. Rulings:
 - **A live test with the app's own client** (`LiveGatewayTest`, `scripts/e2e-live.sh`). The Python smoke test sends
   hand-written frames, so it cannot show that the Kotlin translation is right. The live test is skipped in a normal
   unit-test run (no `HERMES_TEST_URL`).
-- **Not done:** the moved-backend setup (`gateway migrate --backends`) was not tried; the official mobile
-  connector plugin (push relay, device tools) is a feature question for the user.
+- **Cookies as the credential at a moved backend.** The gateway's Webapp address refuses a bearer made from the
+  sign-in cookie. Rather than add the native PKCE sign-in (a browser round trip) for the same username and password,
+  the app sends the cookies back, stored in the one credential slot behind a `cookie:` prefix. The 401 → password
+  re-login path is unchanged.
+- **Not done:** the official mobile connector plugin (push relay, device tools) is a feature question for the user.

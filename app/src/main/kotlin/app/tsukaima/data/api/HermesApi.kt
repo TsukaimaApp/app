@@ -91,7 +91,9 @@ class HermesApi(
                 503 -> throw ApiException(503, "Login unavailable on server (503)")
             }
             if (!response.isSuccessful) throw ApiException.fromResponse(response.code, response.body.string())
-            return response.headers("Set-Cookie").firstNotNullOfOrNull { parseSessionCookie(it) }
+            val cookies = response.headers("Set-Cookie")
+            return cookies.firstNotNullOfOrNull { parseSessionCookie(it) }
+                ?: gatewayCookies(cookies)
                 ?: throw ApiException(response.code, "Login response carried no $SESSION_COOKIE cookie")
         }
     }
@@ -688,7 +690,27 @@ class HermesApi(
         return value.takeIf { it.isNotEmpty() }
     }
 
+    /**
+     * The sign-in of a Hermes 1.0 gateway's Webapp address (a backend moved with `hermes gateway migrate
+     * --backends`). Its cookies carry the gateway's id (`hermes_session_at_<id>`, `hermes_webapp_signin_<id>`), and
+     * it takes a bearer token only from its own native sign-in, never one made from a cookie: the session cookie is
+     * valid there only together with the sign-in cookie. So the credential is the cookies as sent, kept as one
+     * `Cookie` header value behind [AuthInterceptor.COOKIE_CREDENTIAL]. Null when no such session cookie was set.
+     */
+    private fun gatewayCookies(headers: List<String>): String? {
+        val pairs = headers.mapNotNull { header ->
+            val pair = header.substringBefore(';').trim()
+            val name = COOKIE_PREFIXES.fold(pair.substringBefore('=')) { n, prefix -> if (prefix.isNotEmpty()) n.removePrefix(prefix) else n }
+            pair.takeIf { '=' in it && GATEWAY_COOKIE.matches(name) && it.substringAfter('=').isNotEmpty() }
+        }
+        if (pairs.none { it.substringBefore('=').contains(SESSION_COOKIE + "_") }) return null
+        return AuthInterceptor.COOKIE_CREDENTIAL + pairs.joinToString("; ")
+    }
+
     companion object {
+        /** A gateway-scoped sign-in cookie: `hermes_session_at_<id>`, `hermes_webapp_signin_<id>` and the like. */
+        private val GATEWAY_COOKIE = Regex("hermes_[a-z_]+_[0-9a-f]{6,64}")
+
         /** [fetchImage] reads at most this much; a bigger image is a failure. */
         internal const val IMAGE_MAX_BYTES = 8_000_000L
 

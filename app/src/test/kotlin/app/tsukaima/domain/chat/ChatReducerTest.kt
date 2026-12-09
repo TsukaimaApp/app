@@ -1007,6 +1007,24 @@ class ChatReducerTest {
     }
 
     @Test
+    fun stopKeepsTheQueueOnAServerThatRunsItNext() {
+        // Hermes 1.0's gateway: a Stop ends the turn only; the queued message is the next turn.
+        val queued = ChatReducer.onSubmitAccepted(
+            ChatReducer.onSubmitted(live.feed(ev("message.start", seq = 1)), "later", "u-l1", flair, queued = true),
+            "u-l1", null, status = "queued",
+        )
+        val stopped = ChatReducer.onStopRequested(queued, true, keepsQueue = true)
+            .feed(ev("message.complete", """{"text":"","status":"interrupted"}""", seq = 2))
+        val echo = stopped.items.first { it.id == "u-l1" } as ChatItem.UserMessage
+        assertTrue("still waiting to run", echo.queued)
+        assertFalse(echo.failed)
+        assertTrue(stopped.queuedTurnNext)
+        assertFalse(stopped.stopRequested || stopped.stopKeepsQueue)
+        val running = stopped.feed(ev("message.start", seq = 3))
+        assertFalse("its turn started", (running.items.first { it.id == "u-l1" } as ChatItem.UserMessage).queued)
+    }
+
+    @Test
     fun stopFlagClearsOnLiveSessionChange() {
         val stopping = ChatReducer.onStopRequested(live.feed(ev("message.start", seq = 1)), true)
         // A re-attach of the same live session keeps it: the turn end may still be replayed.

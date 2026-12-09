@@ -73,9 +73,6 @@ class CanonicalWire(
      */
     private val staged = ConcurrentHashMap<String, List<JsonObject>>()
 
-    /** Admissions waiting behind a running turn, per session: what a Stop withdraws. */
-    private val queued = ConcurrentHashMap<String, Set<String>>()
-
     /** `runtime.describe` of this connection: the create parameters and capabilities the gateway lists. */
     @Volatile private var contract: Contract? = null
 
@@ -86,7 +83,6 @@ class CanonicalWire(
         active = payload["session_authority"].let { it != null && it !is JsonNull }
         subscriptions.clear()
         staged.clear()
-        queued.clear()
         prompts.clear()
         answered.clear()
         contract = null
@@ -107,11 +103,6 @@ class CanonicalWire(
                 if (event.type == "session.info") revisions[sid] = revision
                 if (event.type == "session.updated" && (payload.string("session_id") ?: sid) == sid) raise(revisions, sid, revision)
             }
-        }
-        (payload["pending"] as? JsonArray)?.takeIf { event.type == "session.info" && sid.isNotEmpty() }?.let { rows ->
-            // The gateway's own list of what waits: a row that started, settled or was withdrawn is gone from it.
-            val ids = rows.mapNotNull { row -> (row as? JsonObject)?.takeIf { it.string("status") == "queued" }?.string("admission_id") }.toSet()
-            if (ids.isEmpty()) queued.remove(sid) else queued[sid] = ids
         }
         val kind = OPEN[event.type]
         val promptId = payload.string("prompt_id")
@@ -271,32 +262,18 @@ class CanonicalWire(
             if (params.string("submission_id") == null && params.string("input_id") == null) put("submission_id", newId())
             if (images.isNotEmpty() && params["attachments"] == null) put("attachments", JsonArray(images))
         }
-        return send("prompt.submit", request, timeoutMs).also { receipt ->
-            // Known as waiting at once, so a Stop right after it withdraws it; `session.info` keeps the list current.
-            val admission = receipt.string("admission_id")
-            if (admission != null && receipt.string("status") == "queued") queued.merge(sid, setOf(admission)) { old, new -> old + new }
+        return send("prompt.submit", request, timeoutMs).also {
             // Sent: only images uploaded while the call ran stay for the next message.
             staged.computeIfPresent(sid) { _, list -> (list - images.toSet()).ifEmpty { null } }
         }
     }
 
     /**
-     * Stop. On the old wire a Stop also dropped the messages queued behind the turn, and the chat marks them "Not
-     * sent"; the gateway would run them next. So the queue is held with the Stop (`hold_queue`) and each queued
-     * message is withdrawn (`prompt.cancel`).
+     * Stop names the running turn. The messages queued behind it run next, as the gateway orders them
+     * ([RpcTransport.stopKeepsQueue]); the old wire dropped them.
      */
     private suspend fun interrupt(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
-        val waiting = queued[sid].orEmpty()
-        val request = JsonObject(params.plus("execution_generation", generation(sid, params, send)) + ("hold_queue" to JsonPrimitive(true)))
-        send("session.interrupt", request, timeoutMs)
-        for (admission in waiting) {
-            try {
-                send("prompt.cancel", profiled(params, obj("session_id" to JsonPrimitive(sid), "admission_id" to JsonPrimitive(admission))), timeoutMs)
-            } catch (e: RpcException) {
-                // Started or settled meanwhile: nothing left to withdraw.
-            }
-        }
-        queued.remove(sid)
+        send("session.interrupt", params.plus("execution_generation", generation(sid, params, send)), timeoutMs)
         // The receipt names the turn's state, not a status; a refusal would have been an error.
         return buildJsonObject { put("status", "interrupted") }
     }

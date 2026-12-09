@@ -64,6 +64,27 @@ class HermesApiTest {
     }
 
     @Test
+    fun loginAtAGatewaysWebappAddressKeepsItsCookies() = runBlocking {
+        // Hermes 1.0, backend moved onto the gateway (recorded 2026-12-09): gateway-scoped names, no bearer from them.
+        server.enqueue(
+            MockResponse.Builder()
+                .code(200)
+                .addHeader("Set-Cookie", "hermes_session_at_71fa348d27053f79=at.v; Path=/; HttpOnly")
+                .addHeader("Set-Cookie", "hermes_session_rt_71fa348d27053f79=rt.v; Path=/; HttpOnly")
+                .addHeader("Set-Cookie", "hermes_session_provider_71fa348d27053f79=basic; Path=/")
+                .addHeader("Set-Cookie", "hermes_webapp_signin_71fa348d27053f79=abc123; Path=/; HttpOnly")
+                .addHeader("Set-Cookie", "unrelated=1; Path=/")
+                .body("""{"ok":true,"next":"/"}""")
+                .build(),
+        )
+        assertEquals(
+            "cookie:hermes_session_at_71fa348d27053f79=at.v; hermes_session_rt_71fa348d27053f79=rt.v; " +
+                "hermes_session_provider_71fa348d27053f79=basic; hermes_webapp_signin_71fa348d27053f79=abc123",
+            api().login("u", "p"),
+        )
+    }
+
+    @Test
     fun loginAcceptsHostPrefixedCookieBehindHttps() = runBlocking {
         // Tailscale Serve / any TLS front: the dashboard names its cookies `__Host-…; Secure`.
         server.enqueue(

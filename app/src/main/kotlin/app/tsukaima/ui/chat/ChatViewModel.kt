@@ -797,7 +797,7 @@ class ChatViewModel(
     fun interrupt() {
         _state.update { it.copy(menu = null) }
         val live = chat.liveSessionId ?: return
-        setChat { ChatReducer.onStopRequested(it, true) }
+        setChat { ChatReducer.onStopRequested(it, true, keepsQueue = session.stopKeepsQueue) }
         launch {
             var stopped = false
             attempt("Couldn’t stop the agent") {

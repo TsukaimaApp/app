@@ -651,7 +651,17 @@ Hermes 1.0 keeps `hermes dashboard` and every REST route above, but by default i
 dashboard's process. `dashboard.sessions` (config.yaml; unset = `gateway`, `legacy` = as before) decides: with
 `gateway`, each `/api/ws` socket is piped to the profile's gateway (`hermes_cli/web_server_session_relay.py`), which
 speaks its own wire. `GET /api/status` reports it as `session_relay: {mode, state, reason}`. A backend moved with
-`hermes gateway migrate --backends` serves the same wire without the relay (not tried here: the move was not run).
+`hermes gateway migrate --backends` serves the same wire without the relay (tried 2026-12-09: the gateway's Webapp
+listener then owns the address, `session_relay` is absent from `/api/status`, and the relay's shims are gone, so a
+`prompt.submit` without `submission_id` is 4001).
+
+**Sign-in at a moved backend** (recorded). `POST /auth/password-login` still answers `{"ok":true}`, but its cookies
+carry the gateway's id: `hermes_session_at_<16 hex>`, `hermes_session_rt_<id>`, `hermes_session_provider_<id>` and
+`hermes_webapp_signin_<id>`. `Authorization: Bearer <session_at value>` → 401 `invalid_or_expired_session` (that
+listener takes a bearer only from its own `/auth/native/*` sign-in). The cookies sent back as a `Cookie` header work on
+every route, `POST /api/auth/ws-ticket` and session edits included; the session cookie alone is 401 `signed_out`, it
+needs `hermes_webapp_signin_<id>` beside it. The app keeps the cookies as its credential there
+(`AuthInterceptor.COOKIE_CREDENTIAL`).
 
 **Telling the wires apart.** `gateway.ready`'s payload has `session_authority: true` on the gateway's wire and no such
 key on the old one. `CanonicalWire` (app) translates only when it is there, so 0.23 and 1.0-legacy see the old calls.
@@ -676,7 +686,7 @@ envelope adds `execution_generation`, `authority_epoch`, `admission_id` and `rep
 | `prompt.submit` | needs `submission_id` (or `input_id`); the receipt is `{admission_id, ref, status: "queued", …}` for every send, no `user_row_id`. The truncation keys (`truncate_before_row_id`, `confirm_*`) → 4001; an edit is a `rewind` mutation first (`payload {target_message_id: <user row id>}`), then a plain submit. `queued`, `voice_turn`, `interrupted`, `surface`, `voice_context` are taken. |
 | images | `image.attach_bytes` → `{path, mime, …}`. For a client that called `runtime.describe` the gateway queues nothing: the next `prompt.submit` lists them as `attachments: [{path, mime}]` (png, jpeg, gif, webp; at most 10). `image.detach` → 4001 "session not found" (it reaches the old handler); the app just stops listing the image. |
 | `pdf.attach` | 4001 "session not found": not served. The app attaches the PDF with `file.attach`. |
-| `session.interrupt {session_id}` | needs `execution_generation` of the running turn, else 4001 `stale_generation`. The receipt is the session handle, no `status`. The queue behind the turn keeps running unless `hold_queue: true`; the app sends that and withdraws each queued row with `prompt.cancel {session_id, admission_id}` (ids from `session.info.pending` rows with `status: "queued"` and from its own receipts), which is what Stop did on the old wire. |
+| `session.interrupt {session_id}` | needs `execution_generation` of the running turn, else 4001 `stale_generation`. The receipt is the session handle, no `status`. The queue behind the turn keeps running (the old wire dropped it); `hold_queue: true` would hold it until `prompt.resume_queue`, and `prompt.cancel {session_id, admission_id}` withdraws one row. The app sends neither: queued messages run next, and their bubbles stay queued (`ChatState.stopKeepsQueue`). |
 | `session.steer {session_id, text}` | the same plus `execution_generation`; → `{status: "queued"}`. |
 | `session.title`, `session.archive`, `session.delete`, `session.cwd.set`, `session.branch`, `session.compress`, `config.set key=model` | -32601 (or, for the model, 4001 `use_session_mutation_model`). All are `session.mutate {session_id, request_id, expected_revision, operation, payload[, expected_generation]}` with operation `rename {title}`, `archive {archived}`, `delete {}`, `workspace {cwd}`, `branch {through_message_id}`, `compress {[focus]}`, `model {model, provider[, confirm]}`, `rewind {target_message_id}`. `expected_generation` is needed for all but rename and archive. Receipts: `{session_id, revision, execution_generation, operation, …}` plus `title` / `archived` / `deleted_ids` / `cwd` / `branched_session_id, copied_messages` / `summary{headline…}, message_count` / `model, provider` / `rewound_count`. A wrong fence → 4001 `revision_conflict` or `stale_generation`. |
 | `session.close` | -32601. `session.detach {session_id, subscription_id}` drops this socket's view; the session lives on. |

@@ -36,9 +36,14 @@ def http_json(method, path, body=None, token=None):
 def login():
     http_json("POST", "/auth/password-login", {"provider": "basic", "username": USER, "password": PASSWORD})
     at = next((c.value for c in cj if c.name == "hermes_session_at"), None)
-    if not at:
-        fail("no hermes_session_at cookie after login")
-    return at
+    if at:
+        return at
+    # A backend moved onto the gateway (Hermes 1.0 `gateway migrate --backends`): gateway-scoped cookie names, and
+    # no bearer made from them. The cookie jar carries the sign-in; "" means "send no bearer".
+    if any(c.name.startswith("hermes_session_at_") for c in cj):
+        step("sign-in by cookies (a gateway's Webapp address)")
+        return ""
+    fail("no hermes_session_at cookie after login")
 
 
 # Which chat wire the server speaks: Hermes 1.0 announces the gateway's (`hermes-gateway-v1`) with
@@ -111,6 +116,8 @@ async def ws_part(token):
             rid = f"s{n}"
             fut = asyncio.get_running_loop().create_future()
             pending[rid] = fut
+            if V1 and method == "prompt.submit":  # the gateway admits identified input only (the relay minted one)
+                params = {"submission_id": uuid.uuid4().hex, **params}
             await ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}))
             m = await asyncio.wait_for(fut, 60)
             if "error" in m:
@@ -192,7 +199,7 @@ async def download_part(rpc, sid, token):
     if not path:
         fail(f"file.attach returned no path: {r!r}")
     url = BASE + "/api/files/download?" + urllib.parse.urlencode({"path": path})
-    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token})
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token} if token else {})
     try:
         with opener.open(req, timeout=30) as resp:
             body, disposition = resp.read(), resp.headers.get("Content-Disposition", "")
@@ -361,6 +368,8 @@ async def ws_rpc(token, on_event=None):
             rid = f"p{n}"
             fut = asyncio.get_running_loop().create_future()
             pending[rid] = fut
+            if V1 and method == "prompt.submit":  # the gateway admits identified input only (the relay minted one)
+                params = {"submission_id": uuid.uuid4().hex, **params}
             await ws.send(json.dumps({"jsonrpc": "2.0", "id": rid, "method": method, "params": params or {}}))
             m = await asyncio.wait_for(fut, 60)
             if not check:

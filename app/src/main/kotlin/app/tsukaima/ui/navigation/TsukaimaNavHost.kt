@@ -166,6 +166,7 @@ fun TsukaimaNavHost(
                                     appContext, container.settings.value, BuildConfig.VERSION_NAME, BuildConfig.VERSION_CODE,
                                 )
                             },
+                            saveReport = { name, text -> container.fileSaver.save(name, "text/plain", okio.Buffer().writeUtf8(text)) },
                             lastCrash = { Diagnostics.lastCrash(appContext) },
                             clearCrash = { Diagnostics.clearCrash(appContext) },
                         )
