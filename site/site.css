@@ -208,6 +208,16 @@ details p{margin:10px 0 0;color:var(--text-secondary);text-wrap:pretty}
 button.btn{cursor:pointer}
 .btn .i{width:20px;height:20px}
 .btn.deny,.btn.deny:hover{color:var(--status-danger)}
+/* phone access card (PhoneAccessCard.kt): the approval card's frame on the lavender wash */
+.approval.phoneask{background:var(--accent-wash);border-color:var(--accent-selected)}
+.approval.phoneask .ah .i{color:var(--accent-pressed)}
+.ask{margin:0 0 12px;padding:10px 12px;background:var(--surface-raised);border-radius:var(--radius-code)}
+.ask p{margin:8px 0 0;font:var(--type-caption);color:var(--text-secondary)}
+.ask .chips{display:flex;flex-wrap:wrap;gap:6px;margin:0}
+.ask .chips span{padding:4px 10px;border-radius:var(--radius-pill);background:var(--accent-wash);color:var(--text-body)}
+/* on the wash, --text-tertiary is 4.3:1 and --accent-pressed 4.3:1; these two are darker to pass AA */
+.approval.phoneask .tl{color:var(--text-secondary)}
+.acts .for{margin-right:auto;align-self:center;padding:0 4px;font:var(--type-caption);color:#5548A8}
 .approval-done .reset{margin:10px var(--gutter-page) 0}
 .approval-done.denied .toolrow{display:none}
 

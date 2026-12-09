@@ -29,7 +29,7 @@
 <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"></path></symbol>
 <symbol id="i-exp" viewBox="0 0 24 24"><path d="m6.5 9.5 5.5 5.5 5.5-5.5"></path></symbol>
 <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"></rect><path d="M15.5 8.5v-2a2 2 0 0 0-2-2h-7a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h2"></path></symbol>
-<symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6.2v5.3c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6.2z"></path><path d="M12 8.5v4M12 15.8v.1"></path></symbol>
+<symbol id="i-heart" viewBox="0 0 24 24"><path d="M12 20.3 5.6 14a4.6 4.6 0 0 1 6.4-6.6A4.6 4.6 0 0 1 18.4 14z"></path><path d="M3.5 12h4l1.5-2.5 2.5 5 1.5-2.5h3"></path></symbol><symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3.5 5 6.2v5.3c0 4.3 2.9 7.6 7 9 4.1-1.4 7-4.7 7-9V6.2z"></path><path d="M12 8.5v4M12 15.8v.1"></path></symbol>
 <symbol id="i-add" viewBox="0 0 24 24"><path d="M12 5.5v13M5.5 12h13"></path></symbol>
 <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5.5M6.5 11 12 5.5l5.5 5.5"></path></symbol>
 <symbol id="i-menu" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16"></path></symbol>
@@ -67,7 +67,7 @@
 <!-- Badge by the Obtainium project, https://github.com/ImranR98/Obtainium (GPL-3.0), used as that project invites. -->
 <a class="obt" href="obtainium://add/https://github.com/TsukaimaApp/app"><img src="img/badge_obtainium.png" width="161" height="62" alt="Get it on Obtainium"></a>
 </div>
-<p class="fine"><small>Opens in Obtainium on your phone · <a href="https://github.com/ImranR98/Obtainium">Get Obtainium</a></small><small>Android 10+ · about 18 MB · no account</small></p>
+<p class="fine"><small>Opens in Obtainium on your phone · <a href="https://github.com/ImranR98/Obtainium">Get Obtainium</a></small><small>Android 10+ · about 19 MB · no account</small></p>
 </div>
 <div id="d-phone" class="phone" role="img" aria-label="The Tsukaima chat screen during a turn">
 <div class="sys" aria-hidden="true"><span>9:41</span><span class="bat"></span></div>
@@ -131,7 +131,7 @@
 </div>
 
 <div class="feat">
-<div class="copy"><h3>Talk over it.</h3><p>A running turn still takes input. Steer drops your note into the turn, and the agent reads it after its current tool call. Queue holds a message until the turn ends.</p><p>A side question gets its own answer and leaves the turn alone. A background task goes to a second agent that reports back when it is done.</p></div>
+<div class="copy"><h3>Talk over it.</h3><p>A running turn still takes input. Steer drops your note into the turn, and the agent reads it after its current tool call. Queue holds a message until the turn ends. On Hermes 1.0, Stop ends the turn and the queue runs next.</p><p>A side question gets its own answer and leaves the turn alone. A background task goes to a second agent that reports back when it is done.</p></div>
 <div class="demo" id="d-more">
 <div class="menu">
 <div class="citem"><svg class="i" aria-hidden="true"><use href="#i-send"></use></svg><span>Steer now</span></div>
@@ -172,6 +172,19 @@
 <div class="msg"><p>Moving the backup to 04:30 clears it.</p></div>
 <div class="bubble">Move it to 04:30 then.</div>
 <p class="cap"><svg class="i" aria-hidden="true"><use href="#i-clock"></use></svg>Sends when you are back online</p>
+</div>
+</div>
+
+<div class="feat">
+<div class="copy"><h3>It can ask your phone.</h3><p>With the Hermes Mobile plugin on your server, the agent can ask this phone for health data, calendar events, where you are or a contact, and set alarms and timers on it. Each of the five has a switch in Settings, and all start off.</p><p>Every request shows a card first, with what is asked and for which days. Allow it once, for the session, or always for that kind of request. Reading and writing are asked separately.</p></div>
+<div class="demo" id="d-phone-access">
+<div class="bubble">How did I sleep this week?</div>
+<div class="approval phoneask">
+<p class="ah"><svg class="i" aria-hidden="true"><use href="#i-heart"></use></svg>Hermes wants your health data</p>
+<div class="tl">Health Connect · read</div>
+<div class="ask"><p class="chips"><span>Sleep</span><span>Resting heart rate</span></p><p>Period: 3 Dec to 9 Dec, by day</p><p>Source: Health Connect on this phone</p></div>
+<div class="acts"><span class="for">Allow for…</span><span class="btn s deny">Deny</span><span class="btn p"><svg class="i" aria-hidden="true"><use href="#i-check"></use></svg>Allow</span></div>
+</div>
 </div>
 </div>
 
@@ -248,12 +261,12 @@
 <div class="sm-row"><dt>Username</dt><dd>you</dd></div>
 <div class="sm-row"><dt>Password</dt><dd><span aria-hidden="true">••••••••</span><span class="vh">hidden password</span></dd></div>
 </dl>
-<p class="sm-result"><span class="sm-dot"></span>Connected · Hermes 0.23.0</p>
+<p class="sm-result"><span class="sm-dot"></span>Connected · Hermes 1.0.0</p>
 </div>
 </div>
 <div class="facts">
 <div class="fact"><b>One phone, one Hermes</b><span>Single user by design. There are no teams or roles to set up.</span></div>
-<div class="fact"><b>Reconnects without gaps</b><span>Events ride Hermes' own JSON-RPC WebSocket. After a drop, the app replays what it missed and restores any approval still waiting.</span></div>
+<div class="fact"><b>Reconnects without gaps</b><span>Events ride Hermes' own JSON-RPC WebSocket. After a drop, the app catches up on what it missed and restores any approval still waiting.</span></div>
 <div class="fact"><b>Light, dark, or your wallpaper</b><span>A warm palette in both themes, with Material You as a switch.</span></div>
 <div class="fact"><b>Apache-2.0</b><span>Kotlin and Jetpack Compose. Build it yourself, or install the signed release.</span></div>
 </div>
@@ -265,11 +278,13 @@
 <h2>Before you install.</h2>
 <div class="faq">
 <details><summary>Do I need a Hermes instance?</summary><p>Yes. Tsukaima is a client. It needs a running Hermes Agent to connect to, on a home server, a VPS or a laptop.</p></details>
+<details><summary>Which Hermes versions?</summary><p>Hermes 0.23 and 1.0. Phone access needs the Hermes Mobile plugin, on Hermes 0.23.6 or later.</p></details>
 <details><summary>Can I reach it from outside my network?</summary><p>The same way you reach Hermes: Tailscale, WireGuard, or a reverse proxy with TLS. Plain http is allowed only for loopback, LAN, tailnet and single-label hosts.</p></details>
 <details><summary>Does anything go to Nous or to the author?</summary><p>No. There is no telemetry. Images from other hosts load only when you tap them. Phone voice uses Android's speech services. Live voice, if your Hermes runs it, streams audio to OpenAI with the key held on your server.</p></details>
 <details><summary>What is kept on the phone?</summary><p>Your sign-in, in encrypted storage. A copy of each chat you have opened, your drafts and any message waiting to send, in the app's private files. Signing out deletes all of it.</p></details>
+<details><summary>What can Hermes read from my phone?</summary><p>Nothing until you turn on a switch in Settings, Phone access. After that, each request for health data, the calendar, your location, a contact or an alarm waits for your answer on its card, unless you chose Always for that kind. Requests are answered only while the app is open and connected, and the answer goes to your Hermes.</p></details>
 <details><summary>Which tool calls need approval?</summary><p>The ones your Hermes asks about. Its settings decide; the app shows every request and never answers one for you.</p></details>
-<details><summary>Does it keep working in the background?</summary><p>While Android lets it. A foreground service holds the connection for notifications, and Android 15 caps that at about six hours a day. After that the app is quiet until you open it.</p></details>
+<details><summary>Does it keep working in the background?</summary><p>Yes. A foreground service holds the connection, so notifications keep arriving while the app is in the background.</p></details>
 <details><summary>How do I get updates?</summary><p>Add it to Obtainium, which watches the GitHub releases, or download the next APK yourself. The app does not update itself.</p></details>
 <details><summary>Which devices?</summary><p>Android 10 and newer on a 64-bit ARM processor: phones, foldables and tablets.</p></details>
 <details><summary>iOS?</summary><p>Not planned.</p></details>

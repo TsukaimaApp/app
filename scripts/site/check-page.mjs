@@ -226,9 +226,9 @@ const REQUIRED_HREFS = [
 ];
 const REQUIRED_TEXT = [
   'Android 10+',
-  'about 18 MB',
+  'about 19 MB',
   'no account',
-  'Connected · Hermes 0.23.0',
+  'Connected · Hermes 1.0.0',
   'Opens in Obtainium on your phone',
   'Running shell command',
   'Hermes dashboard',

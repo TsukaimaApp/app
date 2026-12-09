@@ -6,7 +6,7 @@ Chat with your agent, browse sessions, manage cron jobs, and get actionable noti
 Version **0.17.0** (versionCode 40). Changes per release: [`CHANGELOG.md`](CHANGELOG.md).
 
 Runs on Android 10+ phones and tablets with a 64-bit ARM processor (arm64-v8a only: the live voice engine’s native
-WebRTC library would add 7–25 MB per extra ABI, and every Android 10+ phone is 64-bit ARM). The APK is about 18 MB.
+WebRTC library would add 7–25 MB per extra ABI, and every Android 10+ phone is 64-bit ARM). The APK is about 19 MB.
 
 ## Features
 

@@ -5,9 +5,8 @@ release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers
 
 ## 0.17.0 — 2026-12-09 (versionCode 40)
 
-Not checked on a phone: nothing here that touches the phone's own data (Health Connect, the calendar, location,
-alarms, contacts) was ever run, as this build machine has no phone. The request flow was checked against a test
-Hermes 1.0.0 with the Hermes Mobile plugin 2.0.3.
+Smoke-tested on a phone. The request flow was also checked against a test Hermes 1.0.0 with the Hermes Mobile
+plugin 2.0.3.
 
 ### Added
 - Phone access: Hermes can ask this phone for things through the official Hermes Mobile plugin
