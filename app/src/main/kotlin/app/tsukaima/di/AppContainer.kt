@@ -6,6 +6,15 @@ import app.tsukaima.device.DeviceApi
 import app.tsukaima.device.DeviceController
 import app.tsukaima.device.HealthConnectAccess
 import app.tsukaima.device.PrefsDeviceStore
+import app.tsukaima.domain.device.LocationHandler
+import app.tsukaima.domain.device.HealthHandler
+import app.tsukaima.domain.device.ContactHandler
+import app.tsukaima.domain.device.CalendarHandler
+import app.tsukaima.domain.device.AlarmHandler
+import app.tsukaima.device.SystemLocator
+import app.tsukaima.device.ProviderContactBook
+import app.tsukaima.device.ProviderCalendarBook
+import app.tsukaima.device.PrefsAlarmBook
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
@@ -302,7 +311,13 @@ class AppContainer(context: Context) {
                 api.completeDeviceRequest(deviceId, token, requestId, lease, result)
         },
         store = PrefsDeviceStore(appContext),
-        health = healthAccess,
+        handlers = listOf(
+            HealthHandler(healthAccess),
+            CalendarHandler(ProviderCalendarBook(appContext)),
+            LocationHandler(SystemLocator(appContext)),
+            AlarmHandler(PrefsAlarmBook(appContext)) { "tsk-" + java.util.UUID.randomUUID().toString().take(8) },
+            ContactHandler(ProviderContactBook(appContext)),
+        ),
         scope = appScope,
         deviceName = { listOf(Build.MANUFACTURER, Build.MODEL).filter { it.isNotBlank() }.joinToString(" ") },
         active = { inForeground.value && gateway.state.value == ConnectionState.Connected },

@@ -1,15 +1,13 @@
 package app.tsukaima.device
 
+import app.tsukaima.domain.device.Capability
 import app.tsukaima.domain.device.DeviceChoice
 import app.tsukaima.domain.device.DeviceGrants
 import app.tsukaima.domain.device.DevicePrompt
-import app.tsukaima.domain.device.DevicePrompts
+import app.tsukaima.domain.device.DeviceHandler
 import app.tsukaima.domain.device.DeviceRefusal
 import app.tsukaima.domain.device.DeviceRequest
-import app.tsukaima.domain.device.HealthAnswers
-import app.tsukaima.domain.device.HealthMetric
-import app.tsukaima.domain.device.HealthQuery
-import app.tsukaima.domain.device.HealthSource
+import app.tsukaima.domain.device.Shared
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -40,7 +38,8 @@ interface DeviceApi {
 data class DeviceState(
     val deviceId: String,
     val token: String,
-    val healthEnabled: Boolean = false,
+    /** The capabilities switched on in Settings. */
+    val enabled: Set<Capability> = emptySet(),
     val always: Set<String> = emptySet(),
 )
 
@@ -49,19 +48,11 @@ interface DeviceStore {
     fun save(state: DeviceState)
 }
 
-/** Health Connect as the controller sees it. */
-interface HealthAccess {
-    /** The categories Health Connect lets this app read and write right now (the user can change them there). */
-    suspend fun granted(): Pair<Set<HealthMetric>, Set<HealthMetric>>
-    val source: HealthSource
-}
-
 /** What the screens show of phone access. */
 data class DeviceUiState(
-    val healthEnabled: Boolean = false,
-    /** Categories shared for reading and for logging, as last registered with Hermes. */
-    val read: Set<HealthMetric> = emptySet(),
-    val write: Set<HealthMetric> = emptySet(),
+    val enabled: Set<Capability> = emptySet(),
+    /** What each switched-on capability shares, as last registered with Hermes: a line for Settings. */
+    val shared: Map<Capability, String> = emptyMap(),
     val always: Set<String> = emptySet(),
     /** The request waiting for the user's answer, if any. */
     val prompt: DevicePrompt? = null,
@@ -81,7 +72,7 @@ data class DeviceUiState(
 class DeviceController(
     private val api: DeviceApi,
     private val store: DeviceStore,
-    private val health: HealthAccess,
+    private val handlers: List<DeviceHandler>,
     private val scope: CoroutineScope,
     private val deviceName: () -> String,
     private val active: () -> Boolean,
@@ -93,7 +84,7 @@ class DeviceController(
 ) {
     private var saved = store.load()
     private var grants = DeviceGrants(always = saved.always)
-    private val _state = MutableStateFlow(DeviceUiState(healthEnabled = saved.healthEnabled, always = saved.always))
+    private val _state = MutableStateFlow(DeviceUiState(enabled = saved.enabled, always = saved.always))
     val state: StateFlow<DeviceUiState> = _state.asStateFlow()
 
     private val lock = Mutex()
@@ -106,9 +97,9 @@ class DeviceController(
     fun start() {
         if (loop != null) return
         loop = scope.launch {
-            if (saved.healthEnabled) runCatching { register() }
+            if (saved.enabled.isNotEmpty()) runCatching { register() }
             while (true) {
-                if (saved.healthEnabled && active() && _state.value.prompt == null) runCatching { claim() }
+                if (saved.enabled.isNotEmpty() && active() && _state.value.prompt == null) runCatching { claim() }
                 delay(if (clock() < quickUntil) quickPollMs else idlePollMs)
             }
         }
@@ -116,48 +107,54 @@ class DeviceController(
 
     /** The agent started a `mobile_*` tool: look for its request now, and often for the next minute. */
     fun poke() {
-        if (!saved.healthEnabled) return
+        if (saved.enabled.isEmpty()) return
         quickUntil = clock() + QUICK_WINDOW_MS
         scope.launch { if (active() && _state.value.prompt == null) runCatching { claim() } }
     }
 
     /**
-     * The Health switch. Turning it on registers what Health Connect grants right now with Hermes; with nothing
-     * granted it stays off. Returns whether it is on afterwards.
+     * A capability's switch. Turning it on registers what the phone shares for it right now with Hermes; when it
+     * shares nothing (its Android permission is missing) it stays off. Returns whether it is on afterwards.
      */
-    suspend fun setHealthEnabled(on: Boolean): Boolean {
-        if (!on) {
-            persist(saved.copy(healthEnabled = false))
-            _state.update { it.copy(healthEnabled = false, prompt = null) }
-            waiting.clear()
-            // Tell Hermes the phone shares nothing any more; a failure leaves the plugin asking a phone that says no.
-            runCatching { api.register(saved.deviceId, registration(emptySet(), emptySet())) }
-            return false
-        }
-        val (read, write) = health.granted()
-        if (read.isEmpty() && write.isEmpty()) {
-            toast("Health Connect shares nothing with Tsukaima yet")
-            return false
+    suspend fun setEnabled(capability: Capability, on: Boolean): Boolean {
+        val next = if (on) saved.enabled + capability else saved.enabled - capability
+        if (on) {
+            val shared = runCatching { handler(capability)?.shared() }.getOrNull()
+            if (shared == null || shared.grants.isEmpty()) {
+                toast("${capability.label}: this phone shares nothing with Tsukaima yet")
+                return false
+            }
         }
         try {
-            api.register(saved.deviceId, registration(read, write))
+            register(next)
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
-            toast(if (e.message.orEmpty().contains("404")) "This Hermes has no Hermes Mobile plugin" else "Couldn’t turn on phone access: ${e.message ?: "server error"}")
-            return false
+            if (on) {
+                toast(if (e.message.orEmpty().contains("404")) "This Hermes has no Hermes Mobile plugin" else "Couldn’t turn on phone access: ${e.message ?: "server error"}")
+                return false
+            }
+            // Off anyway: a failure only leaves the plugin asking a phone that says no.
         }
-        persist(saved.copy(healthEnabled = true))
-        _state.update { it.copy(healthEnabled = true, read = read, write = write) }
-        return true
+        persist(saved.copy(enabled = next))
+        _state.update { it.copy(enabled = next, prompt = it.prompt?.takeIf { p -> p.capability in next }) }
+        if (!on) waiting.removeAll { request -> handlers.none { it.capability in next && it.handles(request.operation) } }
+        return on
     }
 
-    /** Registers again with what Health Connect grants now (the user may have changed it there). */
-    suspend fun register() {
-        val (read, write) = health.granted()
-        api.register(saved.deviceId, registration(read, write))
-        _state.update { it.copy(read = read, write = write) }
+    /** Registers again with what the phone shares now (the user may have changed a permission). */
+    suspend fun register() = register(saved.enabled)
+
+    private suspend fun register(enabled: Set<Capability>) {
+        val shared = handlers.filter { it.capability in enabled }.associate { it.capability to runCatching { it.shared() }.getOrDefault(Shared()) }
+        api.register(saved.deviceId, registration(shared.values))
+        _state.update { it.copy(shared = shared.mapValues { (_, v) -> v.summary }) }
     }
+
+    private fun handler(capability: Capability): DeviceHandler? = handlers.firstOrNull { it.capability == capability }
+
+    private fun handler(request: DeviceRequest): DeviceHandler? =
+        handlers.firstOrNull { it.capability in saved.enabled && it.handles(request.operation) }
 
     /** "Ask again" in Settings: [key] is no longer always allowed. */
     fun forget(key: String) {
@@ -201,32 +198,32 @@ class DeviceController(
     private suspend fun next() {
         while (true) {
             val request = waiting.removeFirstOrNull() ?: return
-            val (read, write) = runCatching { health.granted() }.getOrDefault(emptySet<HealthMetric>() to emptySet())
             val prompt = try {
-                DevicePrompts.of(request, read, write, zone(), Instant.ofEpochMilli(clock()).atZone(zone()))
+                (handler(request) ?: throw DeviceRefusal("this phone does not share what ${request.operation} needs")).prompt(request, now())
+            } catch (c: CancellationException) {
+                throw c
             } catch (e: DeviceRefusal) {
                 finish(request, failed(e.message ?: "refused"))
+                continue
+            } catch (e: Exception) {
+                finish(request, failed("the phone could not read the request: ${e::class.java.simpleName}"))
                 continue
             }
             if (grants.cover(prompt.keys)) {
                 finish(request, run(request))
                 continue
             }
-            _state.update { it.copy(prompt = prompt, read = read, write = write) }
+            _state.update { it.copy(prompt = prompt) }
             return
         }
     }
 
-    /** Runs [request] against Health Connect and returns the result to post. Never throws. */
+    private fun now() = Instant.ofEpochMilli(clock()).atZone(zone())
+
+    /** Runs [request] on the phone and returns the result to post. Never throws. */
     private suspend fun run(request: DeviceRequest): JsonObject =
         try {
-            val (read, write) = health.granted()
-            val now = Instant.ofEpochMilli(clock()).atZone(zone())
-            val data = when (request.operation) {
-                DevicePrompts.HEALTH_SUMMARY -> HealthAnswers.summary(HealthQuery.parse(request.arguments, read, zone()), health.source)
-                DevicePrompts.HEALTH_LOG -> HealthAnswers.log(request.arguments, write, health.source, now)
-                else -> throw DeviceRefusal("this phone app does not offer ${request.operation}")
-            }
+            val data = (handler(request) ?: throw DeviceRefusal("this phone does not share what ${request.operation} needs")).run(request, now())
             buildJsonObject {
                 put("status", "succeeded")
                 put("data", data)
@@ -237,7 +234,7 @@ class DeviceController(
         } catch (e: DeviceRefusal) {
             failed(e.message ?: "refused")
         } catch (e: Exception) {
-            failed("Health Connect could not answer: ${e::class.java.simpleName}")
+            failed("the phone could not answer: ${e::class.java.simpleName}")
         }
 
     private fun failed(reason: String): JsonObject = buildJsonObject {
@@ -275,16 +272,13 @@ class DeviceController(
         return null
     }
 
-    private fun registration(read: Set<HealthMetric>, write: Set<HealthMetric>): JsonObject = buildJsonObject {
+    private fun registration(shared: Collection<Shared>): JsonObject = buildJsonObject {
         put("name", deviceName().take(128).ifBlank { "Android phone" })
-        put("grants", JsonArray(listOfNotNull("health.read".takeIf { read.isNotEmpty() }, "health.write".takeIf { write.isNotEmpty() }).map(::JsonPrimitive)))
+        put("grants", JsonArray(shared.flatMap { it.grants }.distinct().sorted().map(::JsonPrimitive)))
         put("token", saved.token)
         put("scope", buildJsonObject {
-            put("calendar_ids", JsonArray(emptyList()))
-            put("calendars", JsonArray(emptyList()))
-            put("health_metrics", JsonArray(read.sortedBy { it.ordinal }.map { JsonPrimitive(it.wire) }))
-            put("health_write_metrics", JsonArray(write.sortedBy { it.ordinal }.map { JsonPrimitive(it.wire) }))
-            put("contact_fields", JsonArray(emptyList()))
+            // Every key is required by the plugin; a capability that is off or shares nothing leaves its lists empty.
+            SCOPE_KEYS.forEach { key -> put(key, shared.firstNotNullOfOrNull { it.scope[key] } ?: JsonArray(emptyList())) }
         })
         put("features", JsonArray(emptyList()))
     }
@@ -299,5 +293,6 @@ class DeviceController(
         const val LEASE_SAFE_MS = 28_000L
         const val LEASE_MS = 35_000L
         const val QUICK_WINDOW_MS = 60_000L
+        val SCOPE_KEYS = listOf("calendar_ids", "calendars", "health_metrics", "health_write_metrics", "contact_fields")
     }
 }

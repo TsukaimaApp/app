@@ -39,6 +39,7 @@ import app.tsukaima.data.prefs.ThemeMode
 import app.tsukaima.data.prefs.VoiceProcessing
 import app.tsukaima.device.DeviceController
 import app.tsukaima.device.DeviceUiState
+import app.tsukaima.domain.device.Capability
 import app.tsukaima.diagnostics.CrashRecord
 import app.tsukaima.domain.voice.VoiceLanguage
 import java.util.Locale
@@ -118,7 +119,7 @@ data class SettingsUiState(
     val reporting: Boolean = false,
     /** Phone access: what the agent may ask this phone for ([DeviceController.state]). */
     val phone: DeviceUiState = DeviceUiState(),
-    /** The Health switch is being turned on or off (Hermes is being told). */
+    /** A Phone access switch is being turned on or off (Hermes is being told). */
     val phoneBusy: Boolean = false,
 ) {
     /** The URL field was edited to a different server than the one signed in to, and not yet signed in again. */
@@ -603,21 +604,23 @@ class SettingsViewModel(
     // ---- phone access -------------------------------------------------------------------
 
     /**
-     * The Health switch. On: called once Health Connect answered the permission request, it registers what was
-     * granted with Hermes and stays off when nothing was. Off: Hermes is told the phone shares nothing.
+     * A Phone access switch. On: called once Android (or Health Connect) answered the permission request; it
+     * registers what the phone shares with Hermes and stays off when that is nothing. Off: Hermes is told so.
      */
-    fun setHealth(on: Boolean) {
+    fun setPhoneAccess(capability: Capability, on: Boolean) {
         val d = devices ?: return
         if (_state.value.phoneBusy) return
         _state.update { it.copy(phoneBusy = true) }
         viewModelScope.launch {
             try {
-                d.setHealthEnabled(on)
+                d.setEnabled(capability, on)
             } finally {
                 _state.update { it.copy(phoneBusy = false) }
             }
         }
     }
+
+    fun exactAlarmsNotAllowed() = toast("Allow alarms and reminders for Tsukaima in the phone’s settings, then turn this on again")
 
     /** "Ask again" beside an always-allowed kind of request. */
     fun forgetPhoneGrant(key: String) {

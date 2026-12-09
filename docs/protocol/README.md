@@ -730,6 +730,18 @@ the app builds `data` from the tool descriptions (`HealthAnswers`): `{interval, 
 metrics: {<category>: {unit, total, series} | {unit, average, minimum, maximum, latest: {value, date}, series} |
 {unit, asleep_hours, series, nights}}}`, null for no data. The official app's own answers were not seen.
 
+Other operations the app serves (arguments from the plugin's tool definitions; none of these was run against a
+phone, and the plugin defines no answer schema, so the answers are the app's own):
+`calendar.events {start, end, calendar_ids?}` → `{time_zone, events: [{id, title, start, end, all_day, calendar_id,
+calendar, location?, notes?}]}`; `calendar.create {title, start, end, notes?, calendar_id?}` → the event;
+`location.current {}` → `{latitude, longitude, accuracy_m?, altitude_m?, timestamp}`; `alarms.create {at | time
+(+weekdays), label?}`, `timers.start {duration_seconds, label?}` → `{id, kind, label, state: "scheduled", fires_at,
+time?, weekdays?}`; `alarms.list {}` → `{time_zone, alarms: […]}`; `alarms.cancel {id}` → `{id, state: "cancelled"}`;
+`contacts.search {query, limit?, fields?}` → `{contacts: [{name, phones?, emails?, birthday?, addresses?}], total}`.
+Grants: `calendar.read`, `calendar.write`, `location.read`, `alarms.manage`, `contacts.read`; the plugin drops the
+calendar grants without `calendar_ids` and `contacts.read` without `contact_fields`. A registration with all of them
+was accepted by plugin 2.0.3 (2026-12-09). `reminders.*` is refused: Android has no shared reminders store.
+
 The plugin's push relay and its `wake` call are not used (push is shelved); the app claims requests while it is in
 front: every 20 s, and every 2 s for a minute after a `tool.start` whose name starts with `mobile_`.
 

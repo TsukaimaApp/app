@@ -1,5 +1,7 @@
 package app.tsukaima.ui.settings
 
+import app.tsukaima.domain.device.Capability
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
@@ -139,8 +141,8 @@ class SettingsActions(
     val onSaveReport: () -> Unit = {},
     /** The crash banner's "Save": the same, then forget the crash. */
     val onSaveCrashReport: () -> Unit = {},
-    /** The Health switch of Phone access (turning it on asks Health Connect first). */
-    val onHealth: (Boolean) -> Unit = {},
+    /** A switch of Phone access (turning one on asks Android, or Health Connect, for its permission first). */
+    val onPhoneAccess: (Capability, Boolean) -> Unit = { _, _ -> },
     /** "Ask again" beside an always-allowed kind of phone request. */
     val onForgetPhoneGrant: (String) -> Unit = {},
     /** The crash banner's "Dismiss". */
@@ -161,7 +163,13 @@ fun SettingsScreen(
     val context = LocalContext.current
     val healthAvailable = remember(context) { HealthConnectClient.getSdkStatus(context) == HealthConnectClient.SDK_AVAILABLE }
     // Health Connect's own screen picks what is shared; whatever it grants is what Hermes is told.
-    val healthPermissions = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { vm.setHealth(true) }
+    val healthPermissions = rememberLauncherForActivityResult(PermissionController.createRequestPermissionResultContract()) { vm.setPhoneAccess(Capability.Health, true) }
+    // The capability whose Android permission is being asked; whatever the answer, the switch then reflects what is shared.
+    var asked by rememberSaveable { mutableStateOf<Capability?>(null) }
+    val phonePermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        asked?.let { vm.setPhoneAccess(it, true) }
+        asked = null
+    }
     val roleManager = remember(context) { context.getSystemService(RoleManager::class.java) }
     // Re-read on every resume: the user picks the assistant in the system's settings and comes back.
     LifecycleResumeEffect(roleManager) {
@@ -221,11 +229,17 @@ fun SettingsScreen(
             onTheme = vm::setTheme,
             onMaterialYou = vm::setMaterialYou,
             onSimulateOffline = vm::setSimulateOffline,
-            onHealth = { on ->
+            onPhoneAccess = { capability, on ->
                 when {
-                    !on -> vm.setHealth(false)
-                    !healthAvailable -> vm.healthConnectUnavailable()
-                    else -> runCatching { healthPermissions.launch(HealthConnectAccess.permissions()) }.onFailure { vm.healthConnectUnavailable() }
+                    !on -> vm.setPhoneAccess(capability, false)
+                    capability == Capability.Health ->
+                        if (!healthAvailable) vm.healthConnectUnavailable()
+                        else runCatching { healthPermissions.launch(HealthConnectAccess.permissions()) }.onFailure { vm.healthConnectUnavailable() }
+                    capability == Capability.Alarms && !exactAlarmsAllowed(context) -> vm.exactAlarmsNotAllowed()
+                    else -> {
+                        asked = capability
+                        phonePermissions.launch(phonePermissions(capability))
+                    }
                 }
             },
             onForgetPhoneGrant = vm::forgetPhoneGrant,
@@ -405,7 +419,7 @@ internal fun settingsSummary(page: SettingsPage, s: SettingsUiState): String = w
         }
     }
     SettingsPage.Voice -> (if (s.voiceProcessing == VoiceProcessing.Server) "On Hermes" else PHONE_PROCESSING) + " · Live voice " + if (s.liveVoice) "on" else "off"
-    SettingsPage.Phone -> if (!s.phone.healthEnabled) "Off" else "Health: " + (s.phone.read + s.phone.write).size.let { n -> if (n == 0) "on" else "$n ${if (n == 1) "category" else "categories"} shared" }
+    SettingsPage.Phone -> if (s.phone.enabled.isEmpty()) "Off" else s.phone.enabled.sortedBy { it.ordinal }.joinToString(", ") { it.label }
     SettingsPage.Offline -> if (s.offlineSendMinutes == 0) "Offline messages stay drafts" else "Send within ${offlineSendLabel(s.offlineSendMinutes).lowercase()}"
     SettingsPage.Lock -> if (s.appLock) "On · locks ${AppLock.waitLabel(s.appLockAfterSeconds).lowercase()}" else "Off"
     SettingsPage.Appearance -> when (s.theme) {
@@ -663,19 +677,16 @@ private fun SettingsPageBody(
             SettingsPage.Phone -> {
                 Section(null, hint = "What Hermes may ask this phone for, through the Hermes Mobile plugin on your Hermes. Everything is off until you turn it on, and Hermes still asks in the chat each time unless you tell it otherwise there.") {
                     Column(Modifier.bleed(12.dp)) {
-                        val shared = state.phone.read.map { it.label } + state.phone.write.map { "log ${it.label.lowercase()}" }
-                        TsukaimaRow(
-                            title = "Health",
-                            subtitle = when {
-                                state.phoneBusy -> "Telling Hermes…"
-                                !state.phone.healthEnabled -> "Read and log Health Connect data"
-                                shared.isEmpty() -> "On"
-                                else -> shared.joinToString(", ")
-                            },
-                            leading = IconName.MonitorHeart,
-                            trailing = { TsukaimaSwitch(state.phone.healthEnabled, { if (!state.phoneBusy) actions.onHealth(it) }) },
-                            onClick = { if (!state.phoneBusy) actions.onHealth(!state.phone.healthEnabled) },
-                        )
+                        Capability.entries.forEach { capability ->
+                            val on = capability in state.phone.enabled
+                            TsukaimaRow(
+                                title = capability.label,
+                                subtitle = state.phone.shared[capability]?.takeIf { on && it.isNotBlank() } ?: phoneAccessHint(capability),
+                                leading = phoneAccessIcon(capability),
+                                trailing = { TsukaimaSwitch(on, { if (!state.phoneBusy) actions.onPhoneAccess(capability, it) }) },
+                                onClick = { if (!state.phoneBusy) actions.onPhoneAccess(capability, !on) },
+                            )
+                        }
                     }
                 }
                 if (state.phone.always.isNotEmpty()) {
@@ -1065,3 +1076,33 @@ internal fun offlineSendLabel(minutes: Int): String = when {
     minutes == 60 -> "1 hour"
     else -> "${minutes / 60} hours"
 }
+
+/** What a Phone access switch says while it is off. */
+internal fun phoneAccessHint(capability: Capability): String = when (capability) {
+    Capability.Health -> "Read and log Health Connect data"
+    Capability.Calendar -> "Read events, add events"
+    Capability.Location -> "Where this phone is, while the app is open"
+    Capability.Alarms -> "Set, list and cancel alarms and timers"
+    Capability.Contacts -> "Look up a person, up to 10 matches"
+}
+
+private fun phoneAccessIcon(capability: Capability): IconName = when (capability) {
+    Capability.Health -> IconName.MonitorHeart
+    Capability.Calendar -> IconName.Event
+    Capability.Location -> IconName.LocationOn
+    Capability.Alarms -> IconName.Alarm
+    Capability.Contacts -> IconName.Person
+}
+
+/** The Android permissions a Phone access switch asks for (Health asks Health Connect instead). */
+private fun phonePermissions(capability: Capability): Array<String> = when (capability) {
+    Capability.Calendar -> arrayOf(android.Manifest.permission.READ_CALENDAR, android.Manifest.permission.WRITE_CALENDAR)
+    Capability.Location -> arrayOf(android.Manifest.permission.ACCESS_FINE_LOCATION, android.Manifest.permission.ACCESS_COARSE_LOCATION)
+    Capability.Contacts -> arrayOf(android.Manifest.permission.READ_CONTACTS)
+    Capability.Alarms -> if (android.os.Build.VERSION.SDK_INT >= 33) arrayOf(android.Manifest.permission.POST_NOTIFICATIONS) else emptyArray()
+    Capability.Health -> emptyArray()
+}
+
+/** Android 12 lets the user take exact alarms away from an app; 13 and later grant them to an app that sets alarms. */
+private fun exactAlarmsAllowed(context: Context): Boolean =
+    android.os.Build.VERSION.SDK_INT < 31 || context.getSystemService(android.app.AlarmManager::class.java)?.canScheduleExactAlarms() == true

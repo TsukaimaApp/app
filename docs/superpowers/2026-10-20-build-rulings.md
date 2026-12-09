@@ -408,4 +408,12 @@ canvas "Tsukaima 0.17 phone access"), a Settings switch, and a confirmation for 
 - **Ten categories first**, the ones with a clear Health Connect record and unit. Unknown ones are left out of the
   answer, as the plugin says unshared categories are.
 - **Not verified:** Health Connect itself (no device here), and the answer shape against the official app.
-
+- **One handler per capability** (`DeviceHandler`: what it shares, its card, its answer), added when the user asked
+  for calendar, location, alarms and contacts too. The controller knows no capability by name, and each handler is
+  pure code over a small phone interface, so all of it is tested without a phone.
+- **Calendar shares every visible calendar.** The user asked for a simple switch; a per-calendar picker can follow.
+- **Alarms are the app's own** (`PrefsAlarmBook`, `AlarmReceiver`): `setAlarmClock` and a notification channel with
+  the alarm sound. `AlarmClock` intents would put them in the Clock app but can neither list nor cancel them, which
+  the plugin's tools need.
+- **Location without Play services:** `LocationManager.getCurrentLocation` (fused, GPS, network), else a last fix no
+  older than ten minutes.

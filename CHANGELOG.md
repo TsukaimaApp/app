@@ -5,24 +5,32 @@ release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers
 
 ## 0.17.0 — 2026-12-09 (versionCode 40)
 
-Not checked on a phone: Health Connect itself was never run (this build machine has no phone). The request flow was
-checked against a test Hermes 1.0.0 with the Hermes Mobile plugin 2.0.3.
+Not checked on a phone: nothing here that touches the phone's own data (Health Connect, the calendar, location,
+alarms, contacts) was ever run, as this build machine has no phone. The request flow was checked against a test
+Hermes 1.0.0 with the Hermes Mobile plugin 2.0.3.
 
 ### Added
-- Phone access, Health first: Hermes can read and log your Health Connect data through the official Hermes Mobile
-  plugin (`hermes-mobile-app-connector`, on Hermes 0.23.6 or later), when the agent uses its `mobile_health_summary`
-  and `mobile_health_log` tools.
-  - Settings → Phone access → Health turns it on. Health Connect then asks what to share; Hermes is told exactly that.
-    Off by default.
-  - Every request asks first, on a card above the composer: what is asked (categories, period, or the entry to log),
-    with Deny, Allow, and "Allow for…" → This session, or Always for the kinds of data shown. Reading and logging
-    are asked separately.
-  - Settings lists what is always allowed, each with Ask again.
-  - Read: steps, distance, active energy, exercise minutes, heart rate, resting heart rate, sleep, weight, body fat,
-    water. Log: weight, body fat, water. The plugin knows about 35 categories; the others are answered as not shared.
+- Phone access: Hermes can ask this phone for things through the official Hermes Mobile plugin
+  (`hermes-mobile-app-connector`, on Hermes 0.23.6 or later), when the agent uses its `mobile_*` tools.
+  - Settings → Phone access has one switch for each: Health, Calendar, Location, Alarms and timers, Contacts. All
+    off by default. Turning one on asks for its Android permission (Health Connect's own screen for Health); Hermes
+    is told exactly what the phone then shares.
+  - Every request asks first, on a card above the composer: what is asked, with Deny, Allow, and "Allow for…" →
+    This session, or Always for that kind of request. Reading and writing are asked separately. Settings lists what
+    is always allowed, each with Ask again.
+  - Health: read steps, distance, active energy, exercise minutes, heart rate, resting heart rate, sleep, weight,
+    body fat and water; log weight, body fat and water. The plugin knows about 35 categories; the others are answered
+    as not shared.
+  - Calendar: read events (up to 31 days, 50 events) from every calendar the phone shows, and add an event to a
+    writable one.
+  - Location: where the phone is now, from Android's own location service (no Google Play services).
+  - Alarms and timers: set an alarm (once, daily at a time, or on weekdays), start a timer, list and cancel them.
+    They are Tsukaima's own, since Android gives no app a way into the Clock app's alarms: they ring as a
+    notification with the alarm sound until stopped, and survive a restart of the phone.
+  - Contacts: look up a person by name, number or email, up to 10 matches, with only the details asked for.
+  - Reminders are answered as not available: Android has no shared reminders store.
   - Requests are answered while Tsukaima is open and connected. A request made while it is closed waits up to five
-    minutes for the app to be opened, then Hermes gives up on it.
-  - "This session" lasts until the app is closed.
+    minutes for the app to be opened, then Hermes gives up on it. "This session" lasts until the app is closed.
 
 ## 0.16.1 — 2026-12-09 (versionCode 39)
 

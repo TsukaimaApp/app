@@ -42,6 +42,7 @@ data class DevicePrompt(
     val chips: List<String>,
     val facts: List<String>,
     val keys: Set<String>,
+    val capability: Capability = Capability.Health,
 )
 
 /**
@@ -121,6 +122,12 @@ object DevicePrompts {
         return when (scope) {
             "health.read" -> "Health: read $metric"
             "health.write" -> "Health: log $metric"
+            "calendar.read" -> "Calendar: read events"
+            "calendar.write" -> "Calendar: add events"
+            "location.read" -> "Location: current position"
+            "alarms.read" -> "Alarms: list those Hermes set"
+            "alarms.manage" -> "Alarms: set and cancel"
+            "contacts.read" -> "Contacts: look up"
             else -> key
         }
     }

@@ -24,6 +24,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import app.tsukaima.domain.device.Capability
 import app.tsukaima.domain.device.DeviceChoice
 import app.tsukaima.domain.device.DevicePrompt
 import app.tsukaima.ui.components.IconName
@@ -65,7 +66,16 @@ fun PhoneAccessCard(prompt: DevicePrompt, onChoice: (DeviceChoice) -> Unit, modi
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            TsukaimaIcon(IconName.MonitorHeart, contentDescription = null, size = 20.dp, tint = colors.accentPressed)
+            TsukaimaIcon(
+                when (prompt.capability) {
+                    Capability.Health -> IconName.MonitorHeart
+                    Capability.Calendar -> IconName.Event
+                    Capability.Location -> IconName.LocationOn
+                    Capability.Alarms -> IconName.Alarm
+                    Capability.Contacts -> IconName.Person
+                },
+                contentDescription = null, size = 20.dp, tint = colors.accentPressed,
+            )
             Text(prompt.title, style = TsukaimaType.statusLine, color = colors.ink1)
         }
         Text(prompt.tool.uppercase(), style = TsukaimaType.label, color = colors.ink2, modifier = Modifier.padding(bottom = 6.dp))
@@ -124,4 +134,8 @@ fun PhoneAccessCard(prompt: DevicePrompt, onChoice: (DeviceChoice) -> Unit, modi
 
 /** "Always for these" for several kinds of data, "Always for steps" for one. */
 internal fun alwaysLabel(prompt: DevicePrompt): String =
-    if (prompt.keys.size == 1) "Always for " + prompt.chips.first().substringBefore(' ').lowercase() else "Always for these"
+    when {
+        prompt.capability != Capability.Health -> "Always for " + prompt.tool.lowercase().replace(" · ", ": ")
+        prompt.keys.size == 1 -> "Always for " + prompt.chips.first().substringBefore(' ').lowercase()
+        else -> "Always for these"
+    }

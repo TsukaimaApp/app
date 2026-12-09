@@ -200,6 +200,11 @@ e.g. Tailscale Serve's).
   (before): keeps the event connection alive in the background so notifications can arrive; shown as a persistent
   low-priority notification. From Android 15 the system stops a `dataSync` service after six hours a day, so the
   service runs as `specialUse` where that type exists.
+- `READ_CALENDAR` / `WRITE_CALENDAR`, `ACCESS_FINE_LOCATION` / `ACCESS_COARSE_LOCATION`, `READ_CONTACTS`: Phone access
+  → Calendar, Location, Contacts. Each is asked when its switch is turned on, and each request from Hermes is
+  confirmed in the chat.
+- `USE_EXACT_ALARM` (`SCHEDULE_EXACT_ALARM` on Android 12), `RECEIVE_BOOT_COMPLETED`: Phone access → Alarms and timers
+  ring at their exact time and are scheduled again after a restart.
 - `android.permission.health.*` (steps, distance, active energy, exercise, heart rate, resting heart rate, sleep,
   weight, body fat, water; writing for weight, body fat and water): Phone access → Health. Asked in Health Connect
   when the switch is turned on; nothing is read until then, and each request from Hermes is confirmed in the chat.

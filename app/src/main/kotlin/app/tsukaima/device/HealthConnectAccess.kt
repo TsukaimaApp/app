@@ -23,6 +23,8 @@ import androidx.health.connect.client.time.TimeRangeFilter
 import androidx.health.connect.client.units.Mass
 import androidx.health.connect.client.units.Percentage
 import androidx.health.connect.client.units.Volume
+import app.tsukaima.domain.device.Capability
+import app.tsukaima.domain.device.HealthAccess
 import app.tsukaima.domain.device.HealthBucket
 import app.tsukaima.domain.device.HealthLogEntry
 import app.tsukaima.domain.device.HealthMetric
@@ -181,12 +183,15 @@ class PrefsDeviceStore(context: Context) : DeviceStore {
             save(fresh)
             return fresh
         }
-        return DeviceState(id, token, prefs.getBoolean("health", false), prefs.getStringSet("always", emptySet()).orEmpty().toSet())
+        // "health": the switch of the first Health-only build.
+        val legacy = if (prefs.getBoolean("health", false)) setOf(Capability.Health.name) else emptySet()
+        val enabled = (prefs.getStringSet("enabled", null) ?: legacy).mapNotNull { name -> Capability.entries.firstOrNull { it.name == name } }.toSet()
+        return DeviceState(id, token, enabled, prefs.getStringSet("always", emptySet()).orEmpty().toSet())
     }
 
     override fun save(state: DeviceState) {
         prefs.edit().putString("device_id", state.deviceId).putString("token", state.token)
-            .putBoolean("health", state.healthEnabled).putStringSet("always", state.always).apply()
+            .remove("health").putStringSet("enabled", state.enabled.map { it.name }.toSet()).putStringSet("always", state.always).apply()
     }
 
     private fun random(bytes: Int): String = ByteArray(bytes).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }

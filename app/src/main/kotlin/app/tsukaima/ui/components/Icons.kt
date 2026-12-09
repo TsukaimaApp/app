@@ -43,7 +43,10 @@ import androidx.compose.material.icons.rounded.VerticalSplit
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Event
 import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Folder
@@ -212,6 +215,9 @@ enum class IconName(val symbol: String) {
     LocationOn("location_on"),
     Lock("lock"),
     Pause("pause"),
+    Event("event"),
+    Alarm("alarm"),
+    Person("person"),
 }
 
 /** Pure lookup, safe from JVM unit tests (no Android context involved). */
@@ -221,6 +227,9 @@ fun iconFor(name: IconName): ImageVector = when (name) {
     IconName.ExpandMore -> Icons.Rounded.ExpandMore
     IconName.ArrowDownward -> Icons.Rounded.ArrowDownward
     IconName.AutoAwesome -> Icons.Rounded.AutoAwesome
+    IconName.Event -> Icons.Rounded.Event
+    IconName.Alarm -> Icons.Rounded.Alarm
+    IconName.Person -> Icons.Rounded.Person
     IconName.Checklist -> Icons.Rounded.Checklist
     IconName.Notifications -> Icons.Rounded.Notifications
     IconName.Palette -> Icons.Rounded.Palette
