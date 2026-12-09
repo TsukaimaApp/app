@@ -22,6 +22,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.contentOrNull
+import app.tsukaima.domain.assist.AssistModel
 import app.tsukaima.data.ConnectionManager
 import app.tsukaima.data.HermesRepository
 import app.tsukaima.data.api.AuthException
@@ -107,6 +108,10 @@ data class SettingsUiState(
     val offlineSendMinutes: Int = app.tsukaima.data.prefs.Settings.DEFAULT_OFFLINE_SEND_MINUTES,
     /** The GPT-Live voice setting ([app.tsukaima.data.prefs.Settings.liveVoice]). */
     val liveVoice: Boolean = true,
+    /** The assistant sheet's own model ([app.tsukaima.data.prefs.Settings.assistModel]); null = as new chats. */
+    val assistModel: AssistModel? = null,
+    /** [app.tsukaima.data.prefs.Settings.readScreen]. */
+    val readScreen: Boolean = false,
     /** What the server says about GPT-Live, once asked; empty until then. */
     val liveVoiceCaption: String = "",
     /** The server's speech-to-text provider (`/api/audio/voice-config`), once probed; null = unknown or none. */
@@ -215,6 +220,8 @@ class SettingsViewModel(
                         appLock = s.appLock,
                         appLockAfterSeconds = s.appLockAfterSeconds,
                         liveVoice = s.liveVoice,
+                        assistModel = s.assistModel,
+                        readScreen = s.readScreen,
                         // Seed the form once; later emissions (our own writes) must not clobber typing.
                         serverUrl = if (firstLoad && it.serverUrl.isEmpty()) s.serverUrl else it.serverUrl,
                         username = if (firstLoad && it.username.isEmpty()) s.username else it.username,
@@ -535,6 +542,23 @@ class SettingsViewModel(
     }
 
     /** Saves whether voice mode may use the server's GPT-Live engine; the next voice session uses it. */
+    /** A pick from the list, or null for "Same as new chats". */
+    fun setAssistModel(pick: AssistModel?) {
+        _state.update { it.copy(assistModel = pick) }
+        viewModelScope.launch { settings.update { it.copy(assistModel = pick) } }
+    }
+
+    /** A name typed by the user: sent to Hermes as typed (trimmed); a blank one changes nothing. */
+    fun setAssistModelTyped(name: String) {
+        val typed = name.trim()
+        if (typed.isNotEmpty()) setAssistModel(AssistModel(typed, null))
+    }
+
+    fun setReadScreen(on: Boolean) {
+        _state.update { it.copy(readScreen = on) }
+        viewModelScope.launch { settings.update { it.copy(readScreen = on) } }
+    }
+
     fun setLiveVoice(on: Boolean) {
         _state.update { it.copy(liveVoice = on) }
         viewModelScope.launch { settings.update { it.copy(liveVoice = on) } }

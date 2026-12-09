@@ -1,5 +1,12 @@
 package app.tsukaima.ui.settings
 
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import app.tsukaima.domain.assist.AssistModel
+import app.tsukaima.ui.components.SheetHandle
+import app.tsukaima.ui.components.TsukaimaIcon
 import app.tsukaima.domain.device.Capability
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -126,6 +133,11 @@ class SettingsActions(
     val onVoiceProcessingOpen: () -> Unit = {},
     /** The Live voice switch flipped. */
     val onLiveVoice: (Boolean) -> Unit = {},
+    /** The assistant model: a pick from the list, or null for "Same as new chats". */
+    val onAssistModel: (AssistModel?) -> Unit = {},
+    /** The assistant model as a typed name. */
+    val onAssistModelTyped: (String) -> Unit = {},
+    val onReadScreen: (Boolean) -> Unit = {},
     /** The Voice section is on screen: ask the server about GPT-Live for the switch's caption. */
     val onVoiceSectionShown: () -> Unit = {},
     /** "Use as device assistant": opens the system's assistant settings. */
@@ -224,6 +236,9 @@ fun SettingsScreen(
             onAppLockAfter = vm::setAppLockAfter,
             onVoiceProcessingOpen = vm::loadVoiceProviders,
             onLiveVoice = vm::setLiveVoice,
+            onAssistModel = vm::setAssistModel,
+            onAssistModelTyped = vm::setAssistModelTyped,
+            onReadScreen = vm::setReadScreen,
             onVoiceSectionShown = vm::loadVoiceLiveStatus,
             onAssistant = onAssistant,
             onTheme = vm::setTheme,
@@ -289,6 +304,8 @@ fun SettingsContent(
             MenuItem(AppLock.waitLabel(seconds), null, checked = state.appLockAfterSeconds == seconds) { actions.onAppLockAfter(seconds) }
         },
     )
+    var showAssistModel by rememberSaveable { mutableStateOf(false) }
+    AssistModelSheet(showAssistModel, state, actions) { showAssistModel = false }
     var showVoiceProcessing by rememberSaveable { mutableStateOf(false) }
     MenuSheet(
         visible = showVoiceProcessing,
@@ -343,6 +360,7 @@ fun SettingsContent(
                     SettingsSheet.VoiceProcessing -> showVoiceProcessing = true
                     SettingsSheet.OfflineSend -> showOfflineSend = true
                     SettingsSheet.LockAfter -> showLockAfter = true
+                    SettingsSheet.AssistModel -> showAssistModel = true
                 }
             }
             if (twoPane) {
@@ -372,7 +390,7 @@ private val HUB_WIDTH = 300.dp
 private val ONE_COLUMN_MAX = 640.dp
 
 /** The pickers a settings page opens as a sheet. */
-enum class SettingsSheet { VoiceLanguage, VoiceProcessing, OfflineSend, LockAfter }
+enum class SettingsSheet { VoiceLanguage, VoiceProcessing, OfflineSend, LockAfter, AssistModel }
 
 /**
  * The pages of Settings, in the list's order: what configures Hermes first ([hermes]), then what configures this
@@ -428,6 +446,94 @@ internal fun settingsSummary(page: SettingsPage, s: SettingsUiState): String = w
         ThemeMode.System -> "System"
     } + if (s.materialYou) " · Material You" else ""
     SettingsPage.Diagnostics -> if (s.lastCrash != null) "The app crashed last time" else "Logs, usage, problem report"
+}
+
+internal const val READ_SCREEN_NOTE =
+    "On the assistant gesture, hold a picture of the screen. It is sent to Hermes when you circle part of it or speak."
+internal const val ASSIST_MODEL_NOTE =
+    "Answers in the assistant sheet, where speed counts. Pick one that reads images if you use Read the screen. " +
+        "A model Hermes flags as expensive is confirmed for you."
+internal const val SAME_AS_NEW_CHATS = "Same as new chats"
+
+/** The Assistant model row's value: the model's name, or [SAME_AS_NEW_CHATS]. */
+internal fun assistModelLabel(pick: AssistModel?): String = pick?.model ?: SAME_AS_NEW_CHATS
+
+/**
+ * The assistant model picker: "Same as new chats", the models Hermes offers for the current provider, and a field
+ * for any other name, which goes to Hermes as typed.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AssistModelSheet(visible: Boolean, state: SettingsUiState, actions: SettingsActions, onDismiss: () -> Unit) {
+    if (!visible) return
+    val colors = MaterialTheme.tsukaima
+    val current = state.assistModel
+    var typed by rememberSaveable { mutableStateOf(current?.takeIf { it.provider == null }?.model.orEmpty()) }
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = TsukaimaShapes.sheetTop,
+        containerColor = colors.surfaceRaised,
+        scrimColor = colors.scrim,
+        tonalElevation = 0.dp,
+        dragHandle = { SheetHandle() },
+    ) {
+        Column(
+            Modifier
+                .navigationBarsPadding()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
+        ) {
+            Text("Assistant model", style = TsukaimaType.title, color = colors.ink1)
+            Text(ASSIST_MODEL_NOTE, style = TsukaimaType.caption, color = colors.ink2, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
+            TsukaimaRow(
+                title = SAME_AS_NEW_CHATS,
+                subtitle = state.model,
+                trailing = { if (current == null) TsukaimaIcon(IconName.Check, contentDescription = "Selected", tint = colors.accentPressed) },
+                onClick = {
+                    actions.onAssistModel(null)
+                    onDismiss()
+                },
+                modifier = Modifier.bleed(12.dp),
+            )
+            state.models.forEach { (provider, model) ->
+                val selected = current?.model == model && current.provider == provider
+                TsukaimaRow(
+                    title = model,
+                    subtitle = provider,
+                    trailing = { if (selected) TsukaimaIcon(IconName.Check, contentDescription = "Selected", tint = colors.accentPressed) },
+                    onClick = {
+                        actions.onAssistModel(AssistModel(model, provider))
+                        onDismiss()
+                    },
+                    modifier = Modifier.bleed(12.dp),
+                )
+            }
+            Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TsukaimaTextField(
+                    value = typed,
+                    onValueChange = { typed = it },
+                    modifier = Modifier.weight(1f),
+                    label = "Or type a model name",
+                    placeholder = "provider:model",
+                    mono = true,
+                )
+                PrimaryButton(
+                    "Use",
+                    {
+                        actions.onAssistModelTyped(typed)
+                        onDismiss()
+                    },
+                    enabled = typed.isNotBlank(),
+                )
+            }
+            Text(
+                "Sent to Hermes as typed. If Hermes refuses the name, the assistant sheet says so and keeps the chat's model.",
+                style = TsukaimaType.caption, color = colors.ink3, modifier = Modifier.padding(top = 8.dp),
+            )
+        }
+    }
 }
 
 private fun countOn(total: Int, on: Int) = if (total == 0) "Loads once you are signed in" else "$on of $total on"
@@ -651,12 +757,30 @@ private fun SettingsPageBody(
                     },
                     modifier = Modifier.bleed(12.dp),
                 )
+            }
+            Section("Device assistant") {
                 TsukaimaRow(
                     title = "Use as device assistant",
                     subtitle = if (state.assistantRoleHeld) "Tsukaima is your assistant" else "Long-press home or swipe from a corner to ask Hermes",
                     leading = IconName.Mic,
                     trailing = { Chevron() },
                     onClick = actions.onAssistant,
+                    modifier = Modifier.bleed(12.dp),
+                )
+                TsukaimaRow(
+                    title = "Assistant model",
+                    subtitle = assistModelLabel(state.assistModel),
+                    leading = IconName.Memory,
+                    trailing = { Chevron() },
+                    onClick = { showSheet(SettingsSheet.AssistModel) },
+                    modifier = Modifier.bleed(12.dp),
+                )
+                TsukaimaRow(
+                    title = "Read the screen",
+                    subtitle = READ_SCREEN_NOTE,
+                    leading = IconName.Visibility,
+                    trailing = { TsukaimaSwitch(state.readScreen, actions.onReadScreen) },
+                    onClick = { actions.onReadScreen(!state.readScreen) },
                     modifier = Modifier.bleed(12.dp),
                 )
             }

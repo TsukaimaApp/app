@@ -344,6 +344,43 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun aTypedAssistantModelIsTrimmedAndPersistsWithoutAProvider() = runBlocking<Unit> {
+        val vm = vm()
+        vm.setAssistModelTyped("  fast:syn:small:vision ")
+        val saved = awaitStore { it.assistModel != null }.assistModel
+        assertEquals(app.tsukaima.domain.assist.AssistModel("fast:syn:small:vision", null), saved)
+        vm.await { it.assistModel == saved }
+    }
+
+    @Test
+    fun aBlankTypedAssistantModelChangesNothing() = runBlocking<Unit> {
+        store.update { it.copy(assistModel = app.tsukaima.domain.assist.AssistModel("haiku", "anthropic")) }
+        val vm = vm()
+        vm.await { it.assistModel != null }
+        vm.setAssistModelTyped("   ")
+        vm.setReadScreen(true) // a later write, to wait on
+        assertEquals("haiku", awaitStore { it.readScreen }.assistModel?.model)
+    }
+
+    @Test
+    fun sameAsNewChatsClearsTheAssistantModel() = runBlocking<Unit> {
+        store.update { it.copy(assistModel = app.tsukaima.domain.assist.AssistModel("haiku", "anthropic")) }
+        val vm = vm()
+        vm.await { it.assistModel != null }
+        vm.setAssistModel(null)
+        assertNull(awaitStore { it.assistModel == null }.assistModel)
+    }
+
+    @Test
+    fun readScreenIsOffUntilTurnedOn() = runBlocking<Unit> {
+        val vm = vm()
+        assertFalse(vm.state.value.readScreen)
+        vm.setReadScreen(true)
+        assertTrue(awaitStore { it.readScreen }.readScreen)
+        vm.await { it.readScreen }
+    }
+
+    @Test
     fun setLiveVoicePersists() = runBlocking<Unit> {
         store.update { it.copy(voiceLanguage = "pl-PL") }
         val vm = vm()
