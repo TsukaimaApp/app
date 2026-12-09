@@ -97,6 +97,8 @@ class SystemLocator(private val context: Context) : Locator {
     override suspend fun granted(): Boolean =
         context.has(Manifest.permission.ACCESS_FINE_LOCATION) || context.has(Manifest.permission.ACCESS_COARSE_LOCATION)
 
+    // The permission is checked first ([granted]), in a form lint does not follow; a SecurityException is caught too.
+    @android.annotation.SuppressLint("MissingPermission")
     override suspend fun current(): LocationFix? {
         if (!granted()) return null
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
@@ -117,6 +119,7 @@ class SystemLocator(private val context: Context) : Locator {
         }
     }
 
+    @android.annotation.SuppressLint("MissingPermission")
     @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
     private suspend fun fresh(manager: LocationManager, provider: String): Location? = suspendCancellableCoroutine { continuation ->
         val signal = CancellationSignal()
