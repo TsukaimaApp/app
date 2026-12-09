@@ -322,23 +322,43 @@ class ChatViewModelLiveVoiceTest {
     }
 
     @Test
-    fun inLiveVoiceACircleAsksTheVoiceToHandOverAndThePictureRidesOnThatRequest() = liveTest {
+    fun inLiveVoiceACircleIsSentToHermesByTheAppWithThePicture() = liveTest {
         val b = backend()
         val vm = liveVoice(b)
 
         vm.sendScreenPart(shot, interruptRunning = false)
+        runCurrent() // not advanceUntilIdle: the live session's meter ticks forever
+
+        val bubble = vm.state.value.chat.items.last() as ChatItem.UserMessage
+        assertEquals("Look at this part of my screen.", bubble.text)
+        assertEquals(listOf("screen.jpg"), bubble.attachments)
+        val calls = b.transport.calls.map { it.first }
+        assertTrue("the picture is queued before its turn", calls.indexOf("image.attach_bytes") in 0 until calls.indexOf("prompt.submit"))
+        val submit = b.transport.calls.last { it.first == "prompt.submit" }.second
+        assertEquals("voice-live", submit["surface"]?.jsonPrimitive?.content)
+        val t = b.liveTransports.single()
+        assertEquals(
+            listOf("The user circled part of their screen. Hermes is looking at the picture now and its answer follows."),
+            t.sent.filter { it["type"]?.jsonPrimitive?.content == "session.thinking.append" }.map { it["content"]!!.jsonPrimitive.content },
+        )
+
+        assertTrue(vm.sendLive("and now?", "user: and now?"))
+        assertTrue("the picture went once", (vm.state.value.chat.items.last() as ChatItem.UserMessage).attachments.isEmpty())
+    }
+
+    @Test
+    fun inLiveVoiceAnOfferedScreenTellsTheVoiceThatHermesSeesIt() = liveTest {
+        val b = backend()
+        val vm = liveVoice(b)
+
+        vm.offerScreen { shot }
         runCurrent()
 
         val t = b.liveTransports.single()
-        val nudge = t.sent.single { it["type"]?.jsonPrimitive?.content == "session.instructions.append" }
-        assertEquals("The user just circled part of their screen. Ask Hermes to look at it now.", nudge["content"]?.jsonPrimitive?.content)
-        assertFalse("the app sends no turn of its own", b.transport.calls.any { it.first == "prompt.submit" })
-        assertFalse("and nothing is uploaded until the voice hands over", b.transport.calls.any { it.first == "image.attach_bytes" })
-
-        assertTrue(vm.sendLive("look at this", "user: look at this"))
-        assertEquals(listOf("screen.jpg"), (vm.state.value.chat.items.last() as ChatItem.UserMessage).attachments)
-        assertTrue(vm.sendLive("and now?", "user: and now?"))
-        assertTrue((vm.state.value.chat.items.last() as ChatItem.UserMessage).attachments.isEmpty())
+        assertEquals(
+            listOf("A picture of the user's screen goes to Hermes with each question you hand over. You cannot see it yourself. For anything about the screen, ask Hermes."),
+            t.sent.filter { it["type"]?.jsonPrimitive?.content == "session.instructions.append" }.map { it["content"]!!.jsonPrimitive.content },
+        )
     }
 
     @Test

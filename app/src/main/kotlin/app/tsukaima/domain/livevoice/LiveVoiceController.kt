@@ -265,6 +265,7 @@ class LiveVoiceController(
         startedSignal.complete(Unit)
         if (up || closing) return
         up = true
+        pendingNote?.let { pendingNote = null; nudge(it) }
         startedAt = now()
         _state.update { it.copy(caption = "") }
         meterJob = scope.launch {
@@ -307,6 +308,30 @@ class LiveVoiceController(
         val (prompt, context) = LiveText.delegationPrompt(transcript.contextWindow())
         if (prompt.isNotEmpty() && StopPhrases.isStopCommand(prompt)) return stop(STOP_PHRASE)
         if (prompt.isBlank()) return speak(id, EMPTY_PROMPT) // nothing heard to delegate: the running turn goes on
+        begin(id, prompt, context)
+    }
+
+    /**
+     * A question the app itself puts to Hermes (the user circled part of their screen): a Hermes turn run and spoken
+     * exactly as a delegation, without one on the wire (`delegation_id` null). [note] tells the voice what is going
+     * on, so it neither answers for itself nor talks over the answer. False before the session is up.
+     */
+    fun ask(prompt: String, note: String): Boolean {
+        if (!up || closing || ended) return false
+        think(OWN, note)
+        begin(OWN, prompt, "")
+        return true
+    }
+
+    /** Standing instructions for the voice, sent now or as soon as the session is up. */
+    fun note(text: String) {
+        if (closing || ended) return
+        if (up) nudge(text) else pendingNote = text
+    }
+
+    private var pendingNote: String? = null
+
+    private fun begin(id: String, prompt: String, context: String) {
         deferredJob?.cancel() // a delegation still waiting for the interrupted turn is replaced, never submitted
         deferredJob = null
         deferredId = null
@@ -494,7 +519,7 @@ class LiveVoiceController(
                 buildJsonObject {
                     put("type", "session.commentary.append")
                     put("event_id", nextEventId("say"))
-                    put("delegation_id", delegation)
+                    put("delegation_id", delegation.takeUnless { it == OWN })
                     put("content", chunk)
                 },
             )
@@ -525,7 +550,7 @@ class LiveVoiceController(
             buildJsonObject {
                 put("type", "session.thinking.append")
                 put("event_id", nextEventId("think"))
-                put("delegation_id", delegation)
+                put("delegation_id", delegation.takeUnless { it == OWN })
                 put("content", text)
             },
         )
@@ -594,6 +619,8 @@ class LiveVoiceController(
         private const val WAITING_SAY = "Hermes needs you to answer something on screen."
         private const val WAITING_THINK = "Hermes is waiting for the user to answer a request in the app."
         private const val NO_RESULT = "Hermes finished that request without a spoken result."
+        /** The local id of a question the app started ([ask]); never on the wire. */
+        private const val OWN = "app"
         private const val NUDGE = "The user has finished speaking. Respond now to what they said."
         private const val MAX_ERROR_CHARS = 200
         private const val CAPTION_CHARS = 240

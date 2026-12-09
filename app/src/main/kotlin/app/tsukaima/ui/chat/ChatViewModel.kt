@@ -595,18 +595,21 @@ class ChatViewModel(
      */
     fun offerScreen(source: (() -> PickedFile?)?) {
         screenSource = source
+        voice.liveNote = if (source != null) SCREEN_NOTE else null
     }
 
     /**
      * The assistant sheet: the part of the screen the user circled, answered at once. Phone voice: its own spoken
      * turn, [SCREEN_PART_PROMPT] with the picture; the answer being spoken stops, and [interruptRunning] (a corrected
-     * frame) first stops the turn still answering the earlier part. Live voice: the app sends no turn of its own;
-     * the picture waits for the voice's next request to Hermes, which [SCREEN_NUDGE] asks it to make now.
+     * frame) first stops the turn still answering the earlier part. Live voice: the app puts the same
+     * question to Hermes itself and the voice speaks the answer ([LiveVoiceController.ask]).
      */
     fun sendScreenPart(image: PickedFile, interruptRunning: Boolean) {
         if (voice.liveOpen) {
+            // The app asks Hermes itself ([sendLive] takes the picture): the voice model cannot read it and may not
+            // hand over. Before the session is up the picture waits for the voice's first request instead.
             screenPart = image
-            voice.nudgeLive(SCREEN_NUDGE)
+            voice.askLive(SCREEN_PART_PROMPT, SCREEN_ASK_NOTE)
             return
         }
         // An answer still being read aloud is about something else now.
@@ -1127,6 +1130,7 @@ class ChatViewModel(
         voice.close()
         screenSource = null
         screenPart = null
+        voice.liveNote = null
     }
 
     fun setVoiceMuted(muted: Boolean) = voice.setMuted(muted)
@@ -1462,7 +1466,8 @@ class ChatViewModel(
         const val SCREEN_PART_PROMPT = "Look at this part of my screen."
 
         /** What the live voice is told when the user circles part of the screen. */
-        const val SCREEN_NUDGE = "The user just circled part of their screen. Ask Hermes to look at it now."
+        const val SCREEN_ASK_NOTE = "The user circled part of their screen. Hermes is looking at the picture now and its answer follows."
+        const val SCREEN_NOTE = "A picture of the user's screen goes to Hermes with each question you hand over. You cannot see it yourself. For anything about the screen, ask Hermes."
         const val SCREEN_INTERRUPT_MS = 5_000L
 
         /** The picture's name in the chat. */

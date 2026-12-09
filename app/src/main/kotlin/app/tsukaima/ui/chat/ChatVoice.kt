@@ -195,6 +195,7 @@ internal class ChatVoice(
             onEnded = { reason, seconds -> onLiveEnded(session, reason, seconds, onStartFailed) },
             now = now,
         )
+        liveNote?.let(c::note)
         session = LiveSession(c, transport)
         return session
     }
@@ -270,8 +271,15 @@ internal class ChatVoice(
         live?.controller?.setMuted(muted)
     }
 
-    /** Live engine only: see [LiveVoiceController.nudge]. */
-    fun nudgeLive(text: String) = live?.controller?.nudge(text) ?: Unit
+    /** Live engine only: see [LiveVoiceController.ask]. False when no live session is up. */
+    fun askLive(prompt: String, note: String): Boolean = live?.controller?.ask(prompt, note) ?: false
+
+    /** Standing instructions for the live voice ([LiveVoiceController.note]), also for a session opened later; null forgets them. */
+    var liveNote: String? = null
+        set(value) {
+            field = value
+            if (value != null) live?.controller?.note(value)
+        }
 
     fun tapIndicator() {
         controller?.tapIndicator()

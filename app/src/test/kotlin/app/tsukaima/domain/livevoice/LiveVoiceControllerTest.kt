@@ -18,6 +18,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import org.junit.Assert.assertEquals
@@ -503,6 +504,47 @@ class LiveVoiceControllerTest {
         event(r, LiveEvent.Error("y", "context_injection_incomplete"))
         assertEquals("Live voice: x", r.state.error)
         assertFalse(r.transport.closed)
+    }
+
+    @Test fun aQuestionTheAppStartsRunsAsAHermesTurnAndItsAnswerIsSpokenWithoutADelegation() = liveTest {
+        val r = rig()
+        assertTrue(r.controller.ask("Look at this part of my screen.", "The user circled part of their screen. Hermes is looking at it."))
+        runCurrent()
+        assertEquals(listOf("Look at this part of my screen." to ""), r.sends)
+        assertEquals(listOf("The user circled part of their screen. Hermes is looking at it."), r.thinks)
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+        r.add(reply("a1", "It is a train timetable.", streaming = false), AgentStatus.Idle)
+        runCurrent()
+        assertEquals(listOf("It is a train timetable."), r.says)
+        assertEquals(JsonNull, r.sayEvents.single()["delegation_id"])
+    }
+
+    @Test fun aQuestionTheAppStartsStopsTheRunningTurnFirst() = liveTest {
+        val r = rig()
+        r.status(AgentStatus.Thinking("hm"))
+        assertTrue(r.controller.ask("Look at this part of my screen.", "note"))
+        runCurrent()
+        assertEquals(listOf("interrupt"), r.log)
+        r.status(AgentStatus.Idle)
+        runCurrent()
+        assertEquals(listOf("interrupt", "send:Look at this part of my screen."), r.log)
+    }
+
+    @Test fun aQuestionBeforeTheSessionIsUpIsRefused() = liveTest {
+        val r = rig(started = false)
+        assertFalse(r.controller.ask("Look at this part of my screen.", "note"))
+        assertTrue(r.sends.isEmpty())
+    }
+
+    @Test fun aStandingNoteIsSentOnceTheSessionIsUp() = liveTest {
+        val r = rig(started = false)
+        r.controller.note("You cannot see the screen. Hermes can.")
+        assertTrue(r.transport.sent.none { it["type"] == JsonPrimitive("session.instructions.append") })
+        event(r, LiveEvent.Started("s1"))
+        assertEquals(
+            listOf("You cannot see the screen. Hermes can."),
+            r.transport.sent.filter { it["type"] == JsonPrimitive("session.instructions.append") }.map { (it["content"] as JsonPrimitive).content },
+        )
     }
 
     @Test fun muteAndTapAreForwarded() = liveTest {
