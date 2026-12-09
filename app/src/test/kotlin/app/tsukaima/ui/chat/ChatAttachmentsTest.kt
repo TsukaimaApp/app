@@ -12,6 +12,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import app.tsukaima.data.api.HermesJson
 import app.tsukaima.data.gateway.GatewaySession
+import app.tsukaima.data.gateway.PdfPagesUnavailable
 import app.tsukaima.data.gateway.RpcException
 import app.tsukaima.data.gateway.RpcTransport
 import org.junit.Assert.assertEquals
@@ -37,6 +38,9 @@ class ChatAttachmentsTest {
         val failingDetaches = mutableSetOf<Int>()
         val timeouts = mutableMapOf<String, Long>()
 
+        /** Hermes 1.0's gateway wire: `pdf.attach` is not served there ([PdfPagesUnavailable]). */
+        var noPdfPages = false
+
         override suspend fun requestSlow(method: String, params: JsonObject, timeoutMs: Long): JsonObject {
             timeouts[method] = timeoutMs
             return request(method, params)
@@ -48,6 +52,7 @@ class ChatAttachmentsTest {
         override suspend fun request(method: String, params: JsonObject): JsonObject {
             calls += method to params
             if (method == "pdf.attach") gate?.await()
+            if (method == "pdf.attach" && noPdfPages) throw PdfPagesUnavailable()
             errors.remove(method)?.let { throw it }
             if (method == "image.detach" && count(method) in failingDetaches) throw RpcException(4040, "not queued")
             return results[method] ?: JsonObject(emptyMap())
@@ -83,6 +88,26 @@ class ChatAttachmentsTest {
         val dispatcher = StandardTestDispatcher(scope.testScheduler)
         val attachments = ChatAttachments(GatewaySession(transport), backend, scope, dispatcher, state) { live }
         val chips get() = state.value.attachments
+    }
+
+    @Test
+    fun aPdfBecomesAFileWhereTheServerRendersNoPages() = runTest {
+        val h = Harness(this, live)
+        h.transport.noPdfPages = true
+        h.transport.results["file.attach"] = obj("""{"attached":true,"name":"report.pdf","path":"/w/.hermes/attachments/report.pdf","ref_text":"@file:.hermes/attachments/report.pdf"}""")
+
+        h.attachments.attach(listOf(pdf))
+        advanceUntilIdle()
+
+        val params = h.transport.last("file.attach")
+        assertEquals("data:application/pdf;base64," + Base64.getEncoder().encodeToString(pdfBytes), params["data_url"]!!.jsonPrimitive.content)
+        assertEquals("report.pdf", params["name"]!!.jsonPrimitive.content)
+        val chip = h.chips.single()
+        assertEquals(AttachmentKind.File, chip.kind)
+        assertEquals(AttachmentStatus.Ready, chip.status)
+        assertEquals("@file:.hermes/attachments/report.pdf", chip.refText)
+        assertTrue(chip.pagePaths.isEmpty())
+        assertTrue(h.toasts.isEmpty())
     }
 
     @Test

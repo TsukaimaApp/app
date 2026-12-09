@@ -3,6 +3,34 @@
 All notable changes to Tsukaima. Versions follow `versionName` in `app/build.gradle.kts`. Decisions behind each
 release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers/2026-10-20-build-rulings.md).
 
+## 0.16.0 — 2026-12-09 (versionCode 38)
+
+Not checked on a phone. Checked with the app's own socket client against a test Hermes 1.0.0, in both of its session
+modes (`scripts/e2e-live.sh`).
+
+Hermes 1.0 runs the dashboard's chats in the profile's gateway by default (`dashboard.sessions: gateway`), over a
+different chat protocol on the same `/api/ws` socket. 0.15.3 could not start a chat there: the gateway refused its
+`session.create`. This release speaks both protocols and picks by what the server announces, so it works with
+Hermes 0.23, with Hermes 1.0 as installed, and with Hermes 1.0 set to `dashboard.sessions: legacy`.
+
+### Changed
+- Chats on Hermes 1.0 go through the gateway: new chat, resume, send, queue, steer, Stop, edit and regenerate,
+  branch, rename, model and reasoning picks, working directory, compact, images and files, approvals and
+  questions. They are the same chats Hermes Desktop and the Webapp list.
+- Stop drops the messages queued behind the turn on Hermes 1.0 too, as it did on 0.23; they show Not sent.
+- On Hermes 1.0 a PDF is attached as a file in the workspace, for the agent to read with its tools. That server
+  does not render PDF pages into images for the model. On 0.23 nothing changes.
+- A chat the Hermes 1.0 gateway hosts has no source label in the chat list (the label would read "Local" on every
+  chat, this app's own included).
+
+### Known limits on Hermes 1.0
+- A reply that is still streaming when the chat is opened again shows from its next part on, not from its start: the
+  gateway's snapshot carries no text of the running reply. The whole reply is there when the turn ends.
+- A tool that Stop interrupted reads as done, not as interrupted.
+- Renaming a chat to a title another chat already has fails with "internal error"; 0.23 named the other chat.
+- Not tried: a Hermes whose old backend was moved onto the gateway (`hermes gateway migrate --backends`), where the
+  dashboard's address serves the Webapp. Sign-in there may differ.
+
 ## 0.15.3 — 2026-11-14 (versionCode 37)
 
 Not checked on a phone.

@@ -517,7 +517,7 @@ class ChatViewModel(
         launch {
             try {
                 val cut = ChatBranch.count(session.history(live), row) ?: return@launch backend.toast("Couldn’t branch: that message is no longer in the chat")
-                val child = session.branch(live, cut.count)
+                val child = session.branch(live, cut.count, cut.through)
                 // The new chat's screen opens its own live session.
                 runCatching { session.close(child.sessionId) }
                 if (child.messages.lastOrNull()?.rowTextMatches(cut.last) == false) {

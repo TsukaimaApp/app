@@ -68,6 +68,8 @@ class GatewayClient(
     private val ticketTimeoutMs: Long = 15_000,
     private val logger: (String, Throwable?) -> Unit = { _, _ -> },
     private val cleartextAllowed: (HttpUrl) -> Boolean = TrustedHost::allowsCleartext,
+    /** Speaks Hermes 1.0's gateway wire when `gateway.ready` announces it; see [CanonicalWire]. */
+    private val wire: CanonicalWire = CanonicalWire(),
 ) : RpcTransport {
     init {
         require(heartbeatMs > 0 && deadlineMs > 0 && ticketTimeoutMs > 0) { "intervals must be positive" }
@@ -193,7 +195,15 @@ class GatewayClient(
         method: String,
         params: JsonObject = JsonObject(emptyMap()),
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): JsonObject {
+    ): JsonObject =
+        withTimeoutOrNull(timeoutMs) {
+            // Which wire the server speaks is known once it said `gateway.ready`.
+            awaitConnected()
+            wire.request(method, params, timeoutMs, ::send)
+        } ?: throw IOException("gateway request '$method' timed out after ${timeoutMs}ms")
+
+    /** One request frame on the socket, as given. */
+    private suspend fun send(method: String, params: JsonObject, timeoutMs: Long): JsonObject {
         val id = "t${requestIds.incrementAndGet()}"
         val reply = CompletableDeferred<JsonObject>()
         try {
@@ -213,12 +223,19 @@ class GatewayClient(
      * Returns false when there is no live socket or it refused the frame (closing, queue full): the answer
      * was not sent and the caller may let the user try again. The server re-offers open requests on resume.
      */
-    override fun respond(id: String, result: JsonObject): Boolean =
-        liveSocket?.send(JsonRpc.encodeResult(id, result)) ?: false
+    override fun respond(id: String, result: JsonObject): Boolean {
+        val socket = liveSocket ?: return false
+        val (method, params) = wire.answer(id, result) ?: return socket.send(JsonRpc.encodeResult(id, result))
+        // A prompt of the gateway's wire is answered with a call. An empty method: the prompt is gone already.
+        return method.isEmpty() || socket.send(JsonRpc.encodeRequest("g${internalIds.incrementAndGet()}", method, params))
+    }
 
     /** Like [respond], with a JSON-RPC error frame. */
-    override fun respondError(id: String, code: Int, message: String): Boolean =
-        liveSocket?.send(JsonRpc.encodeError(id, code, message)) ?: false
+    override fun respondError(id: String, code: Int, message: String): Boolean {
+        val socket = liveSocket ?: return false
+        // The gateway's prompts have no decline frame: an unanswered one stays open for other viewers.
+        return wire.owns(id) || socket.send(JsonRpc.encodeError(id, code, message))
+    }
 
     private suspend fun awaitConnected() {
         val s = combine(state, wanted) { s, w -> if (s == ConnectionState.Disconnected && !w) null else s }
@@ -322,12 +339,19 @@ class GatewayClient(
                     }
                 }
                 is Frame.Event -> {
+                    if (frame.type == READY_EVENT) wire.onReady(frame.payload)
                     if (frame.type == READY_EVENT && _state.value != ConnectionState.Connected) {
                         retries = 0
                         liveSocket = socket
                         _state.value = ConnectionState.Connected
                     }
-                    _events.tryEmit(frame)
+                    for (out in wire.inbound(frame)) {
+                        when (out) {
+                            is Frame.Event -> _events.tryEmit(out)
+                            is Frame.ServerRequest -> serverRequestChannel.trySend(out)
+                            else -> Unit
+                        }
+                    }
                 }
                 is Frame.ServerRequest -> serverRequestChannel.trySend(frame)
                 is Frame.Unknown -> Unit

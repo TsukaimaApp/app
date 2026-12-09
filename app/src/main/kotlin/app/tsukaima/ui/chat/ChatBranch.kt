@@ -9,8 +9,8 @@ import app.tsukaima.domain.chat.ChatItem
  * verified on Hermes v0.23.1), so the cut is counted in that list, from the stored history.
  */
 internal object ChatBranch {
-    /** [count] rows are kept, the last of them reading [last]; [draft] is the user message left out, for the composer. */
-    data class Cut(val count: Int, val last: String, val draft: String?)
+    /** [count] rows are kept, the last of them reading [last]; [draft] is the user message left out, for the composer; [through] is the stored row of that last kept message. */
+    data class Cut(val count: Int, val last: String, val draft: String?, val through: Long? = null)
 
     /** The persisted row a branch from [item] is addressed by; null for a row that cannot start one. */
     fun row(item: ChatItem): Long? = when (item) {
@@ -39,8 +39,8 @@ internal object ChatBranch {
         val at = visible.indexOfFirst { it.rowId == row }
         if (at < 0) return null
         val target = visible[at]
-        return if (target.role == "assistant") Cut(at + 1, target.text, draft = null)
+        return if (target.role == "assistant") Cut(at + 1, target.text, draft = null, through = target.rowId)
         else if (at == 0) null
-        else Cut(at, visible[at - 1].text, draft = target.text)
+        else Cut(at, visible[at - 1].text, draft = target.text, through = visible[at - 1].rowId)
     }
 }

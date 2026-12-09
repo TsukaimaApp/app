@@ -37,6 +37,8 @@ import app.tsukaima.data.files.FileSaver
 import app.tsukaima.data.files.MediaStoreFileSaver
 import app.tsukaima.data.files.viewFile
 import app.tsukaima.data.files.viewUrl
+import app.tsukaima.BuildConfig
+import app.tsukaima.data.gateway.CanonicalWire
 import app.tsukaima.data.gateway.GatewayClient
 import app.tsukaima.data.gateway.GatewaySession
 import app.tsukaima.data.prefs.CredentialStore
@@ -160,6 +162,7 @@ class AppContainer(context: Context) {
         scope = appScope,
         clock = SystemClock::elapsedRealtime,
         logger = { m, t -> Log.w("Gateway", m, t) },
+        wire = CanonicalWire(BuildConfig.VERSION_NAME),
     )
 
     val gatewaySession = GatewaySession(gateway) { settings.value?.profile }

@@ -16,7 +16,14 @@ data class RpcError(val code: Int, val message: String, val data: JsonElement? =
 /** A decoded inbound JSON-RPC frame. */
 sealed interface Frame {
     data class Response(val id: String, val result: JsonObject?, val error: RpcError?) : Frame
-    data class Event(val type: String, val sessionId: String, val seq: Long?, val payload: JsonObject) : Frame
+    /** [generation]: the envelope's `execution_generation` (the turn the event belongs to), sent by Hermes 1.0's gateway. */
+    data class Event(
+        val type: String,
+        val sessionId: String,
+        val seq: Long?,
+        val payload: JsonObject,
+        val generation: Long? = null,
+    ) : Frame
     data class ServerRequest(val id: String, val method: String, val params: JsonObject) : Frame
     data class Unknown(val raw: String) : Frame
 }
@@ -67,6 +74,7 @@ object JsonRpc {
                 sessionId = (p["session_id"] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull.orEmpty(),
                 seq = (p["seq"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull, // "12" is not a seq
                 payload = p["payload"] as? JsonObject ?: JsonObject(emptyMap()),
+                generation = (p["execution_generation"] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull,
             )
         }
         if (method != null && id != null) {

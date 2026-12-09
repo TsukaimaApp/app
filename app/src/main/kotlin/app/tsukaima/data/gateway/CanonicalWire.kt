@@ -1,0 +1,540 @@
+package app.tsukaima.data.gateway
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/** `pdf.attach` on Hermes 1.0's gateway wire, which renders no PDF pages: attach the PDF as a file instead. */
+class PdfPagesUnavailable : IOException("PDF pages are not available on this Hermes")
+
+/** Sends one request on the socket: method, params, deadline in ms. */
+typealias RawSend = suspend (method: String, params: JsonObject, timeoutMs: Long) -> JsonObject
+
+/**
+ * Translation between the chat wire the app was written against (Hermes up to 0.23: the dashboard's own
+ * in-process dispatcher) and the gateway's `hermes-gateway-v1` wire, which Hermes 1.0 serves on the same
+ * `/api/ws` socket: by default through the dashboard's session relay (`dashboard.sessions: gateway`), and directly
+ * once the backend was moved onto the gateway. See docs/protocol/README.md, section v0.16.0, for every shape here;
+ * each was recorded on Hermes 1.0.0 unless that section says it was read from the source.
+ *
+ * The gateway says which wire it speaks in `gateway.ready`: a payload with `session_authority` is the new one
+ * ([active]). While it is not active every call passes through unchanged, so Hermes 0.23 and a 1.0 dashboard set
+ * to `dashboard.sessions: legacy` behave as before.
+ *
+ * What changes on the new wire:
+ * - `session.create` takes a policy label from a closed list (`gui` here), a `request_id`, and the app's name as
+ *   `client` when the gateway lists that parameter in `runtime.describe`.
+ * - Session edits are one revision-fenced call, `session.mutate {operation, payload, request_id,
+ *   expected_revision[, expected_generation]}`: rename, archive, delete, model, workspace, branch, compress and
+ *   rewind. The fences come from snapshots, `session.info` and `session.updated`, and are tracked here per session.
+ * - An edit or regenerate is a `rewind` mutation followed by a plain `prompt.submit`.
+ * - Stop and steer name the running turn's `execution_generation`.
+ * - Approval and clarify prompts are `approval.request` / `clarify.request` events answered with
+ *   `approval.respond` / `clarify.respond {prompt_id, execution_generation}`; they are turned into the server
+ *   requests the chat already handles, and the chat's answers are turned back.
+ *
+ * Thread-safe: requests run on callers' coroutines, [inbound] on the client's actor.
+ */
+class CanonicalWire(
+    private val clientVersion: String = "",
+    private val newId: () -> String = { UUID.randomUUID().toString().replace("-", "") },
+) {
+    @Volatile
+    var active: Boolean = false
+        private set
+
+    private class Prompt(val sessionId: String, val generation: Long, val kind: String)
+
+    private val revisions = ConcurrentHashMap<String, Long>()
+    private val generations = ConcurrentHashMap<String, Long>()
+    private val subscriptions = ConcurrentHashMap<String, String>()
+    private val prompts = ConcurrentHashMap<String, Prompt>()
+
+    /** Prompt ids this client answered: their `*.settled` is not a withdrawal to show. */
+    private val answered = ConcurrentHashMap.newKeySet<String>()
+
+    /** Owner tokens of guarded model picks (`confirmation_required`), by "session|model|provider". */
+    private val modelTokens = ConcurrentHashMap<String, String>()
+
+    /**
+     * Images uploaded with `image.attach_bytes` and not sent yet, per session, as the `{path, mime}` entries the
+     * next `prompt.submit` lists. The gateway holds no queue of them for a client that asked `runtime.describe`.
+     */
+    private val staged = ConcurrentHashMap<String, List<JsonObject>>()
+
+    /** Admissions waiting behind a running turn, per session: what a Stop withdraws. */
+    private val queued = ConcurrentHashMap<String, Set<String>>()
+
+    /** `runtime.describe` of this connection: the create parameters and capabilities the gateway lists. */
+    @Volatile private var contract: Contract? = null
+
+    private class Contract(val parameters: Set<String>, val capabilities: Set<String>)
+
+    /** A new socket's `gateway.ready`: decides the wire and forgets what belonged to the old socket. */
+    fun onReady(payload: JsonObject) {
+        active = payload["session_authority"].let { it != null && it !is JsonNull }
+        subscriptions.clear()
+        staged.clear()
+        queued.clear()
+        prompts.clear()
+        answered.clear()
+        contract = null
+    }
+
+    // ---- gateway -> app ---------------------------------------------------------------------------------------
+
+    /** The frames the app gets for one gateway event: the event itself, a server request, a withdrawal, or none. */
+    fun inbound(event: Frame.Event): List<Frame> {
+        if (!active) return listOf(event)
+        val sid = event.sessionId
+        val payload = event.payload
+        if (sid.isNotEmpty()) {
+            (event.generation ?: payload.long("execution_generation"))?.let { raise(generations, sid, it) }
+            val revision = payload.long("revision")
+            if (revision != null) {
+                // A turn advances the revision without `session.updated`; `session.info` names the current one.
+                if (event.type == "session.info") revisions[sid] = revision
+                if (event.type == "session.updated" && (payload.string("session_id") ?: sid) == sid) raise(revisions, sid, revision)
+            }
+        }
+        (payload["pending"] as? JsonArray)?.takeIf { event.type == "session.info" && sid.isNotEmpty() }?.let { rows ->
+            // The gateway's own list of what waits: a row that started, settled or was withdrawn is gone from it.
+            val ids = rows.mapNotNull { row -> (row as? JsonObject)?.takeIf { it.string("status") == "queued" }?.string("admission_id") }.toSet()
+            if (ids.isEmpty()) queued.remove(sid) else queued[sid] = ids
+        }
+        val kind = OPEN[event.type]
+        val promptId = payload.string("prompt_id")
+        if (kind != null && promptId != null) {
+            val generation = payload.long("execution_generation") ?: event.generation ?: generations[sid] ?: 0L
+            prompts[promptId] = Prompt(sid, generation, kind)
+            return listOf(Frame.ServerRequest(PROMPT_PREFIX + promptId, kind, promptParams(kind, sid, promptId, payload)))
+        }
+        if (event.type in SETTLED && promptId != null) {
+            val prompt = prompts.remove(promptId)
+            if (answered.remove(promptId)) return emptyList()
+            val cancel = buildJsonObject {
+                put("id", PROMPT_PREFIX + promptId)
+                put("method", prompt?.kind ?: event.type.substringBefore('.'))
+                put("reason", "resolved")
+            }
+            return listOf(Frame.Event("request.cancel", sid, event.seq, cancel, event.generation))
+        }
+        return listOf(event)
+    }
+
+    /**
+     * The call that answers server request [id] with [result] on the new wire, or null when [id] is not one of
+     * this class's prompts (the caller then answers with a plain response frame).
+     */
+    fun answer(id: String, result: JsonObject): Pair<String, JsonObject>? {
+        if (!active || !id.startsWith(PROMPT_PREFIX)) return null
+        val promptId = id.removePrefix(PROMPT_PREFIX)
+        val prompt = prompts[promptId] ?: return NOTHING
+        answered.add(promptId)
+        val params = buildJsonObject {
+            put("session_id", prompt.sessionId)
+            put("execution_generation", prompt.generation)
+            put("prompt_id", promptId)
+            if (prompt.kind == "approval") {
+                put("choice", result.string("choice") ?: "deny")
+            } else {
+                // A skipped question (null) and a cancelled card (no `answers`) are the empty answer.
+                put("answer", (result["answers"] as? JsonObject)?.string(promptId).orEmpty())
+            }
+        }
+        return (if (prompt.kind == "approval") "approval.respond" else "clarify.respond") to params
+    }
+
+    /** Whether [id] is a prompt of this class: a declined one gets no frame at all (it stays open, then times out). */
+    fun owns(id: String): Boolean = active && id.startsWith(PROMPT_PREFIX)
+
+    // ---- app -> gateway ---------------------------------------------------------------------------------------
+
+    /** Sends [method] as the gateway takes it and returns the result in the shape the app reads. */
+    suspend fun request(method: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        // `through_row_id` is this class's own key ([GatewaySession.branch]); the old wire refuses unknown keys.
+        if (!active) return send(method, if (method == "session.branch") JsonObject(params - "through_row_id") else params, timeoutMs)
+        val sid = params.string("session_id").orEmpty()
+        // Asked first on every connection: it also tells the gateway that this client lists its attachments itself.
+        describe(send)
+        return when (method) {
+            "session.create" -> create(params, timeoutMs, send)
+            "image.attach_bytes" -> send(method, params, timeoutMs).also { result ->
+                val path = result.string("path")
+                val mime = result.string("mime")
+                if (path != null && mime != null) {
+                    staged.merge(sid, listOf(obj("path" to JsonPrimitive(path), "mime" to JsonPrimitive(mime)))) { old, new -> old + new }
+                }
+            }
+            // Nothing is queued on the gateway: an image that is not listed on the next submit is not sent.
+            "image.detach" -> EMPTY.also { staged.computeIfPresent(sid) { _, list -> list.filter { it.string("path") != params.string("path") }.ifEmpty { null } } }
+            // The gateway renders no PDF pages; the caller attaches the PDF as a file instead.
+            "pdf.attach" -> throw PdfPagesUnavailable()
+            "session.resume" -> resume(params, timeoutMs, send)
+            "prompt.submit" -> submit(sid, params, timeoutMs, send)
+            "session.interrupt" -> interrupt(sid, params, timeoutMs, send)
+            "session.steer" -> send(method, params.plus("execution_generation", generation(sid, params, send)), timeoutMs)
+            "session.title" -> mutate(sid, params, "rename", obj("title" to params["title"]), false, timeoutMs, send)
+            "session.archive" -> mutate(sid, params, "archive", obj("archived" to params["archived"]), false, timeoutMs, send)
+            "session.delete" -> mutate(sid, params, "delete", EMPTY, true, timeoutMs, send)
+            "session.cwd.set" -> mutate(sid, params, "workspace", obj("cwd" to params["cwd"]), true, timeoutMs, send)
+            "session.compress" -> mutate(sid, params, "compress", EMPTY, true, timeoutMs, send)
+            "session.branch" -> branch(sid, params, timeoutMs, send)
+            "session.close" -> close(sid, params, timeoutMs, send)
+            "config.set" -> if (params.string("key") == "model") model(sid, params, timeoutMs, send) else send(method, params, timeoutMs)
+            "slash.exec" -> slash(sid, params, timeoutMs, send)
+            "approval.respond" -> send(method, approvalByRequestId(params), timeoutMs)
+            else -> send(method, params, timeoutMs)
+        }
+    }
+
+    private suspend fun create(params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        val known = describe(send)
+        val request = buildJsonObject {
+            params.forEach { (key, value) -> if (key != "source") put(key, value) }
+            put("source", SURFACE)
+            put("request_id", newId())
+            if ("client" in known.parameters) {
+                put("client", buildJsonObject {
+                    put("name", CLIENT_NAME)
+                    if (CLIENT_VERSION.matches(clientVersion)) put("version", clientVersion)
+                    if ("client-identity-v1" in known.capabilities) put("kind", "mobile")
+                })
+            }
+        }
+        return send("session.create", request, timeoutMs).also(::adopt)
+    }
+
+    /** `runtime.describe`, once per connection; empty when the gateway does not serve it (nothing optional is sent). */
+    private suspend fun describe(send: RawSend): Contract {
+        contract?.let { return it }
+        val described = try {
+            send("runtime.describe", EMPTY, DESCRIBE_TIMEOUT_MS)
+        } catch (e: RpcException) {
+            // Not served: nothing optional is sent on this connection, and it is not asked again.
+            return Contract(emptySet(), emptySet()).also { contract = it }
+        }
+        val create = described["session_create"] as? JsonObject
+        return Contract(create.strings("parameters"), described.strings("capabilities")).also { contract = it }
+    }
+
+    private suspend fun resume(params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        val request = buildJsonObject {
+            params.forEach { (key, value) -> if (key in RESUME_KEYS) put(key, value) }
+            put("display_projection", true)
+        }
+        val snapshot = send("session.resume", request, timeoutMs)
+        adopt(snapshot)
+        val sid = snapshot.string("session_id") ?: params.string("session_id").orEmpty()
+        // The gateway's display rows (`text`, tool rows labelled, steers unwrapped) are what the old wire returned
+        // as `messages`; its own `messages` are stored rows (`content`).
+        val messages = snapshot["display_messages"] as? JsonArray ?: (snapshot["messages"] as? JsonArray)?.let(::storedRows)
+        val open = buildJsonArray {
+            (snapshot["open_requests"] as? JsonArray)?.forEach { add(it) }
+            (snapshot["prompts"] as? JsonArray)?.forEach { entry ->
+                val prompt = entry as? JsonObject ?: return@forEach
+                val kind = prompt.string("kind")?.takeIf { it in KINDS } ?: return@forEach
+                val id = prompt.string("prompt_id") ?: return@forEach
+                val generation = prompt.long("execution_generation") ?: generations[sid] ?: 0L
+                prompts[id] = Prompt(sid, generation, kind)
+                answered.remove(id)
+                add(buildJsonObject {
+                    put("id", PROMPT_PREFIX + id)
+                    put("method", kind)
+                    put("params", promptParams(kind, sid, id, prompt))
+                })
+            }
+        }
+        return JsonObject(snapshot - "display_messages" + ("open_requests" to open) + ("messages" to (messages ?: JsonArray(emptyList()))))
+    }
+
+    private suspend fun submit(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        val row = params.long("truncate_before_row_id")
+        if (row != null) {
+            // Edit / regenerate: the gateway has no truncation keys on a submit; the cut is its own mutation.
+            mutate(sid, params, "rewind", obj("target_message_id" to JsonPrimitive(row)), true, timeoutMs, send)
+        }
+        val images = staged[sid].orEmpty()
+        val request = buildJsonObject {
+            params.forEach { (key, value) -> if (key !in TRUNCATE_KEYS) put(key, value) }
+            if (params.string("submission_id") == null && params.string("input_id") == null) put("submission_id", newId())
+            if (images.isNotEmpty() && params["attachments"] == null) put("attachments", JsonArray(images))
+        }
+        return send("prompt.submit", request, timeoutMs).also { receipt ->
+            // Known as waiting at once, so a Stop right after it withdraws it; `session.info` keeps the list current.
+            val admission = receipt.string("admission_id")
+            if (admission != null && receipt.string("status") == "queued") queued.merge(sid, setOf(admission)) { old, new -> old + new }
+            // Sent: only images uploaded while the call ran stay for the next message.
+            staged.computeIfPresent(sid) { _, list -> (list - images.toSet()).ifEmpty { null } }
+        }
+    }
+
+    /**
+     * Stop. On the old wire a Stop also dropped the messages queued behind the turn, and the chat marks them "Not
+     * sent"; the gateway would run them next. So the queue is held with the Stop (`hold_queue`) and each queued
+     * message is withdrawn (`prompt.cancel`).
+     */
+    private suspend fun interrupt(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        val waiting = queued[sid].orEmpty()
+        val request = JsonObject(params.plus("execution_generation", generation(sid, params, send)) + ("hold_queue" to JsonPrimitive(true)))
+        send("session.interrupt", request, timeoutMs)
+        for (admission in waiting) {
+            try {
+                send("prompt.cancel", profiled(params, obj("session_id" to JsonPrimitive(sid), "admission_id" to JsonPrimitive(admission))), timeoutMs)
+            } catch (e: RpcException) {
+                // Started or settled meanwhile: nothing left to withdraw.
+            }
+        }
+        queued.remove(sid)
+        // The receipt names the turn's state, not a status; a refusal would have been an error.
+        return buildJsonObject { put("status", "interrupted") }
+    }
+
+    private suspend fun branch(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        // The gateway cuts a branch at a stored row, not at a count of rows; without the row it would copy the whole chat.
+        val through = params.long("through_row_id") ?: throw IOException("This message is not saved yet; try again in a moment")
+        val receipt = mutate(sid, params, "branch", obj("through_message_id" to JsonPrimitive(through)), true, timeoutMs, send)
+        val child = receipt.string("branched_session_id") ?: throw IOException("session.branch: malformed result: no branched_session_id")
+        // The receipt carries counts only. The child's rows are read without attaching to it.
+        val rows = runCatching { send("session.transcript", profiled(params, obj("session_id" to JsonPrimitive(child))), timeoutMs) }
+            .getOrNull()?.get("rows") as? JsonArray
+        return buildJsonObject {
+            put("session_id", child)
+            put("stored_session_id", child)
+            receipt["title"]?.let { put("title", it) }
+            put("message_count", receipt.long("copied_messages") ?: 0L)
+            put("messages", JsonArray(rows.orEmpty().filter { (it as? JsonObject)?.string("row_kind") != "compaction" }))
+        }
+    }
+
+    private suspend fun close(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        // The gateway keeps a session alive without viewers; leaving it is dropping this socket's subscription.
+        val subscription = subscriptions.remove(sid) ?: return EMPTY
+        return send("session.detach", profiled(params, obj("session_id" to JsonPrimitive(sid), "subscription_id" to JsonPrimitive(subscription))), timeoutMs)
+    }
+
+    private suspend fun model(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        val pick = modelPick(params.string("value").orEmpty()) ?: return send("config.set", params, timeoutMs)
+        val key = "$sid|${pick.first}|${pick.second}"
+        val confirmed = (params["confirm_expensive_model"] as? JsonPrimitive)?.booleanOrNull == true
+        val payload = buildJsonObject {
+            put("model", pick.first)
+            put("provider", pick.second)
+            if (confirmed) modelTokens[key]?.let { put("confirm", it) }
+        }
+        val receipt = mutate(sid, params, "model", payload, true, timeoutMs, send)
+        val status = receipt.string("status")
+        val confirm = receipt.string("confirm")
+        if (status == "confirmation_required" && confirm != null) modelTokens[key] = confirm else modelTokens.remove(key)
+        return buildJsonObject {
+            put("value", receipt.string("model") ?: pick.first)
+            put("scope", "session")
+            put("deferred", status == "deferred")
+            put("confirm_required", status == "confirmation_required")
+            receipt.string("confirm_message")?.let { put("confirm_message", it) }
+            receipt.string("warning")?.let { put("warning", it) }
+        }
+    }
+
+    /** `/model`, `/branch` and `/compress` typed as commands are mutations on the gateway, not commands it runs. */
+    private suspend fun slash(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        val words = params.string("command").orEmpty().trim().trimStart('/').split(Regex("\\s+"))
+        val arg = words.drop(1).joinToString(" ")
+        val (operation, payload) = when (words.firstOrNull()) {
+            "compress" -> "compress" to if (arg.isEmpty()) EMPTY else obj("focus" to JsonPrimitive(arg))
+            "branch" -> "branch" to if (arg.isEmpty()) EMPTY else obj("title" to JsonPrimitive(arg))
+            "model" -> {
+                val pick = modelPick(arg)
+                val bare = words.drop(1).singleOrNull()?.takeIf { !it.startsWith("-") }
+                when {
+                    pick != null -> "model" to obj("model" to JsonPrimitive(pick.first), "provider" to JsonPrimitive(pick.second))
+                    bare != null -> "model" to obj("model" to JsonPrimitive(bare))
+                    else -> return send("slash.exec", params, timeoutMs)
+                }
+            }
+            else -> return send("slash.exec", params, timeoutMs)
+        }
+        val receipt = mutate(sid, params, operation, payload, true, timeoutMs, send)
+        val output = when (operation) {
+            "model" -> receipt.string("confirm_message") ?: receipt.string("note")
+                ?: "model: ${receipt.string("model")}${receipt.string("provider")?.let { " ($it)" }.orEmpty()}"
+            "branch" -> "branch: ${receipt.string("branched_session_id")}"
+            else -> (receipt["summary"] as? JsonObject)?.string("headline")
+                ?: (receipt["lines"] as? JsonArray)?.joinToString("\n") { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }
+                ?: "compress: ok"
+        }
+        return buildJsonObject {
+            put("type", "exec")
+            put("output", output)
+        }
+    }
+
+    /** The old `approval.respond {request_id}` (a resumed pending approval) with the gateway's own fields. */
+    private fun approvalByRequestId(params: JsonObject): JsonObject {
+        if (params["prompt_id"] != null) return params
+        val id = params.string("request_id") ?: return params
+        val prompt = prompts[id] ?: return params
+        answered.add(id)
+        return profiled(params, buildJsonObject {
+            put("session_id", prompt.sessionId)
+            put("execution_generation", prompt.generation)
+            put("prompt_id", id)
+            put("choice", params.string("choice") ?: "deny")
+        })
+    }
+
+    /**
+     * One `session.mutate`. A fence the gateway refuses (`revision_conflict`, `stale_generation`: this client
+     * missed an update) wrote nothing: the fences are read again from a fresh snapshot and the edit is sent once
+     * more, under a new request id.
+     */
+    private suspend fun mutate(
+        sid: String, source: JsonObject, operation: String, payload: JsonObject, fenced: Boolean, timeoutMs: Long, send: RawSend,
+    ): JsonObject {
+        if (revisions[sid] == null || (fenced && generations[sid] == null)) refresh(sid, source, send)
+        suspend fun attempt(): JsonObject {
+            val request = profiled(source, buildJsonObject {
+                put("session_id", sid)
+                put("request_id", newId())
+                put("expected_revision", revisions[sid] ?: throw IOException("Open the chat again before changing it"))
+                if (fenced) put("expected_generation", generations[sid] ?: throw IOException("Open the chat again before changing it"))
+                put("operation", operation)
+                put("payload", payload)
+            })
+            return send("session.mutate", request, timeoutMs).also(::adopt)
+        }
+        return try {
+            attempt()
+        } catch (e: RpcException) {
+            if (e.message !in FENCE_REFUSALS) throw e
+            refresh(sid, source, send)
+            attempt()
+        }
+    }
+
+    /** The running turn's generation, read from a fresh snapshot when no event or snapshot named one yet. */
+    private suspend fun generation(sid: String, source: JsonObject, send: RawSend): Long {
+        if (generations[sid] == null) refresh(sid, source, send)
+        return generations[sid] ?: throw IOException("Open the chat again before controlling this turn")
+    }
+
+    /** Reads the session's fences again: a resume of a session this socket already views changes nothing else. */
+    private suspend fun refresh(sid: String, source: JsonObject, send: RawSend) {
+        val snapshot = send("session.resume", profiled(source, obj("session_id" to JsonPrimitive(sid), "omit_messages" to JsonPrimitive(true))), REFRESH_TIMEOUT_MS)
+        snapshot.long("revision")?.let { revisions[sid] = it }
+        snapshot.long("execution_generation")?.let { raise(generations, sid, it) }
+        snapshot.string("subscription_id")?.let { subscriptions[sid] = it }
+    }
+
+    /** Takes the fences a snapshot or a mutation receipt names; neither ever moves backwards. */
+    private fun adopt(result: JsonObject) {
+        val sid = result.string("session_id") ?: return
+        result.long("revision")?.let { raise(revisions, sid, it) }
+        result.long("execution_generation")?.let { raise(generations, sid, it) }
+        result.string("subscription_id")?.let { subscriptions[sid] = it }
+    }
+
+    private fun raise(map: ConcurrentHashMap<String, Long>, key: String, value: Long) {
+        map.merge(key, value) { old, new -> maxOf(old, new) }
+    }
+
+    /** [body] with the routing `profile` of [source], which belongs to the envelope of every call. */
+    private fun profiled(source: JsonObject, body: JsonObject): JsonObject =
+        source["profile"]?.let { JsonObject(body + ("profile" to it)) } ?: body
+
+    /** The params of the server request the chat shows for a prompt, as the dashboard's relay builds them. */
+    private fun promptParams(kind: String, sid: String, promptId: String, prompt: JsonObject): JsonObject = buildJsonObject {
+        put("session_id", sid)
+        if (kind == "approval") {
+            put("request_id", promptId)
+            APPROVAL_FIELDS.forEach { key -> prompt[key]?.let { put(key, it) } }
+        } else {
+            put("questions", buildJsonArray {
+                add(buildJsonObject {
+                    put("qid", promptId)
+                    put("question", prompt.string("question").orEmpty())
+                    put("choices", (prompt["choices"] as? JsonArray)?.takeIf { it.isNotEmpty() } ?: JsonNull)
+                    put("multi_select", (prompt["multi_select"] as? JsonPrimitive)?.booleanOrNull ?: false)
+                })
+            })
+        }
+    }
+
+    /** Stored rows (`content`, `tool_name`) as display rows, for a gateway that sent no display projection. */
+    private fun storedRows(rows: JsonArray): JsonArray = JsonArray(rows.map { row ->
+        val o = row as? JsonObject ?: return@map row
+        if (o["text"] != null) return@map o
+        val text = when (val content = o["content"]) {
+            is JsonPrimitive -> content.contentOrNull.orEmpty()
+            is JsonArray -> content.mapNotNull { part ->
+                when (part) {
+                    is JsonPrimitive -> part.contentOrNull
+                    is JsonObject -> part.string("text") ?: part.string("type")?.let { if ("image" in it) "[image]" else "[$it]" }
+                    else -> null
+                }
+            }.joinToString("\n")
+            else -> ""
+        }
+        JsonObject(o + ("text" to JsonPrimitive(text)) + (o["tool_name"]?.let { mapOf("name" to it) } ?: emptyMap()))
+    })
+
+    private fun JsonObject.plus(key: String, value: Long): JsonObject = JsonObject(this + (key to JsonPrimitive(value)))
+
+    companion object {
+        /** Ids of the server requests made here from the gateway's prompt events. */
+        const val PROMPT_PREFIX = "prompt-"
+
+        /** The policy label of the app's chats: the gateway's client-surface policy, shown in every session list. */
+        const val SURFACE = "gui"
+        const val CLIENT_NAME = "tsukaima"
+
+        private val CLIENT_VERSION = Regex("[!-~]{1,64}")
+        private val OPEN = mapOf("approval.request" to "approval", "clarify.request" to "clarify")
+        private val KINDS = setOf("approval", "clarify")
+        private val SETTLED = setOf("approval.settled", "clarify.settled")
+        private val APPROVAL_FIELDS = listOf("command", "description", "choices", "timeout_s", "edit")
+        private val RESUME_KEYS = setOf("session_id", "profile")
+        private val TRUNCATE_KEYS = setOf(
+            "confirm_truncate", "confirm_empty_truncate", "confirm_deep_truncate", "truncate_before_row_id",
+            "truncate_before_message_id", "truncate_before_user_ordinal", "rebind_survivor_row_ids",
+        )
+        private val FENCE_REFUSALS = setOf("revision_conflict", "stale_generation")
+        private val EMPTY = JsonObject(emptyMap())
+
+        /** An answer to a prompt that is gone: nothing is sent. */
+        private val NOTHING = "" to EMPTY
+        private const val DESCRIBE_TIMEOUT_MS = 15_000L
+        private const val REFRESH_TIMEOUT_MS = 30_000L
+
+        /** `<model> --provider <slug> [--session]`, the picker's `config.set` value, as (model, provider). */
+        internal fun modelPick(value: String): Pair<String, String>? {
+            val words = value.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+            val rest = if (words.lastOrNull() == "--session") words.dropLast(1) else words
+            if (rest.size != 3 || rest[0].startsWith("-") || rest[1] != "--provider" || rest[2].startsWith("-")) return null
+            return rest[0] to rest[2]
+        }
+
+        private fun obj(vararg entries: Pair<String, JsonElement?>): JsonObject =
+            JsonObject(entries.mapNotNull { (key, value) -> value?.let { key to it } }.toMap())
+
+        private fun JsonObject.string(key: String): String? =
+            (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
+
+        private fun JsonObject.long(key: String): Long? =
+            (this[key] as? JsonPrimitive)?.takeIf { !it.isString }?.longOrNull
+
+        private fun JsonObject?.strings(key: String): Set<String> =
+            (this?.get(key) as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }.toSet()
+    }
+}

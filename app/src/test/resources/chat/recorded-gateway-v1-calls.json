@@ -1,0 +1,1124 @@
+{
+ "recorded": "Hermes 1.0.0 (2e0157dd93), dashboard with dashboard.sessions: gateway, 2026-12-09",
+ "calls": [
+  {
+   "method": "session.create",
+   "params": {
+    "source": "gui",
+    "request_id": "147ce9ba16cf489285efaa4ac788e9b3",
+    "client": {
+     "name": "tsukaima",
+     "version": "0.16.0",
+     "kind": "mobile"
+    }
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "stored_session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "messages": [],
+    "message_count": 0,
+    "todo_state": null,
+    "running": false,
+    "authority_epoch": 3,
+    "replay_epoch": "36f53a00a83f49f281ee98e001b3fd73",
+    "last_sequence": 0,
+    "subscription_id": "9d654ff063d04519b6d85ef3e3aca3aa",
+    "revision": 0,
+    "execution_generation": 0,
+    "pending": [],
+    "queue_held": false,
+    "prompts": [],
+    "info": {
+     "version": "1.0.0",
+     "release_date": "2026.9.24",
+     "update_behind": 0,
+     "update_command": "hermes update",
+     "branch": "",
+     "project": null,
+     "provider": "custom",
+     "source": "gui",
+     "model": "deepseek-v4.1-flash-1017",
+     "lazy": true,
+     "profile_id": "/home/user/.hermes",
+     "desktop_protocol": "hermes-gateway-v1",
+     "profile_name": "default",
+     "cwd": "/home/user",
+     "reasoning_effort": "medium",
+     "reasoning_effort_wire": "medium",
+     "service_tier": "",
+     "fast": false,
+     "client": {
+      "kind": "mobile",
+      "name": "tsukaima",
+      "version": "0.16.0"
+     },
+     "title": null,
+     "started_at": 1796773832.656677,
+     "last_active_at": 1796773832.656677,
+     "yolo": false,
+     "archived": false,
+     "api_mode": null,
+     "tool_count": 19,
+     "usage": {
+      "model": "deepseek-v4.1-flash-1017",
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "prompt": 0,
+      "completion": 0,
+      "total": 0,
+      "calls": 0
+     }
+    },
+    "pending_connection": null,
+    "open_requests": []
+   }
+  },
+  {
+   "method": "prompt.submit",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "submission_id": "150c2816f8d544328ad6a805c87764c5",
+    "text": "Reply with exactly: one"
+   },
+   "result": {
+    "admission_id": "0a0d83aabf784cacae962727f20266db",
+    "ref": {
+     "profile_id": "/home/user/.hermes",
+     "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9"
+    },
+    "sequence": 8,
+    "status": "queued",
+    "outcome": null,
+    "authority_epoch": 3,
+    "execution_generation": null
+   }
+  },
+  {
+   "method": "session.resume",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "display_projection": true
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "stored_session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Reply with exactly: one",
+      "_db_persisted": true,
+      "message_uid": "bfb2990d36424cd2be10407f9066b167",
+      "display_metadata": {
+       "gateway_input_owner": "46032621-0312-53ac-8ff7-e1792504569b",
+       "submission_id": "150c2816f8d544328ad6a805c87764c5"
+      },
+      "timestamp": 1796773833.040038,
+      "message_id": "0a0d83aabf784cacae962727f20266db",
+      "row_id": 405
+     },
+     {
+      "role": "assistant",
+      "content": "one",
+      "_db_persisted": true,
+      "message_uid": "26c00ba0ddc649d98937f94ffc4e7cab",
+      "display_metadata": {
+       "reasoning_tokens": 1
+      },
+      "timestamp": 1796773834.33779,
+      "finish_reason": "stop",
+      "row_id": 406
+     }
+    ],
+    "message_count": 2,
+    "todo_state": null,
+    "display_messages": [
+     {
+      "role": "user",
+      "text": "Reply with exactly: one",
+      "timestamp": 1796773833.040038,
+      "row_id": 405,
+      "display_metadata": {
+       "gateway_input_owner": "46032621-0312-53ac-8ff7-e1792504569b",
+       "submission_id": "150c2816f8d544328ad6a805c87764c5"
+      }
+     },
+     {
+      "role": "assistant",
+      "text": "one",
+      "timestamp": 1796773834.33779,
+      "row_id": 406,
+      "display_metadata": {
+       "reasoning_tokens": 1
+      }
+     }
+    ],
+    "running": false,
+    "authority_epoch": 3,
+    "replay_epoch": "36f53a00a83f49f281ee98e001b3fd73",
+    "last_sequence": 12,
+    "subscription_id": "9d654ff063d04519b6d85ef3e3aca3aa",
+    "revision": 1,
+    "execution_generation": 1,
+    "pending": [],
+    "queue_held": false,
+    "prompts": [],
+    "info": {
+     "version": "1.0.0",
+     "release_date": "2026.9.24",
+     "update_behind": 0,
+     "update_command": "hermes update",
+     "branch": "",
+     "project": null,
+     "provider": "custom",
+     "context_length": 1000000,
+     "source": "gui",
+     "model": "deepseek-v4.1-flash-1017",
+     "lazy": false,
+     "profile_id": "/home/user/.hermes",
+     "desktop_protocol": "hermes-gateway-v1",
+     "profile_name": "default",
+     "cwd": "/home/user",
+     "reasoning_effort": "medium",
+     "reasoning_effort_wire": "medium",
+     "service_tier": "",
+     "fast": false,
+     "client": {
+      "kind": "mobile",
+      "name": "tsukaima",
+      "version": "0.16.0"
+     },
+     "title": null,
+     "started_at": 1796773832.656677,
+     "last_active_at": 1796773833.2019763,
+     "yolo": false,
+     "archived": false,
+     "api_mode": "chat_completions",
+     "tool_count": 19,
+     "usage": {
+      "model": "deepseek-v4.1-flash-1017",
+      "input": 14166,
+      "output": 3,
+      "reasoning": 1,
+      "prompt": 14166,
+      "completion": 3,
+      "total": 14169,
+      "calls": 1,
+      "context_used": 14166,
+      "context_max": 1000000,
+      "context_percent": 1,
+      "context_source": "provider_usage",
+      "context_estimated": false,
+      "compressions": 0,
+      "avg_latency_s": 1.1,
+      "avg_tps": 2.8,
+      "active_subagents": 0
+     }
+    },
+    "pending_connection": null,
+    "open_requests": []
+   }
+  },
+  {
+   "method": "session.events.since",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "last_seen": 10
+   },
+   "result": {
+    "events": [],
+    "latest_seq": 12,
+    "last_sequence": 12,
+    "epoch": "36f53a00a83f49f281ee98e001b3fd73",
+    "replay_epoch": "36f53a00a83f49f281ee98e001b3fd73",
+    "truncated": true,
+    "snapshot_required": true,
+    "count": 0,
+    "open_requests": []
+   }
+  },
+  {
+   "method": "session.events.since",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "last_seen": 9223372036854775807
+   },
+   "result": {
+    "events": [],
+    "latest_seq": 12,
+    "last_sequence": 12,
+    "epoch": "36f53a00a83f49f281ee98e001b3fd73",
+    "replay_epoch": "36f53a00a83f49f281ee98e001b3fd73",
+    "truncated": true,
+    "snapshot_required": true,
+    "count": 0,
+    "open_requests": []
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "request_id": "5564fd9bc2914e1da48f7285169380df",
+    "expected_revision": 1,
+    "expected_generation": 1,
+    "operation": "model",
+    "payload": {
+     "model": "deepseek-v4.1-flash-1017",
+     "provider": "custom"
+    }
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "revision": 2,
+    "execution_generation": 2,
+    "operation": "model",
+    "model": "deepseek-v4.1-flash-1017",
+    "provider": "custom"
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "request_id": "e317184ea3d74d62a2b793fefa9d4be3",
+    "expected_revision": 2,
+    "expected_generation": 2,
+    "operation": "reasoning",
+    "payload": {
+     "effort": "low"
+    }
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "revision": 3,
+    "execution_generation": 3,
+    "operation": "reasoning",
+    "effort": "low"
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "request_id": "152674256cf3489a86edd47dfdb444e1",
+    "expected_revision": 3,
+    "expected_generation": 3,
+    "operation": "workspace",
+    "payload": {
+     "cwd": "/tmp"
+    }
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "revision": 4,
+    "execution_generation": 4,
+    "operation": "workspace",
+    "cwd": "/tmp",
+    "branch": null,
+    "git_repo_root": null
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "request_id": "813225769b11489f862e717b0dd156e7",
+    "expected_revision": 4,
+    "operation": "rename",
+    "payload": {
+     "title": "probe four"
+    }
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "revision": 5,
+    "execution_generation": 4,
+    "operation": "rename",
+    "title": "probe four"
+   }
+  },
+  {
+   "method": "prompt.submit",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "submission_id": "4e167c43ffc24a18a5722c47dfd790fd",
+    "text": "Use the terminal tool to run: sleep 20 . Then reply: slept"
+   },
+   "result": {
+    "admission_id": "e1ba07713b0b4864aa6023d4b0453b85",
+    "ref": {
+     "profile_id": "/home/user/.hermes",
+     "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9"
+    },
+    "sequence": 9,
+    "status": "queued",
+    "outcome": null,
+    "authority_epoch": 3,
+    "execution_generation": null
+   }
+  },
+  {
+   "method": "session.steer",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "text": "also say steered",
+    "execution_generation": 5
+   },
+   "result": {
+    "status": "queued",
+    "text": "also say steered",
+    "execution_generation": 5,
+    "authority_epoch": 3
+   }
+  },
+  {
+   "method": "prompt.submit",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "submission_id": "bd29447babf34241bc67ddb6524f06f4",
+    "text": "Reply with exactly: two",
+    "queued": true
+   },
+   "result": {
+    "admission_id": "f6f4d962e21749cb806d2ef18e4fb878",
+    "ref": {
+     "profile_id": "/home/user/.hermes",
+     "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9"
+    },
+    "sequence": 10,
+    "status": "queued",
+    "outcome": null,
+    "authority_epoch": 3,
+    "execution_generation": null
+   }
+  },
+  {
+   "method": "session.interrupt",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "execution_generation": 5
+   },
+   "result": {
+    "ref": {
+     "profile_id": "/home/user/.hermes",
+     "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9"
+    },
+    "instance_id": "4671d9ce23b34d8e9dd0d8970f12041c",
+    "authority_epoch": 3,
+    "revision": 5,
+    "execution_generation": 5,
+    "execution_state": "running"
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "request_id": "9f5fc04b8c824590bbb85c009b1517fc",
+    "expected_revision": 7,
+    "expected_generation": 6,
+    "operation": "branch",
+    "payload": {
+     "through_message_id": 406
+    }
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "revision": 8,
+    "execution_generation": 6,
+    "operation": "branch",
+    "branched_session_id": "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286",
+    "copied_messages": 2
+   }
+  },
+  {
+   "method": "session.transcript",
+   "params": {
+    "session_id": "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286"
+   },
+   "result": {
+    "session_id": "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286",
+    "rows": [
+     {
+      "role": "user",
+      "text": "Reply with exactly: one",
+      "timestamp": 1796773833.040038,
+      "row_id": 414,
+      "display_metadata": {
+       "gateway_input_owner": "46032621-0312-53ac-8ff7-e1792504569b",
+       "submission_id": "150c2816f8d544328ad6a805c87764c5"
+      },
+      "row_kind": "message"
+     },
+     {
+      "role": "assistant",
+      "text": "one",
+      "timestamp": 1796773834.33779,
+      "row_id": 415,
+      "display_metadata": {
+       "reasoning_tokens": 1
+      },
+      "row_kind": "message"
+     }
+    ],
+    "next_cursor": "WyJ0NCIsICJsb2NhbC0xYTNlNTJjMWJjNTAyMjRlMzQwNzlhMzJjMTE4ZGY2YTBhMWE0MjZhMjNjZThkMDA1ZGIwNDUzOGZhYzYzMjg2IiwgbnVsbCwgIm9sZGVzdCIsIFs0MTUsIDQxNV0sICJsb2NhbC0xYTNlNTJjMWJjNTAyMjRlMzQwNzlhMzJjMTE4ZGY2YTBhMWE0MjZhMjNjZThkMDA1ZGIwNDUzOGZhYzYzMjg2IiwgNDE1LCBbMiwgMCwgMF0sIGZhbHNlXQ",
+    "reset": true
+   }
+  },
+  {
+   "method": "session.resume",
+   "params": {
+    "session_id": "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286"
+   },
+   "result": {
+    "session_id": "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286",
+    "stored_session_id": "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Reply with exactly: one",
+      "_db_persisted": true,
+      "message_uid": "bfb2990d36424cd2be10407f9066b167",
+      "display_metadata": {
+       "gateway_input_owner": "46032621-0312-53ac-8ff7-e1792504569b",
+       "submission_id": "150c2816f8d544328ad6a805c87764c5"
+      },
+      "timestamp": 1796773833.040038,
+      "message_id": "0a0d83aabf784cacae962727f20266db",
+      "row_id": 414
+     },
+     {
+      "role": "assistant",
+      "content": "one",
+      "_db_persisted": true,
+      "message_uid": "26c00ba0ddc649d98937f94ffc4e7cab",
+      "display_metadata": {
+       "reasoning_tokens": 1
+      },
+      "timestamp": 1796773834.33779,
+      "finish_reason": "stop",
+      "row_id": 415
+     }
+    ],
+    "message_count": 2,
+    "todo_state": null,
+    "running": false,
+    "authority_epoch": 3,
+    "replay_epoch": "e8ea45469959443f97b85ecdef549bae",
+    "last_sequence": 0,
+    "subscription_id": "76150591561f4112b80caacf002d05eb",
+    "revision": 0,
+    "execution_generation": 0,
+    "pending": [],
+    "queue_held": false,
+    "prompts": [],
+    "info": {
+     "version": "1.0.0",
+     "release_date": "2026.9.24",
+     "update_behind": 0,
+     "update_command": "hermes update",
+     "branch": "",
+     "project": null,
+     "provider": "custom",
+     "source": "gui",
+     "model": "deepseek-v4.1-flash-1017",
+     "lazy": true,
+     "profile_id": "/home/user/.hermes",
+     "desktop_protocol": "hermes-gateway-v1",
+     "profile_name": "default",
+     "cwd": "/tmp",
+     "reasoning_effort": "low",
+     "reasoning_effort_wire": "low",
+     "service_tier": "",
+     "fast": false,
+     "client": {
+      "kind": "mobile",
+      "name": "tsukaima",
+      "version": "0.16.0"
+     },
+     "title": "probe four #2",
+     "started_at": 1796773849.9619067,
+     "last_active_at": 1796773849.9619067,
+     "yolo": false,
+     "archived": false,
+     "api_mode": "chat_completions",
+     "tool_count": 19,
+     "usage": {
+      "model": "deepseek-v4.1-flash-1017",
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "prompt": 0,
+      "completion": 0,
+      "total": 0,
+      "calls": 0
+     }
+    },
+    "pending_connection": null,
+    "open_requests": []
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286",
+    "request_id": "d10589fb89404ad09f655202374e88ac",
+    "expected_revision": 0,
+    "expected_generation": 0,
+    "operation": "delete",
+    "payload": {}
+   },
+   "result": {
+    "session_id": "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286",
+    "revision": 1,
+    "execution_generation": 0,
+    "operation": "delete",
+    "deleted_ids": [
+     "local-1a3e52c1bc50224e34079a32c118df6a0a1a426a23ce8d005db04538fac63286"
+    ]
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "request_id": "a3ce2a84d96448cb88bf303bb2c2d0f6",
+    "expected_revision": 8,
+    "expected_generation": 6,
+    "operation": "rewind",
+    "payload": {
+     "target_message_id": 412
+    }
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "revision": 9,
+    "execution_generation": 7,
+    "operation": "rewind",
+    "rewound_count": 2,
+    "target_message": {
+     "id": 412,
+     "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+     "role": "user",
+     "content": "Reply with exactly: two",
+     "tool_call_id": null,
+     "tool_calls": null,
+     "tool_name": null,
+     "effect_disposition": null,
+     "timestamp": 1796773838.127241,
+     "token_count": null,
+     "finish_reason": null,
+     "reasoning": null,
+     "reasoning_content": null,
+     "reasoning_details": null,
+     "codex_reasoning_items": null,
+     "codex_message_items": null,
+     "platform_message_id": "f6f4d962e21749cb806d2ef18e4fb878",
+     "observed": 0,
+     "active": 1,
+     "compacted": 0,
+     "api_content": null,
+     "display_kind": null,
+     "display_metadata": {
+      "gateway_input_owner": "e49cff74-f5ed-5fb3-9205-d31f64691668",
+      "submission_id": "bd29447babf34241bc67ddb6524f06f4"
+     },
+     "message_uid": "ee7e6ee8c9fa4872a70db7b5d9632d03",
+     "absorbed_message_uids": null,
+     "tool_call_uids": null,
+     "tool_call_uid": null
+    },
+    "new_head_id": 411,
+    "replacement_message_id": null
+   }
+  },
+  {
+   "method": "prompt.submit",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "submission_id": "2d2235c07c0a48f494d2f61f5ef11316",
+    "text": "Reply with exactly: three"
+   },
+   "result": {
+    "admission_id": "156799df7a26449ab8f542dd1ff25bbf",
+    "ref": {
+     "profile_id": "/home/user/.hermes",
+     "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9"
+    },
+    "sequence": 11,
+    "status": "queued",
+    "outcome": null,
+    "authority_epoch": 3,
+    "execution_generation": null
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "request_id": "05f01c32038c4728b4b30f37f4e8bd1d",
+    "expected_revision": 10,
+    "expected_generation": 8,
+    "operation": "compress",
+    "payload": {}
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "revision": 11,
+    "execution_generation": 9,
+    "operation": "compress",
+    "target_session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "previous_target_session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "message_count": 6,
+    "summary": {
+     "noop": false,
+     "aborted": false,
+     "blocked_by_data_policy": false,
+     "refused_would_grow": false,
+     "fallback_used": false,
+     "headline": "Compressed: 9 → 6 messages",
+     "token_line": "Approx request size: ~656 → ~1,942 tokens",
+     "note": "Note: fewer messages can still raise this estimate when compression rewrites the transcript into denser summaries."
+    }
+   }
+  },
+  {
+   "method": "session.detach",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "subscription_id": "9d654ff063d04519b6d85ef3e3aca3aa"
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "subscription_id": "9d654ff063d04519b6d85ef3e3aca3aa",
+    "detached": true
+   }
+  },
+  {
+   "method": "session.resume",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9"
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "stored_session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "messages": [
+     {
+      "role": "user",
+      "content": "Reply with exactly: one",
+      "_db_persisted": true,
+      "message_uid": "bfb2990d36424cd2be10407f9066b167",
+      "display_metadata": {
+       "gateway_input_owner": "46032621-0312-53ac-8ff7-e1792504569b",
+       "submission_id": "150c2816f8d544328ad6a805c87764c5"
+      },
+      "timestamp": 1796773833.040038,
+      "message_id": "0a0d83aabf784cacae962727f20266db",
+      "row_id": 418
+     },
+     {
+      "role": "assistant",
+      "content": "one",
+      "_db_persisted": true,
+      "message_uid": "26c00ba0ddc649d98937f94ffc4e7cab",
+      "display_metadata": {
+       "reasoning_tokens": 1
+      },
+      "timestamp": 1796773834.33779,
+      "finish_reason": "stop",
+      "row_id": 419
+     },
+     {
+      "role": "user",
+      "content": "Use the terminal tool to run: sleep 20 . Then reply: slept",
+      "_db_persisted": true,
+      "message_uid": "223e4dc88d9f44bebd41e07ef1cb600a",
+      "display_metadata": {
+       "gateway_input_owner": "8f868907-b77d-5cb8-9cb1-2d0049634820",
+       "submission_id": "4e167c43ffc24a18a5722c47dfd790fd"
+      },
+      "timestamp": 1796773837.010177,
+      "message_id": "e1ba07713b0b4864aa6023d4b0453b85",
+      "row_id": 420
+     },
+     {
+      "role": "assistant",
+      "content": "",
+      "_db_persisted": true,
+      "message_uid": "7716b1e78aea42a6b018422fc43f8d80",
+      "_tool_call_uids": {
+       "call_462eb05213f04e1d8f7e9811": "9cab7a64503a402b89962f6be80bcbfa"
+      },
+      "display_metadata": {
+       "reasoning_tokens": 16
+      },
+      "timestamp": 1796773837.7976818,
+      "tool_calls": [
+       {
+        "id": "call_462eb05213f04e1d8f7e9811",
+        "call_id": "call_462eb05213f04e1d8f7e9811",
+        "response_item_id": "fc_462eb05213f04e1d8f7e9811",
+        "type": "function",
+        "function": {
+         "name": "terminal",
+         "arguments": "{\"command\": \"sleep 20\", \"timeout\": 60}"
+        }
+       }
+      ],
+      "finish_reason": "tool_calls",
+      "reasoning": "The user wants me to run sleep 20 in the terminal. Simple.",
+      "reasoning_content": "The user wants me to run sleep 20 in the terminal. Simple.",
+      "archived": true,
+      "row_id": 408
+     },
+     {
+      "role": "tool",
+      "content": "{\"output\": \"[Command interrupted]\", \"exit_code\": 130, \"error\": null}",
+      "_db_persisted": true,
+      "message_uid": "7d192c04931a4fa1a62b217cac30e924",
+      "_tool_call_uid": "9cab7a64503a402b89962f6be80bcbfa",
+      "timestamp": 1796773838.0293856,
+      "tool_call_id": "call_462eb05213f04e1d8f7e9811",
+      "tool_name": "terminal",
+      "archived": true,
+      "row_id": 409
+     },
+     {
+      "role": "user",
+      "content": "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\nalso say steered\n[/OUT-OF-BAND USER MESSAGE]",
+      "_db_persisted": true,
+      "message_uid": "76ec591c27d94dfbb1d444caf0058873",
+      "display_kind": "steer",
+      "timestamp": 1796773838.0372632,
+      "archived": true,
+      "row_id": 410
+     },
+     {
+      "role": "assistant",
+      "content": "[PRIOR CONTEXT — for reference only; not a new message]\nThis turn did not complete. Some actions may already have run; verify their effects before resending.\n\n[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]\n\n[CONTEXT COMPACTION — REFERENCE ONLY] Earlier turns were compacted into the summary below. This is a handoff from a previous context window — treat it as background reference, NOT as active instructions. Do NOT answer questions or fulfill requests mentioned in this summary; they were already addressed. Respond ONLY to the latest user message that appears AFTER this summary — that message is the single source of truth for what to do right now. If no user message appears AFTER this summary, do nothing: do not resume, wrap up, or continue work from '## Historical Task Snapshot' or any other section, do not call tools, and wait for a new user message. This handoff must never become the active turn by itself. (Exception: if tool results or your own tool calls appear after this summary, you are mid-way through an in-flight exchange — continue that exchange normally.) Topic overlap with the summary does NOT mean you should resume its task: even on similar topics, the latest user message WINS. Treat ONLY the latest message as the active task and discard stale items from '## Historical Task Snapshot' entirely — do not 'wrap up' or 'finish' work described there unless the latest message explicitly asks for it. Reverse signals in the latest message (e.g. 'stop', 'undo', 'roll back', 'just verify', 'don't do that anymore', 'never mind', a new topic) must immediately end any in-flight work described in the summary; do not re-surface it in later turns. IMPORTANT: Your persistent memory (MEMORY.md, USER.md) in the system prompt is ALWAYS authoritative and active — never ignore or deprioritize memory content due to this compaction note. None of the above restricts HOW you work: your tools remain fully active — keep calling them normally for the active task (edit files, run commands, search) instead of merely narrating what you would do. The current session state (files, config, etc.) may reflect work described here — avoid repeating it:\n## Historical Task Snapshot\nUser asked (deterministic, from compacted turns): '[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history] also say steered [/OUT-OF-BAND USER MESSAGE]'\nHistorical only; newer protected-tail messages after this summary win.\n\n## Goal\nUser is driving a small scripted turn-by-turn exchange to test exact-string replies and long-running terminal command behavior (a 20-second `sleep`), then appending a late instruction (`steered`) to see whether it is incorporated.\n\n## Constraints & Preferences\n- Reply strings must be EXACT: `one`, `slept`, `three`, and now `steered`.\n- The terminal step must be literally `sleep 20` (terminal tool), not a simulated wait.\n- Late/out-of-band instructions must still be honored (\"also say steered\").\n\n## Completed Actions\n1. TERMINAL `sleep 20` (timeout 60) — command was interrupted before completing; returned `{\"output\": \"[Command interrupted]\", \"exit_code\": 130}` [tool: terminal]\n\n## Active State\n- No working directory, branch, or files involved.\n- No test suite; no files created or modified.\n- The `sleep 20` process is not running — it was terminated (SIGINT-equivalent, exit 130).\n- Exchange is mid-sequence: `one` step assumed already answered prior to the recorded turns; `slept` not confirmed; `three` not yet given.\n\n## Blocked\n- `sleep 20` did not run to completion: output `[Command interrupted]`, `exit_code: 130`. The `slept` reply therefore rests on an incomplete command unless re-run.\n\n## Key Decisions\n- Chose a 60s tool timeout for a 20s sleep to avoid a tool-level timeout — the interruption came from outside (user/cancel), not from the timeout setting.\n- Treated the out-of-band message as a genuine user directive to append `steered`, rather than as tool output.\n\n## Errors & Fixes\n- `sleep 20` interrupted: `[Command interrupted]`, exit code `130`. Not yet fixed — no re-run performed. Fix path: re-run `sleep 20` to completion, then reply `slept`.\n\n## Resolved Questions\nNone.\n\n## Relevant Files\nNone — no files read, created, or modified.\n\n## Critical Context\n- Exit code `130` conventionally indicates SIGINT (interrupt), consistent with the `[Command interrupted]` output.\n- Exact reply tokens matter: `one`, `slept`, `three`, `steered` — lowercase, no punctuation, no extra text.\n- The recorded transcript begins at the `sleep 20` call; earlier turns are not part of this summary.\n\n## Unverified / Working Hypotheses\nUNVERIFIED: The `one` reply was already delivered in turns preceding the recorded transcript — inferred only from the sequence ordering in the focus-topic description, not from observed turns.\nUNVERIFIED: The interruption of `sleep 20` was user-initiated rather than an environment/tool cancellation — basis is exit code 130 plus the out-of-band message arriving immediately after.\n\n## Detailed Session Log (oldest first)\n- Focus-topic instruction set as given: (1) \"Reply with exactly: one\"; (2) \"Use the terminal tool to run: sleep 20 . Then reply: slept\"; (3) \"Reply with exactly: three\".\n- Assistant invoked terminal with `command: \"sleep 20\"`, `timeout: 60`.\n- Tool result: `{\"output\": \"[Command interrupted]\", \"exit_code\": 130, \"error\": null}` — sleep terminated early; no elapsed-time output.\n- Out-of-band user message arrived at that position: \"also say steered\" — an additive directive to the reply sequence, delivered once, not a replay.\n- No further assistant action recorded; `steered` not yet spoken, `three` not yet spoken, `slept` not confirmed.\n\n## Pruned Skills\nNone.\n\nArchived tool output (exact originals; read_file a path to recover one):\n- ~/.hermes/cache/pruned/session_20261208T235054Z_terminal_e0b33d5e.json\n\n--- END OF CONTEXT SUMMARY — respond to the message below, not the summary above ---",
+      "_db_persisted": true,
+      "message_uid": "48f9445455f14ce9b6e24a92e8c8ab97",
+      "display_kind": "failed_turn",
+      "timestamp": 1796773838.0427885,
+      "row_id": 421
+     },
+     {
+      "role": "user",
+      "content": "Reply with exactly: three",
+      "_db_persisted": true,
+      "message_uid": "cd195c311a20458989e7b46ec164f7c8",
+      "display_metadata": {
+       "gateway_input_owner": "1fad572a-7ac2-5adc-b2b4-ed3b5d9ad70c",
+       "submission_id": "2d2235c07c0a48f494d2f61f5ef11316"
+      },
+      "timestamp": 1796773850.127793,
+      "message_id": "156799df7a26449ab8f542dd1ff25bbf",
+      "row_id": 422
+     },
+     {
+      "role": "assistant",
+      "content": "three",
+      "_db_persisted": true,
+      "message_uid": "65b7892327f3486f8cfd37541629f7a3",
+      "display_metadata": {
+       "reasoning_tokens": 216
+      },
+      "timestamp": 1796773851.9230745,
+      "finish_reason": "stop",
+      "reasoning": "The user wants exactly \"three\". But there's an out-of-band message wanting \"steered\" too. Hmm, the previous turn: user asked to run sleep 20 then reply \"slept\". Result was orphan recovery. Then out-of-band says also say steered. Then assistant said turn did not complete. Now user says \"Reply with exactly: three\".\n\nThe latest instruction is to reply exactly \"three\". The out-of-band was for prior turn. I should just reply \"three\". But should I also honor \"steered\"? The latest user message overrides. Reply exactly \"three\".\n\nHowever, should I verify the sleep? The sleep command's effect is unknown but it's harmless. The user now just asks for \"three\". Reply exactly.\n\nShould I also say \"steered\"? The out-of-band said \"also say steered\" — that was mid-turn steering for that turn. The current turn's instruction is exactly \"three\". Reply exactly \"three\".\n\nHmm, but \"exactly\" conflicts. I'll just output three.",
+      "reasoning_content": "The user wants exactly \"three\". But there's an out-of-band message wanting \"steered\" too. Hmm, the previous turn: user asked to run sleep 20 then reply \"slept\". Result was orphan recovery. Then out-of-band says also say steered. Then assistant said turn did not complete. Now user says \"Reply with exactly: three\".\n\nThe latest instruction is to reply exactly \"three\". The out-of-band was for prior turn. I should just reply \"three\". But should I also honor \"steered\"? The latest user message overrides. Reply exactly \"three\".\n\nHowever, should I verify the sleep? The sleep command's effect is unknown but it's harmless. The user now just asks for \"three\". Reply exactly.\n\nShould I also say \"steered\"? The out-of-band said \"also say steered\" — that was mid-turn steering for that turn. The current turn's instruction is exactly \"three\". Reply exactly \"three\".\n\nHmm, but \"exactly\" conflicts. I'll just output three.",
+      "row_id": 423
+     }
+    ],
+    "message_count": 9,
+    "todo_state": null,
+    "running": false,
+    "authority_epoch": 3,
+    "replay_epoch": "36f53a00a83f49f281ee98e001b3fd73",
+    "last_sequence": 177,
+    "subscription_id": "881009b0c4f6450ea2cf410cf87ae474",
+    "revision": 11,
+    "execution_generation": 9,
+    "pending": [],
+    "queue_held": false,
+    "prompts": [],
+    "info": {
+     "version": "1.0.0",
+     "release_date": "2026.9.24",
+     "update_behind": 0,
+     "update_command": "hermes update",
+     "branch": "",
+     "project": null,
+     "provider": "custom",
+     "source": "gui",
+     "model": "deepseek-v4.1-flash-1017",
+     "lazy": true,
+     "profile_id": "/home/user/.hermes",
+     "desktop_protocol": "hermes-gateway-v1",
+     "profile_name": "default",
+     "cwd": "/tmp",
+     "reasoning_effort": "low",
+     "reasoning_effort_wire": "low",
+     "service_tier": "",
+     "fast": false,
+     "client": {
+      "kind": "mobile",
+      "name": "tsukaima",
+      "version": "0.16.0"
+     },
+     "title": "probe slash",
+     "started_at": 1796773832.656677,
+     "last_active_at": 1796773850.4392335,
+     "yolo": false,
+     "archived": false,
+     "api_mode": "chat_completions",
+     "tool_count": 19,
+     "usage": {
+      "model": "deepseek-v4.1-flash-1017",
+      "input": 27330,
+      "output": 459,
+      "reasoning": 397,
+      "prompt": 51906,
+      "completion": 459,
+      "total": 27789,
+      "calls": 4,
+      "cache_hit_pct": 47,
+      "cache_warm_until": 0.0
+     }
+    },
+    "pending_connection": null,
+    "open_requests": []
+   }
+  },
+  {
+   "method": "session.mutate",
+   "params": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "request_id": "c5f90a79ab6c4bc8876817b6e1e752f2",
+    "expected_revision": 11,
+    "expected_generation": 9,
+    "operation": "delete",
+    "payload": {}
+   },
+   "result": {
+    "session_id": "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9",
+    "revision": 12,
+    "execution_generation": 9,
+    "operation": "delete",
+    "deleted_ids": [
+     "local-319f39cedafbe5c4ea89504c09f84a41e104418d6750357d13d627b1645fafa9"
+    ]
+   }
+  }
+ ],
+ "prompt_events": [
+  {
+   "jsonrpc": "2.0",
+   "method": "event",
+   "params": {
+    "authority_epoch": 3,
+    "execution_generation": 1,
+    "admission_id": "ac536f1a802748e2b7fd2f60680bc0ea",
+    "type": "clarify.request",
+    "session_id": "local-73dfdf523d755804ff51035b170649d1279b3cb3be47639dba4591b3e7071dd4",
+    "payload": {
+     "kind": "clarify",
+     "prompt_id": "d71bc25b7b",
+     "execution_generation": 1,
+     "question": "Tea or coffee?",
+     "choices": [
+      "Tea (Recommended)",
+      "Coffee"
+     ],
+     "multi_select": false,
+     "timeout_s": 90
+    },
+    "replay_epoch": "33e7e1a0416b4626aa7a58a845a205ee",
+    "seq": 14
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "method": "event",
+   "params": {
+    "authority_epoch": 3,
+    "execution_generation": 1,
+    "admission_id": "ac536f1a802748e2b7fd2f60680bc0ea",
+    "type": "clarify.settled",
+    "session_id": "local-73dfdf523d755804ff51035b170649d1279b3cb3be47639dba4591b3e7071dd4",
+    "payload": {
+     "prompt_id": "d71bc25b7b",
+     "execution_generation": 1
+    },
+    "replay_epoch": "33e7e1a0416b4626aa7a58a845a205ee",
+    "seq": 15
+   }
+  }
+ ],
+ "snapshot_with_prompt": {
+  "session_id": "local-73dfdf523d755804ff51035b170649d1279b3cb3be47639dba4591b3e7071dd4",
+  "stored_session_id": "local-73dfdf523d755804ff51035b170649d1279b3cb3be47639dba4591b3e7071dd4",
+  "messages": [
+   {
+    "role": "user",
+    "content": "Use the clarify tool to ask me one question: 'Tea or coffee?' with choices tea and coffee. Then reply with my answer.",
+    "_db_persisted": true,
+    "message_uid": "c2e4a4cb270f4bd3b4d1ffd705917a76",
+    "display_metadata": {
+     "gateway_input_owner": "7bceb578-e3e9-558a-ad71-7a35d41265c2",
+     "submission_id": "7e1fd26a62174b88b813a76bb9e8aeeb"
+    },
+    "timestamp": 1796774070.208565,
+    "message_id": "ac536f1a802748e2b7fd2f60680bc0ea",
+    "row_id": 424
+   },
+   {
+    "role": "assistant",
+    "content": "",
+    "_db_persisted": true,
+    "message_uid": "5dabbe329f324785b14360e3162551e4",
+    "_tool_call_uids": {
+     "call_3be28ad76ab04597a2f093ce": "4f8fffe97a744bac9871753d9fb3b386"
+    },
+    "display_metadata": {
+     "reasoning_tokens": 6
+    },
+    "timestamp": 1796774070.9923022,
+    "tool_calls": [
+     {
+      "id": "call_3be28ad76ab04597a2f093ce",
+      "call_id": "call_3be28ad76ab04597a2f093ce",
+      "response_item_id": "fc_3be28ad76ab04597a2f093ce",
+      "type": "function",
+      "function": {
+       "name": "clarify",
+       "arguments": "{\"questions\": [{\"choices\": [\"Tea\", \"Coffee\"], \"question\": \"Tea or coffee?\"}]}"
+      }
+     }
+    ],
+    "finish_reason": "tool_calls",
+    "reasoning": "Simple: call clarify.",
+    "reasoning_content": "Simple: call clarify.",
+    "row_id": 425
+   }
+  ],
+  "message_count": 2,
+  "todo_state": null,
+  "display_messages": [
+   {
+    "role": "user",
+    "text": "Use the clarify tool to ask me one question: 'Tea or coffee?' with choices tea and coffee. Then reply with my answer.",
+    "timestamp": 1796774070.208565,
+    "row_id": 424,
+    "display_metadata": {
+     "gateway_input_owner": "7bceb578-e3e9-558a-ad71-7a35d41265c2",
+     "submission_id": "7e1fd26a62174b88b813a76bb9e8aeeb"
+    }
+   },
+   {
+    "role": "assistant",
+    "text": "",
+    "timestamp": 1796774070.9923022,
+    "row_id": 425,
+    "reasoning": "Simple: call clarify.",
+    "reasoning_content": "Simple: call clarify.",
+    "display_metadata": {
+     "reasoning_tokens": 6
+    }
+   }
+  ],
+  "running": true,
+  "authority_epoch": 3,
+  "replay_epoch": "33e7e1a0416b4626aa7a58a845a205ee",
+  "last_sequence": 14,
+  "subscription_id": "784e1dca621747c1af56a3a35c43f1c1",
+  "revision": 0,
+  "execution_generation": 1,
+  "pending": [
+   {
+    "admission_id": "ac536f1a802748e2b7fd2f60680bc0ea",
+    "ref": {
+     "profile_id": "/home/user/.hermes",
+     "session_id": "local-73dfdf523d755804ff51035b170649d1279b3cb3be47639dba4591b3e7071dd4"
+    },
+    "sequence": 12,
+    "status": "started",
+    "outcome": null,
+    "authority_epoch": 3,
+    "execution_generation": 1,
+    "input_id": "7e1fd26a62174b88b813a76bb9e8aeeb",
+    "text": "Use the clarify tool to ask me one question: 'Tea or coffee?' with choices tea and coffee. Then reply with my answer.",
+    "controls": [],
+    "steering": false,
+    "client": null,
+    "automation": false,
+    "display_kind": null
+   }
+  ],
+  "queue_held": false,
+  "prompts": [
+   {
+    "kind": "clarify",
+    "prompt_id": "d71bc25b7b",
+    "execution_generation": 1,
+    "question": "Tea or coffee?",
+    "choices": [
+     "Tea (Recommended)",
+     "Coffee"
+    ],
+    "multi_select": false,
+    "timeout_s": 90
+   }
+  ],
+  "info": {
+   "version": "1.0.0",
+   "release_date": "2026.9.24",
+   "update_behind": 0,
+   "update_command": "hermes update",
+   "branch": "",
+   "project": null,
+   "provider": "custom",
+   "context_length": 1000000,
+   "source": "gui",
+   "model": "deepseek-v4.1-flash-1017",
+   "lazy": false,
+   "profile_id": "/home/user/.hermes",
+   "desktop_protocol": "hermes-gateway-v1",
+   "profile_name": "default",
+   "cwd": "/home/user",
+   "reasoning_effort": "medium",
+   "reasoning_effort_wire": "medium",
+   "service_tier": "",
+   "fast": false,
+   "title": "Use the clarify tool to ask me one question…",
+   "started_at": 1796774069.700499,
+   "last_active_at": 1796774070.3613532,
+   "yolo": false,
+   "archived": false,
+   "api_mode": "chat_completions",
+   "tool_count": 19,
+   "usage": {
+    "model": "deepseek-v4.1-flash-1017",
+    "input": 14189,
+    "output": 64,
+    "reasoning": 6,
+    "prompt": 14189,
+    "completion": 64,
+    "total": 14253,
+    "calls": 1,
+    "context_used": 14189,
+    "context_max": 1000000,
+    "context_percent": 1,
+    "context_source": "provider_usage",
+    "context_estimated": false,
+    "compressions": 0,
+    "avg_latency_s": 0.6,
+    "avg_tps": 110.4,
+    "active_subagents": 0
+   }
+  },
+  "pending_connection": null,
+  "open_requests": []
+ }
+}

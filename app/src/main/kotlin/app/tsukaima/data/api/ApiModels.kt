@@ -99,7 +99,8 @@ data class SessionDto(
      */
     val sourceLabel: String?
         get() = when (val s = source?.lowercase()?.takeIf { it.isNotBlank() }) {
-            null, APP_SOURCE, CRON_SOURCE -> null
+            // "local": a chat the Hermes 1.0 gateway hosts (this app's own, Desktop's and the Webapp's alike).
+            null, APP_SOURCE, CRON_SOURCE, GATEWAY_SOURCE -> null
             "tui", "cli", "api" -> s.uppercase()
             "api_server" -> "API"
             else -> s.replace('_', ' ').replace('-', ' ').replaceFirstChar(Char::uppercase)
@@ -275,6 +276,9 @@ const val CRON_SOURCE = "cron"
 
 /** `source` of the chats this app starts (`session.create {source}`). */
 const val APP_SOURCE = "tsukaima"
+
+/** `SessionDto.source` of a chat hosted by the Hermes 1.0 gateway, whichever client created it. */
+const val GATEWAY_SOURCE = "local"
 
 /**
  * `GET /api/audio/voice-live/status`: whether the server runs the GPT-Live voice engine. The engine is mounted only

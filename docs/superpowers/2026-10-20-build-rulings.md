@@ -360,3 +360,25 @@ The user chose from a canvas: the status-card widget (1B), the attach sheet (2A)
 
 - Ruling (amends v0.15.0): the app lock covers the assistant sheet; while the app is locked the gesture opens `MainActivity` and its lock screen — a security review pointed out the sheet shows a chat, which is what the lock is for — cost if wrong: one more step before a voice question when the lock is on.
 - Ruling: `MediaCache` counts bytes as it writes and stops at 120 MB per file — the declared size comes from the server and was the only check — cost if wrong: one constant.
+
+## v0.16.0
+
+Hermes 1.0 (2026-12-08) runs dashboard chats in the gateway by default. Rulings:
+
+- **Both wires, chosen by `gateway.ready`.** The app keeps its old calls and one class (`CanonicalWire`, owned by
+  `GatewayClient`) translates them when the server announces `session_authority`. The chat code, reducer and
+  typed wrappers are unchanged, so 0.23 and 1.0-legacy cannot regress from this, and the translation has one place
+  to test. Rejected: a second set of wrappers per wire (two code paths in every chat feature).
+- **Create label `gui`.** The gateway's label list is closed. `gui` puts the app's chats in the lists people read
+  (Desktop, Webapp); `tool` would hide them from every picker. The app's name rides as `client`.
+- **Stop withdraws the queue.** The gateway would run queued messages after a Stop; the chat already shows them as
+  Not sent, as 0.23 dropped them. The same behaviour on both servers beats the gateway's default.
+- **PDF as a file.** The gateway renders no PDF pages. A file in the workspace still reaches the agent; refusing the
+  PDF would not. The user can overrule this (it changes what the model sees: text it extracts, not page images).
+- **A refused fence is retried once** after reading the fences again. A refusal wrote nothing, and one phone is
+  rarely racing another editor; a second refusal goes to the user.
+- **A live test with the app's own client** (`LiveGatewayTest`, `scripts/e2e-live.sh`). The Python smoke test sends
+  hand-written frames, so it cannot show that the Kotlin translation is right. The live test is skipped in a normal
+  unit-test run (no `HERMES_TEST_URL`).
+- **Not done:** the moved-backend setup (`gateway migrate --backends`) was not tried; the official mobile
+  connector plugin (push relay, device tools) is a feature question for the user.

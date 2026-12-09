@@ -644,3 +644,56 @@ itself (`message.start` … `message.complete`), in which the agent reports the 
 silently: only `process.list` shows it. The other `process` lines are "Subagent Task Completed: …" (same pattern)
 and "Resuming interrupted turn…" (no finished work). The app keeps the last such line per live session and uses it
 as the text of that turn's "finished" notification.
+
+### v0.16.0 — Hermes 1.0: the gateway's chat wire, `hermes-gateway-v1` (recorded on v1.0.0 `2e0157dd93`, 2026-12-09)
+
+Hermes 1.0 keeps `hermes dashboard` and every REST route above, but by default it no longer runs chats in the
+dashboard's process. `dashboard.sessions` (config.yaml; unset = `gateway`, `legacy` = as before) decides: with
+`gateway`, each `/api/ws` socket is piped to the profile's gateway (`hermes_cli/web_server_session_relay.py`), which
+speaks its own wire. `GET /api/status` reports it as `session_relay: {mode, state, reason}`. A backend moved with
+`hermes gateway migrate --backends` serves the same wire without the relay (not tried here: the move was not run).
+
+**Telling the wires apart.** `gateway.ready`'s payload has `session_authority: true` on the gateway's wire and no such
+key on the old one. `CanonicalWire` (app) translates only when it is there, so 0.23 and 1.0-legacy see the old calls.
+
+**What stays the same** (recorded): the event stream of a turn (`message.start`, `thinking.delta`, `reasoning.delta`,
+`tool.generating`, `tool.start`, `tool.complete`, `message.delta`, `message.complete`, `session.info`,
+`session.usage`, `btw.complete`, `background.complete`), `session.history`, `session.most_recent`,
+`commands.catalog`, `model.options`, `process.list`, `subagent.*`, `file.attach`, `image.attach_bytes`,
+`prompt.btw`, `prompt.background`, `config.set key=reasoning`, `gateway.ping`, `client.capabilities`. Every event
+envelope adds `execution_generation`, `authority_epoch`, `admission_id` and `replay_epoch`. New event types:
+`agent.step`, `session.updated` (a mutation's receipt, to every viewer).
+
+**Ids.** `session_id` and `stored_session_id` are one stable id, `local-<64 hex>`. REST rows of such a chat have
+`source: "local"` and `created_source: "desktop"` (for the `gui` label).
+
+**What differs** (old call → gateway call; all recorded unless marked):
+
+| Old | Gateway |
+|---|---|
+| `session.create {source: "tsukaima"}` | `source` must be one of `runtime.describe`'s `session_create.sources` (`acp cli gui oneshot tool tui`); anything else → 4001 `invalid_params` `fields: ["source"]`. The app sends `gui`, a `request_id` (retry identity) and, when `session_create.parameters` lists `client`, `client: {name: "tsukaima", version, kind: "mobile"}` (`kind` only with capability `client-identity-v1`). |
+| `session.resume {source, lazy, defer_history}` | `{session_id, display_projection: true}`. The result's `messages` are stored rows (`content`); `display_messages` are the rows the old wire returned (`text`, tool rows labelled, steer rows `display_kind: "steer"`). It also carries `revision`, `execution_generation`, `subscription_id`, `prompts`, `pending`; no `inflight`. |
+| `prompt.submit` | needs `submission_id` (or `input_id`); the receipt is `{admission_id, ref, status: "queued", …}` for every send, no `user_row_id`. The truncation keys (`truncate_before_row_id`, `confirm_*`) → 4001; an edit is a `rewind` mutation first (`payload {target_message_id: <user row id>}`), then a plain submit. `queued`, `voice_turn`, `interrupted`, `surface`, `voice_context` are taken. |
+| images | `image.attach_bytes` → `{path, mime, …}`. For a client that called `runtime.describe` the gateway queues nothing: the next `prompt.submit` lists them as `attachments: [{path, mime}]` (png, jpeg, gif, webp; at most 10). `image.detach` → 4001 "session not found" (it reaches the old handler); the app just stops listing the image. |
+| `pdf.attach` | 4001 "session not found": not served. The app attaches the PDF with `file.attach`. |
+| `session.interrupt {session_id}` | needs `execution_generation` of the running turn, else 4001 `stale_generation`. The receipt is the session handle, no `status`. The queue behind the turn keeps running unless `hold_queue: true`; the app sends that and withdraws each queued row with `prompt.cancel {session_id, admission_id}` (ids from `session.info.pending` rows with `status: "queued"` and from its own receipts), which is what Stop did on the old wire. |
+| `session.steer {session_id, text}` | the same plus `execution_generation`; → `{status: "queued"}`. |
+| `session.title`, `session.archive`, `session.delete`, `session.cwd.set`, `session.branch`, `session.compress`, `config.set key=model` | -32601 (or, for the model, 4001 `use_session_mutation_model`). All are `session.mutate {session_id, request_id, expected_revision, operation, payload[, expected_generation]}` with operation `rename {title}`, `archive {archived}`, `delete {}`, `workspace {cwd}`, `branch {through_message_id}`, `compress {[focus]}`, `model {model, provider[, confirm]}`, `rewind {target_message_id}`. `expected_generation` is needed for all but rename and archive. Receipts: `{session_id, revision, execution_generation, operation, …}` plus `title` / `archived` / `deleted_ids` / `cwd` / `branched_session_id, copied_messages` / `summary{headline…}, message_count` / `model, provider` / `rewound_count`. A wrong fence → 4001 `revision_conflict` or `stale_generation`. |
+| `session.close` | -32601. `session.detach {session_id, subscription_id}` drops this socket's view; the session lives on. |
+| `session.usage` | -32601 (`session.stats` has the counters; the app reads the `session.usage` event and `message.complete.usage`). |
+| `session.events.since {last_seen}` | always `{events: [], truncated: true, snapshot_required: true, latest_seq}`: the app rebuilds from the resume snapshot. |
+| server requests `approval`, `clarify` | events `approval.request` / `clarify.request` `{kind, prompt_id, execution_generation, question|command…, choices, timeout_s}`, answered by `clarify.respond {session_id, execution_generation, prompt_id, answer}` → `{status: "resolved"}` or `approval.respond {…, choice}`; then `clarify.settled` / `approval.settled {prompt_id}`. A resume lists open ones in `prompts`. The clarify shapes are recorded; the approval ones are read from `hermes_cli/web_server_session_relay_prompts.py`, not recorded. |
+| `slash.exec "/compress"` | 4001 `unsupported_command`; `/compress [focus]`, `/branch [title]` and `/model <m> [--provider p]` are mutations. Other commands run as before. |
+
+**Fences.** `revision` moves with every turn and mutation; `session.info` events carry the current one, and
+`session.updated` the one a mutation reached. `execution_generation` moves with every turn and every policy mutation
+(model, reasoning, workspace, rewind, compress). `session.info` (the RPC) returns neither: the app reads them again
+with `session.resume {session_id, omit_messages: true}` and retries a refused edit once.
+
+**The relay's own shims** for older clients (`fix_up_old_shape`, `OldPromptWire`): it mints a `submission_id`, drops
+`lazy` from a resume, maps `source: desktop` to `gui`, and, once a socket sent one of those old shapes, turns prompt
+events into `relay-prompt-<id>` server requests. That is why 0.15.3 could answer a clarify there but not start a chat.
+The app does not depend on these: its calls are already the gateway's.
+
+Fixtures: `app/src/test/resources/chat/recorded-gateway-v1-turn.jsonl` (a tool turn's events) and
+`recorded-gateway-v1-calls.json` (calls with results, a clarify prompt, a snapshot holding one).

@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import app.tsukaima.data.gateway.GatewaySession
+import app.tsukaima.data.gateway.PdfPagesUnavailable
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -309,13 +310,25 @@ internal class ChatAttachments(
                     chip.copy(status = AttachmentStatus.Ready, serverPath = r.path, liveSessionId = live)
                 }
                 AttachmentKind.Pdf -> {
-                    val r = session.attachPdf(live, base64, info.name)
-                    if (!r.attached || r.pagePaths.isEmpty()) throw IOException("no pages attached")
-                    chip.copy(
-                        status = AttachmentStatus.Ready, liveSessionId = live, pagePaths = r.pagePaths,
-                        pages = r.pagesAttached.takeIf { it > 0 } ?: r.pagePaths.size,
-                        note = Attachments.pdfPageCapNote(r.pagesAttached, r.text),
-                    )
+                    val r = try {
+                        session.attachPdf(live, base64, info.name)
+                    } catch (e: PdfPagesUnavailable) {
+                        null
+                    }
+                    if (r == null) {
+                        // Hermes 1.0's gateway renders no PDF pages: the PDF goes into the workspace as a file,
+                        // for the agent to read with its own tools.
+                        val f = session.attachFile(live, Attachments.dataUrl("application/pdf", base64), info.name)
+                        if (!f.attached || f.refText.isBlank()) throw IOException("not attached")
+                        chip.copy(kind = AttachmentKind.File, status = AttachmentStatus.Ready, serverPath = f.path, refText = f.refText)
+                    } else {
+                        if (!r.attached || r.pagePaths.isEmpty()) throw IOException("no pages attached")
+                        chip.copy(
+                            status = AttachmentStatus.Ready, liveSessionId = live, pagePaths = r.pagePaths,
+                            pages = r.pagesAttached.takeIf { it > 0 } ?: r.pagePaths.size,
+                            note = Attachments.pdfPageCapNote(r.pagesAttached, r.text),
+                        )
+                    }
                 }
                 AttachmentKind.File -> {
                     val r = session.attachFile(live, Attachments.dataUrl(info.mime, base64), info.name)

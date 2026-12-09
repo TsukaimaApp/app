@@ -41,6 +41,45 @@ def login():
     return at
 
 
+# Which chat wire the server speaks: Hermes 1.0 announces the gateway's (`hermes-gateway-v1`) with
+# `session_authority` in `gateway.ready`; 0.23, and 1.0 with `dashboard.sessions: legacy`, do not. The app's own
+# translation is exercised by scripts/e2e-live.sh; this script only needs to create and delete its sessions.
+V1 = False
+
+
+async def detect_wire(token):
+    global V1
+    import websockets
+    ticket = http_json("POST", "/api/auth/ws-ticket", token=token)["ticket"]
+    async with websockets.connect(BASE.replace("http", "ws", 1) + "/api/ws?ticket=" + ticket, max_size=None) as ws:
+        for _ in range(20):
+            for line in (await asyncio.wait_for(ws.recv(), 20)).split("\n"):
+                m = json.loads(line) if line.strip() else {}
+                if (m.get("params") or {}).get("type") == "gateway.ready":
+                    V1 = bool(m["params"].get("payload", {}).get("session_authority"))
+                    step(f"chat wire: {'hermes-gateway-v1' if V1 else '0.23 (dashboard dispatcher)'}")
+                    return
+    fail("no gateway.ready")
+
+
+def new_session():
+    return {"source": "gui", "request_id": uuid.uuid4().hex} if V1 else {"source": "tsukaima-smoke"}
+
+
+async def drop_session(rpc, sid, stored, tolerant=False):
+    """Leaves and deletes a session. With tolerant=True returns the delete's error (or None) instead of failing."""
+    if V1:  # a revision-fenced mutation; the fences come from a fresh snapshot
+        snap = await rpc("session.resume", {"session_id": sid, "omit_messages": True})
+        await rpc("session.mutate", {"session_id": sid, "request_id": uuid.uuid4().hex, "operation": "delete", "payload": {},
+                                     "expected_revision": snap["revision"], "expected_generation": snap["execution_generation"]})
+        return None
+    await rpc("session.close", {"session_id": sid})
+    if not tolerant:
+        await rpc("session.delete", {"session_id": stored})
+        return None
+    return (await rpc("session.delete", {"session_id": stored}, check=False)).get("error")
+
+
 async def ws_part(token):
     import websockets
     ticket = http_json("POST", "/api/auth/ws-ticket", token=token)["ticket"]
@@ -83,7 +122,7 @@ async def ws_part(token):
         try:
             await rpc("client.capabilities", {"server_requests": True})
             step("client.capabilities")
-            r = await rpc("session.create", {"source": "tsukaima-smoke"})
+            r = await rpc("session.create", new_session())
             sid, stored = r["session_id"], r["stored_session_id"]
             step(f"session.create ({sid})")
             await rpc("prompt.submit", {"session_id": sid, "text": "Reply with exactly: pong"})
@@ -108,8 +147,7 @@ async def ws_part(token):
         finally:
             if stored:  # session.delete takes the stored id, not the live one
                 try:
-                    await rpc("session.close", {"session_id": sid})
-                    await rpc("session.delete", {"session_id": stored})
+                    await drop_session(rpc, sid, stored)
                     step("session.delete")
                 except (Exception, SystemExit) as e:  # noqa: BLE001
                     print(f"warn: session.delete failed: {e!r}", file=sys.stderr)
@@ -120,6 +158,8 @@ async def model_switch_part(rpc, sid, infos):
     """The chat's live model switch: `config.set key=model` with the model the session already runs (so nothing
     changes), `--provider` and `--session` exactly as ChatViewModel sends it; the reply is session-scoped and a
     new `session.info` (one that arrived after the call, within 10 s) still names that model."""
+    if V1:  # a model pick is a `session.mutate` there; the app's translation of it runs in scripts/e2e-live.sh
+        return step("skip config.set model round trip (gateway wire)")
     current = next((i for i in reversed(infos) if i.get("model") and i.get("provider")), None)
     if current is None:
         opts = await rpc("model.options", {"session_id": sid})
@@ -337,10 +377,12 @@ async def ws_rpc(token, on_event=None):
 
 
 async def pdf_attach_part(token):
+    if V1:  # no page rendering there: the app attaches a PDF as a file (file.attach, checked above)
+        return step("skip pdf.attach (gateway wire renders no PDF pages)")
     """PDF attach: `pdf.attach` renders the pages server-side and queues them as images for the next turn."""
     async with ws_rpc(token) as rpc:
         await rpc("client.capabilities", {"server_requests": True})
-        r = await rpc("session.create", {"source": "tsukaima-smoke"})
+        r = await rpc("session.create", new_session())
         sid, stored = r["session_id"], r["stored_session_id"]
         try:
             pdf = minimal_pdf()
@@ -353,9 +395,7 @@ async def pdf_attach_part(token):
         finally:
             # No turn ran, so the lazy session may never have been stored: 4007 on delete means nothing to clean up.
             try:
-                await rpc("session.close", {"session_id": sid})
-                d = await rpc("session.delete", {"session_id": stored}, check=False)
-                err = d.get("error")
+                err = await drop_session(rpc, sid, stored, tolerant=True)
                 if err is None:
                     step("session.delete (pdf)")
                 elif err.get("code") == 4007:
@@ -384,7 +424,7 @@ async def todo_part(token):
 
     async with ws_rpc(token, on_event) as rpc:
         await rpc("client.capabilities", {"server_requests": True})
-        r = await rpc("session.create", {"source": "tsukaima-smoke"})
+        r = await rpc("session.create", new_session())
         sid, stored = r["session_id"], r["stored_session_id"]
         try:
             await rpc("prompt.submit", {"session_id": sid, "text": "Create a two-item todo list with todo_list "
@@ -403,9 +443,7 @@ async def todo_part(token):
             step(f"todo.updated ({len(todos)} items, revision={rev}, {len(updates)} event(s))")
         finally:
             try:
-                await rpc("session.close", {"session_id": sid})
-                d = await rpc("session.delete", {"session_id": stored}, check=False)
-                err = d.get("error")
+                err = await drop_session(rpc, sid, stored, tolerant=True)
                 if err is None:
                     step("session.delete (todo)")
                 elif err.get("code") == 4007:
@@ -437,6 +475,7 @@ def main():
     token = login()
     step("login")
     rest_contract_part(token)
+    asyncio.run(detect_wire(token))
     asyncio.run(ws_part(token))
     cron_part(token)
     transcribe_part(token)

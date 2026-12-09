@@ -161,11 +161,15 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
      * Copies live session [sessionId] into a new stored session linked to it (`session.branch`), keeping only the
      * first [count] of its user and assistant rows that have text. Tool rows are not copied: the child's model reads
      * what was said, not the tool results. The parent is untouched. The child also gets a live session.
+     * [throughRowId] is the stored row the branch ends with, which Hermes 1.0's gateway cuts at instead (it copies
+     * every row up to it and opens no live session).
      */
-    suspend fun branch(sessionId: String, count: Int): SessionBranched =
+    suspend fun branch(sessionId: String, count: Int, throughRowId: Long? = null): SessionBranched =
         decode("session.branch", rpc("session.branch", buildJsonObject {
             put("session_id", sessionId)
             put("count", count)
+            // Hermes 1.0's gateway cuts at a stored row, not at a count ([CanonicalWire] sends it; 0.23 never sees it).
+            throughRowId?.let { put("through_row_id", it) }
         }))
 
     /** `commands.catalog`: every slash command, skill command and alias the server accepts for this session. */
