@@ -24,8 +24,8 @@ class ScreenShotTest {
     @Test
     fun theSampleGridCoversThePictureInsideItsEdges() {
         val points = ScreenShot.samplePoints(1080, 2400)
-        assertTrue(points.size == 64)
+        assertTrue(points.size == 32 * 32)
         assertTrue(points.all { (x, y) -> x in 0 until 1080 && y in 0 until 2400 })
-        assertTrue(points.map { it.first }.distinct().size == 8 && points.map { it.second }.distinct().size == 8)
+        assertTrue(points.map { it.first }.distinct().size == 32 && points.map { it.second }.distinct().size == 32)
     }
 }

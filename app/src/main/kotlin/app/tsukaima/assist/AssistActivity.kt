@@ -90,6 +90,7 @@ class AssistActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         if (keyguardLocked()) {
+            AssistCapture.clear()
             finish() // nothing on the lock screen
             return
         }
@@ -134,7 +135,7 @@ class AssistActivity : ComponentActivity() {
         val nonce = intent.getStringExtra(AssistNonce.EXTRA)
         if (!AssistNonce.consume(nonce)) return
         trusted = true // a sheet still at rest creates its chat now, trusted
-        screen.hold(AssistCapture.take(nonce)) // a new gesture is a new picture (or none)
+        AssistCapture.clear() // this gesture's screenshot shows the sheet itself: the first picture stays
         val vm = chat ?: return
         if (vm.state.value.voice?.phase == VoicePhase.Idle) vm.tapVoiceIndicator()
     }
@@ -142,11 +143,20 @@ class AssistActivity : ComponentActivity() {
     /** The sheet never outlives leaving it, a screen lock included (`noHistory` does too; this makes it explicit). */
     override fun onStop() {
         super.onStop()
-        if (isChangingConfigurations) return
-        // A live conversation never outlives the sheet, and a picture not yet sent never leaves the phone.
-        chat?.closeVoice()
-        screen.close()
-        finish()
+        if (!isChangingConfigurations) finish()
+    }
+
+    /**
+     * Every way out (back, the scrim, End, opening the app, leaving): a live conversation never outlives the sheet,
+     * and a picture not yet sent never leaves the phone. Done here, not in [onStop], which Android may run seconds
+     * later while the session is still billed and the microphone open.
+     */
+    override fun finish() {
+        if (this::container.isInitialized) {
+            chat?.closeVoice()
+            screen.close()
+        }
+        super.finish()
     }
 
     /** The picture of the screen and what became of it; outlives a rotation, not the sheet. */
@@ -214,7 +224,9 @@ class AssistActivity : ComponentActivity() {
         LaunchedEffect(bridge) { bridge.openApp.filter { it }.collect { openApp() } }
 
         // The view model waits for a resumed chat's history before voice starts.
-        val startVoice = { vm.openVoice(VoiceMode.Assist, onApprovalNeeded = { bridge.openApp.value = true }, listen = listen) }
+        val startVoice = {
+            vm.openVoice(VoiceMode.Assist, onApprovalNeeded = { bridge.openApp.value = true }, listen = listen, allowLive = trusted)
+        }
         var started by rememberSaveable { mutableStateOf(false) }
         val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
@@ -253,9 +265,9 @@ class AssistActivity : ComponentActivity() {
         val shot by screen.shot.collectAsStateWithLifecycle()
         val thumbnail by screen.thumbnail.collectAsStateWithLifecycle()
         val asking by screen.state.collectAsStateWithLifecycle()
-        // Speaking without a circle sends the whole screen with what is said.
-        val speaking = voice.heard.isNotBlank()
-        LaunchedEffect(speaking) { if (speaking) screen.speechStarted()?.let(vm::offerScreen) }
+        // Speaking without a circle sends the whole screen with what is said: taken when that turn is sent.
+        val held = asking == ScreenAskState.Held
+        LaunchedEffect(held) { vm.offerScreen(if (held) screen::whole else null) }
         // Keep the screen on while the sheet listens, thinks or speaks; a resting sheet lets it sleep.
         val awake = voice.phase != VoicePhase.Idle
         DisposableEffect(awake) {
@@ -342,10 +354,10 @@ class AssistScreen : ViewModel() {
         return jpeg(part) to effect.interruptRunning
     }
 
-    /** The user started to speak: the whole screen to send with it, unless a part already went. */
-    fun speechStarted(): PickedFile? {
+    /** A spoken turn is being sent: the whole screen to go with it, unless a part already went. */
+    fun whole(): PickedFile? {
         val source = bitmap ?: return null
-        if (ask.speechStarted() != ScreenAskEffect.AttachWhole) return null
+        if (ask.spoke() != ScreenAskEffect.AttachWhole) return null
         _state.value = ask.state.value
         _thumbnail.value = source.asImageBitmap()
         return jpeg(source)
@@ -367,9 +379,12 @@ class AssistScreen : ViewModel() {
     }
 
     private fun jpeg(source: Bitmap): PickedFile {
-        val (w, h) = AssistSheetPolicy.scale(source.width, source.height)
-        val scaled = if (w == source.width && h == source.height) source else Bitmap.createScaledBitmap(source, w, h, true)
-        val bytes = ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        // Scaled and compressed when it is read, which the sender does off the main thread.
+        val bytes by lazy {
+            val (w, h) = AssistSheetPolicy.scale(source.width, source.height)
+            val scaled = if (w == source.width && h == source.height) source else Bitmap.createScaledBitmap(source, w, h, true)
+            ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        }
         return object : PickedFile {
             override fun describe() = FileInfo("screen.jpg", "image/jpeg", bytes.size.toLong())
             override fun open() = bytes.inputStream()

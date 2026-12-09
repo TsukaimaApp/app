@@ -49,18 +49,22 @@ Settings → Voice → Device assistant → Read the screen, off by default. Wit
 Android gives the assistant, in memory, under the sheet. Nothing is sent on the gesture. Then:
 
 - Draw a loop around something. It becomes a frame around what you circled, and that part goes to Hermes at once
-  with the line "Look at this part of my screen."; the answer is spoken. Speak while it answers to interrupt and
-  ask your own question, with the picture already in the chat. Drag a corner of the frame to correct it: the
-  corrected part is sent and the earlier answer stops.
-- Or speak without circling. The whole screen goes with what you said.
+  with the line "Look at this part of my screen."; the answer is spoken. To ask your own question, cut in as in any
+  voice session (tap the orb in phone voice, talk over it in live voice); the picture is already in the chat. Drag
+  a corner of the frame to correct it: the corrected part is sent and the earlier answer stops.
+- Or speak without circling. The whole screen goes with what you said, at the moment that is sent: a final
+  utterance in phone voice, the voice's request to Hermes in live voice. Words merely overheard send nothing.
 
-The picture is sent once per gesture, scaled so its long side is at most 1600 pixels, to your Hermes and nowhere
+Once you have circled or spoken, the picture and its question go together even if the sheet closes meanwhile; a
+picture is never left queued without its turn. A second gesture while the sheet is open keeps the first picture
+(Android's new screenshot would show the sheet itself). The picture is sent once per gesture, scaled so its long side is at most 1600 pixels, to your Hermes and nowhere
 else. In live voice the app sends no turn of its own: the picture goes with the next request the voice hands to
 Hermes, and for a circle the voice is told to hand over at once.
 
 A screen an app protects (banking apps, private browser tabs) comes back as one flat colour. It is not sent and the
 sheet says "This screen can't be read". If Android gives no screenshot within 0.7 s (you can switch it off in
-Android's assistant settings), the sheet opens as a plain voice sheet. A launch by another app never gets a picture.
+Android's assistant settings), the sheet opens as a plain voice sheet. A launch by another app never gets a picture
+and never starts live voice.
 Only the picture is read: the screen's text and view structure are neither requested nor read.
 
 ### Assistant model

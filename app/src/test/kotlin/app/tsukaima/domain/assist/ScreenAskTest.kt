@@ -13,7 +13,7 @@ class ScreenAskTest {
         val ask = ScreenAsk(captured = false, blank = false)
         assertEquals(ScreenAskState.None, ask.state.value)
         assertNull(ask.circled(frame))
-        assertNull(ask.speechStarted())
+        assertNull(ask.spoke())
     }
 
     @Test
@@ -32,21 +32,21 @@ class ScreenAskTest {
     fun speakingAfterACircleSendsNothingMore() {
         val ask = ScreenAsk(captured = true, blank = false)
         ask.circled(frame)
-        assertNull(ask.speechStarted())
+        assertNull(ask.spoke())
     }
 
     @Test
     fun speakingWithoutACircleAttachesTheWholeScreenOnce() {
         val ask = ScreenAsk(captured = true, blank = false)
-        assertEquals(ScreenAskEffect.AttachWhole, ask.speechStarted())
+        assertEquals(ScreenAskEffect.AttachWhole, ask.spoke())
         assertEquals(ScreenAskState.Sent(part = false, frame = null), ask.state.value)
-        assertNull(ask.speechStarted())
+        assertNull(ask.spoke())
     }
 
     @Test
     fun aCircleAfterTheWholeScreenWentIsIgnored() {
         val ask = ScreenAsk(captured = true, blank = false)
-        ask.speechStarted()
+        ask.spoke()
         assertNull(ask.circled(frame))
         assertEquals(ScreenAskState.Sent(part = false, frame = null), ask.state.value)
     }
@@ -71,7 +71,7 @@ class ScreenAskTest {
         val ask = ScreenAsk(captured = true, blank = true)
         assertEquals(ScreenAskState.Unreadable, ask.state.value)
         assertNull(ask.circled(frame))
-        assertNull(ask.speechStarted())
+        assertNull(ask.spoke())
         assertEquals(ScreenAskState.Unreadable, ask.state.value)
     }
 
@@ -81,6 +81,6 @@ class ScreenAskTest {
         ask.closed()
         assertEquals(ScreenAskState.None, ask.state.value)
         assertNull(ask.circled(frame))
-        assertNull(ask.speechStarted())
+        assertNull(ask.spoke())
     }
 }

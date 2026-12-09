@@ -358,6 +358,8 @@ class SettingsViewModelTest {
         val vm = vm()
         vm.await { it.assistModel != null }
         vm.setAssistModelTyped("   ")
+        vm.setAssistModelTyped("x --global") // never a flag for Hermes' config
+        vm.setAssistModelTyped("--session")
         vm.setReadScreen(true) // a later write, to wait on
         assertEquals("haiku", awaitStore { it.readScreen }.assistModel?.model)
     }

@@ -429,12 +429,18 @@ Design: `specs/2026-12-09-device-assistant-design.md`; plan: `plans/2026-12-09-d
 - **The picture reaches the sheet through `CaptureSlot`**, keyed by the launch nonce and taken once, so an
   `ACTION_ASSIST` launch by another app cannot read it. Never through the intent.
 - **The assistant model is a session-scoped switch** on the sheet's chat (`applyAssistModel`), never the saved model
-  for new chats. A typed name goes as `<name> --session` on 0.23 and as a model-only `session.mutate` on 1.0, the
-  payload the `/model <name>` path already used in 0.16.
+  for new chats. A typed name goes as `<name> --session` on 0.23 and as a model-only `session.mutate` on 1.0
+  (checked against the test Hermes 1.0.0 by `LiveGatewayTest`).
 - **Live voice in the sheet sends no turn of its own** for a picture: the live controller speaks only the turn it
   delegated and a new delegation interrupts a running turn. The picture rides on the next delegation, and
   `session.instructions.append` asks the voice to delegate at once after a circle.
-- **A picture offered with speech goes only if its upload finished** when the spoken turn starts, since the user
-  bubble must exist before `sendText` returns. On a slow link it waits for the next turn.
+- **The whole screen is taken when the spoken turn is sent**, not on the first recognised word: an overheard word
+  must not send it. The bubble goes in at once and the picture uploads inside that turn's send, before the submit.
+- **A committed picture and its turn are sent together, uncancellable.** Closing the sheet mid-upload would
+  otherwise leave the image queued on the session to ride along with a later, unrelated turn.
+- **A second gesture keeps the first picture:** the new screenshot shows the sheet. (The design said "a fresh one".)
+- **Review fixes (2026-12-09):** teardown in `finish()` instead of `onStop`; a corrected frame stops the speech as
+  well as the turn; the first turn waits for the assistant model switch; blank detection samples 32 × 32; an
+  untrusted launch never starts live voice; a typed model name must be one word that is not a flag.
 - **Not verified:** everything on a device. Whether `onHandleScreenshot` arrives before 0.7 s on the user's phone,
   the drawing, and whether the live voice obeys the instruction to delegate.

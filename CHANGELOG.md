@@ -7,7 +7,7 @@ release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers
 
 Not checked on a phone: the screenshot Android hands the assistant, the drawing on the sheet and live voice in the
 sheet were never run, as this build machine has no phone. The rules for when the picture is sent, the selection's
-geometry and the model switch are unit-tested.
+geometry and the model switch are unit-tested, and a typed model name was checked against a test Hermes 1.0.0.
 
 The device assistant update: the sheet behind the long press on home.
 
@@ -15,12 +15,15 @@ The device assistant update: the sheet behind the long press on home.
 - Read the screen (Settings → Voice → Device assistant, off by default). With it on, the assistant gesture holds a
   picture of the screen under the sheet. Nothing is sent until you do one of two things:
   - draw a loop around something: it becomes a frame around what you circled, that part goes to Hermes at once with
-    "Look at this part of my screen.", and the answer is spoken. Talking over the answer interrupts it, as before.
-    The frame's corners can be dragged; letting one go sends the corrected part and stops the answer to the first.
-  - speak without circling: the whole screen goes with what you said.
+    "Look at this part of my screen.", and the answer is spoken. Cut in as before: tap the orb in phone voice, talk
+    over it in live voice. The frame's corners can be dragged; letting one go sends the corrected part and stops the
+    answer to the first.
+  - speak without circling: the whole screen goes with what you said, when that is sent. Words the recogniser only
+    overhears send nothing.
   The sheet shows what was sent. A screen an app protects (a banking app, a private tab) comes back blank; it is not
   sent and the sheet says "This screen can't be read". Only the picture is read, never the screen's text or
-  structure. A launch of the sheet by another app gets no picture.
+  structure. A launch of the sheet by another app gets no picture and never starts live voice. Once you have
+  circled or spoken, the picture and its question are sent together even if you close the sheet at that moment.
 - Live voice in the assistant sheet. It follows the "Live voice (GPT-Live)" switch: on, and with GPT-Live on your
   Hermes, the long press opens a live conversation, with its running time and an End button. It ends when the sheet
   closes; "Continue in Tsukaima" opens the same chat without the live session. In live voice the picture rides on

@@ -30,7 +30,7 @@ sealed interface ScreenAskEffect {
 
 /**
  * The rule for when the picture of the screen leaves the phone: never on the gesture alone. A finished circle sends
- * that part; speaking without a circle sends the whole screen with the utterance; after that the picture has gone
+ * that part; a spoken turn sent without a circle takes the whole screen with it; after that the picture has gone
  * and only a corrected frame sends again. A blank picture and a closed sheet send nothing.
  */
 class ScreenAsk(captured: Boolean, blank: Boolean) {
@@ -53,8 +53,8 @@ class ScreenAsk(captured: Boolean, blank: Boolean) {
         return ScreenAskEffect.SendPart(frame, interruptRunning = corrects)
     }
 
-    /** The user started to speak. */
-    fun speechStarted(): ScreenAskEffect? {
+    /** A spoken turn is being sent (a final utterance, or the live voice's request to Hermes). */
+    fun spoke(): ScreenAskEffect? {
         if (_state.value != ScreenAskState.Held) return null
         _state.value = ScreenAskState.Sent(part = false, frame = null)
         return ScreenAskEffect.AttachWhole

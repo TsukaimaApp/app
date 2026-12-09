@@ -551,7 +551,8 @@ class SettingsViewModel(
     /** A name typed by the user: sent to Hermes as typed (trimmed); a blank one changes nothing. */
     fun setAssistModelTyped(name: String) {
         val typed = name.trim()
-        if (typed.isNotEmpty()) setAssistModel(AssistModel(typed, null))
+        // One word that is not a flag: it is passed to Hermes' model switch as typed.
+        if (typed.isNotEmpty() && typed.none(Char::isWhitespace) && !typed.startsWith("-")) setAssistModel(AssistModel(typed, null))
     }
 
     fun setReadScreen(on: Boolean) {

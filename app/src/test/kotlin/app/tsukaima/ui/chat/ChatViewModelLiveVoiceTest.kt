@@ -292,6 +292,18 @@ class ChatViewModelLiveVoiceTest {
     }
 
     @Test
+    fun aLaunchTheSystemDidNotMakeNeverStartsABilledLiveSession() = liveTest {
+        val b = backend()
+        b.status = gptLive()
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.openVoice(VoiceMode.Assist, allowLive = false)
+        advanceUntilIdle()
+        assertTrue(b.liveTransports.isEmpty())
+        assertEquals(1, b.speechInputs)
+    }
+
+    @Test
     fun theAssistantSheetUsesPhoneVoiceWhenLiveVoiceIsSwitchedOff() = liveTest {
         val b = backend()
         b.status = gptLive()
@@ -315,13 +327,13 @@ class ChatViewModelLiveVoiceTest {
         val vm = liveVoice(b)
 
         vm.sendScreenPart(shot, interruptRunning = false)
-        advanceTimeBy(500)
         runCurrent()
 
         val t = b.liveTransports.single()
         val nudge = t.sent.single { it["type"]?.jsonPrimitive?.content == "session.instructions.append" }
         assertEquals("The user just circled part of their screen. Ask Hermes to look at it now.", nudge["content"]?.jsonPrimitive?.content)
         assertFalse("the app sends no turn of its own", b.transport.calls.any { it.first == "prompt.submit" })
+        assertFalse("and nothing is uploaded until the voice hands over", b.transport.calls.any { it.first == "image.attach_bytes" })
 
         assertTrue(vm.sendLive("look at this", "user: look at this"))
         assertEquals(listOf("screen.jpg"), (vm.state.value.chat.items.last() as ChatItem.UserMessage).attachments)

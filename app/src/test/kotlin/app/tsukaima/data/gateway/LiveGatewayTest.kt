@@ -109,6 +109,9 @@ class LiveGatewayTest {
             val options = session.modelOptions(live)
             val switched = session.switchModel(live, options.model!!, options.provider!!)
             assertEquals(options.model, switched.value)
+            // The assistant model as a typed name: no provider goes with it.
+            val typed = session.switchModel(live, options.model!!, null)
+            assertEquals(options.model, typed.value)
             session.setReasoning(live, "low")
             session.setCwd(live, "/tmp")
 

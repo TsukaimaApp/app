@@ -1873,6 +1873,12 @@ class ChatViewModelTest {
         assertFalse(vm.state.value.offline)
     }
 
+    /** The sheet's whole-screen source: hands the picture over once, as `AssistScreen.whole` does. */
+    private fun oneShot(file: PickedFile): () -> PickedFile? {
+        var left: PickedFile? = file
+        return { left.also { left = null } }
+    }
+
     @Test
     fun aCircledPartGoesAsOneVoiceTurnWithThePicture() = runTest(dispatcher) {
         val b = backend().apply { cannedAttach() }
@@ -1880,32 +1886,34 @@ class ChatViewModelTest {
         advanceUntilIdle()
 
         vm.sendScreenPart(png, interruptRunning = false)
-        advanceUntilIdle()
-
-        assertEquals(1, b.transport.methods().count { it == "image.attach_bytes" })
+        // The bubble is in at once, so the voice sees a running turn while the picture uploads.
         val bubble = vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single()
         assertEquals("Look at this part of my screen.", bubble.text)
-        assertEquals(listOf("shot.png"), bubble.attachments)
+        assertEquals(listOf("screen.jpg"), bubble.attachments)
+        advanceUntilIdle()
+
+        val calls = b.transport.methods()
+        assertEquals(1, calls.count { it == "image.attach_bytes" })
+        assertTrue("the picture is queued before its turn", calls.indexOf("image.attach_bytes") < calls.indexOf("prompt.submit"))
         assertEquals("true", b.transport.last("prompt.submit")["voice_turn"]?.jsonPrimitive?.content)
-        assertTrue(vm.state.value.attachments.isEmpty())
     }
 
     @Test
-    fun theWholeScreenRidesOnTheNextSpokenTurnOnly() = runTest(dispatcher) {
+    fun theWholeScreenGoesOnlyWhenASpokenTurnIsSentAndOnlyOnce() = runTest(dispatcher) {
         val b = backend().apply { cannedAttach() }
         val vm = vm(b)
         advanceUntilIdle()
 
-        vm.offerScreen(png)
+        vm.offerScreen(oneShot(png))
         advanceUntilIdle()
-        assertFalse("nothing is sent before the user speaks", "prompt.submit" in b.transport.methods())
+        assertFalse("nothing leaves the phone before the user has said something", "image.attach_bytes" in b.transport.methods())
         assertTrue(vm.sendText("what is this", voice = true))
         advanceUntilIdle()
         assertTrue(vm.sendText("and that", voice = true))
         advanceUntilIdle()
 
         val bubbles = vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>()
-        assertEquals(listOf("shot.png"), bubbles[0].attachments)
+        assertEquals(listOf("screen.jpg"), bubbles[0].attachments)
         assertTrue(bubbles[1].attachments.isEmpty())
         assertEquals(1, b.transport.methods().count { it == "image.attach_bytes" })
     }
@@ -1915,31 +1923,28 @@ class ChatViewModelTest {
         val b = backend().apply { cannedAttach() }
         val vm = vm(b)
         advanceUntilIdle()
-        vm.offerScreen(png)
-        advanceUntilIdle()
+        vm.offerScreen(oneShot(png))
         assertTrue(vm.sendText("typed, not spoken"))
         advanceUntilIdle()
         assertTrue(vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single().attachments.isEmpty())
+        assertFalse("image.attach_bytes" in b.transport.methods())
     }
 
     @Test
-    fun closingVoiceDropsAPictureNotYetSent() = runTest(dispatcher) {
+    fun closingVoiceForgetsAPictureNotYetSent() = runTest(dispatcher) {
         val b = backend().apply { cannedAttach() }
         val vm = vm(b)
         advanceUntilIdle()
-        vm.offerScreen(png)
-        advanceUntilIdle()
+        vm.offerScreen(oneShot(png))
 
         vm.closeVoice()
-        advanceUntilIdle()
-        assertTrue(vm.state.value.attachments.isEmpty())
         assertTrue(vm.sendText("later", voice = true))
         advanceUntilIdle()
-        assertTrue(vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single().attachments.isEmpty())
+        assertFalse("image.attach_bytes" in b.transport.methods())
     }
 
     @Test
-    fun aPartStillUploadingWhenVoiceClosesIsNotSent() = runTest(dispatcher) {
+    fun aPictureThatWasCommittedIsNeverLeftQueuedWithoutItsTurn() = runTest(dispatcher) {
         val gate = CompletableDeferred<Unit>()
         val b = backend().apply {
             cannedAttach()
@@ -1949,10 +1954,42 @@ class ChatViewModelTest {
         advanceUntilIdle()
         vm.sendScreenPart(png, interruptRunning = false)
         advanceUntilIdle()
-        vm.closeVoice()
+        vm.closeVoice() // the sheet closes while the picture uploads
         gate.complete(Unit)
         advanceUntilIdle()
-        assertFalse("prompt.submit" in b.transport.methods())
+        // The user circled it: the turn they asked for is sent with it, instead of the picture riding a later turn.
+        assertTrue("prompt.submit" in b.transport.methods())
+    }
+
+    @Test
+    fun aPictureThatCannotBeUploadedLeavesANoteAndTheTurnStillGoes() = runTest(dispatcher) {
+        val b = backend()
+        b.transport.crashing += "image.attach_bytes"
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.sendScreenPart(png, interruptRunning = false)
+        advanceUntilIdle()
+        assertEquals("Couldn’t send the picture of the screen", vm.state.value.assistNote)
+        assertTrue("prompt.submit" in b.transport.methods())
+    }
+
+    @Test
+    fun theFirstTurnWaitsForTheAssistantModel() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val b = backend().apply {
+            transport.on("config.set", obj("""{"key":"model","value":"fast:syn:small:vision","scope":"session"}"""))
+            transport.gateNext["config.set"] = gate
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.applyAssistModel(typedModel)
+        assertTrue(vm.sendText("quick question", voice = true))
+        advanceUntilIdle()
+        assertFalse("the turn must not run on the old model", "prompt.submit" in b.transport.methods())
+        gate.complete(Unit)
+        advanceUntilIdle()
+        val calls = b.transport.methods()
+        assertTrue(calls.indexOf("config.set") < calls.indexOf("prompt.submit"))
     }
 
     private val typedModel = app.tsukaima.domain.assist.AssistModel("fast:syn:small:vision", null)

@@ -8,6 +8,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
@@ -572,69 +573,71 @@ class ChatViewModel(
         if (!_state.value.writable) return false.also { backend.toast("Not connected to Hermes") }
         if (_state.value.compacting) return false.also { backend.toast("Compacting the context, try again in a moment") }
         val live = chat.liveSessionId ?: return false.also { backend.toast("Still connecting to Hermes") }
-        startTurn(live, trimmed, if (voice) takeScreen() else emptyList(), fromComposer = false, voice = voice, interrupted = interrupted)
+        startTurn(live, trimmed, emptyList(), fromComposer = false, voice = voice, interrupted = interrupted, screen = if (voice) takeScreen() else null)
         return true
     }
 
     // ---- the assistant sheet's picture of the screen ----------------------------------------------
 
-    private var screenOffered = false
-    private var screenJob: Job? = null
+    private var screenSource: (() -> PickedFile?)? = null
+    private var screenPart: PickedFile? = null
 
     /**
-     * The assistant sheet: the whole screen, to go with what the user says next. It is uploaded now and rides on
-     * the next spoken turn ([sendText] with `voice`, or a live delegation), once; [closeVoice] drops it unsent. A
-     * picture still uploading when that turn starts waits for the one after.
+     * The assistant sheet: where the whole screen comes from when the user speaks without circling. [source] is asked
+     * only when a spoken turn is actually sent ([sendText] with `voice`, or a live delegation), so a word the
+     * recogniser merely overheard sends nothing; it hands the picture over once. Null, or [closeVoice], forgets it.
      */
-    fun offerScreen(image: PickedFile) {
-        screenOffered = true
-        attachments.attach(listOf(image))
+    fun offerScreen(source: (() -> PickedFile?)?) {
+        screenSource = source
     }
 
     /**
      * The assistant sheet: the part of the screen the user circled, answered at once. Phone voice: its own spoken
-     * turn, [SCREEN_PART_PROMPT] with the picture; [interruptRunning] (a corrected frame) first stops the turn still
-     * answering the earlier part. Live voice: the app sends no turn of its own; the picture waits for the voice's
-     * next request to Hermes, which [SCREEN_NUDGE] asks it to make now.
+     * turn, [SCREEN_PART_PROMPT] with the picture; the answer being spoken stops, and [interruptRunning] (a corrected
+     * frame) first stops the turn still answering the earlier part. Live voice: the app sends no turn of its own;
+     * the picture waits for the voice's next request to Hermes, which [SCREEN_NUDGE] asks it to make now.
      */
     fun sendScreenPart(image: PickedFile, interruptRunning: Boolean) {
-        screenJob?.cancel()
-        dropScreen()
         if (voice.liveOpen) {
-            offerScreen(image)
+            screenPart = image
             voice.nudgeLive(SCREEN_NUDGE)
             return
         }
-        screenJob = launch {
-            if (interruptRunning && _state.value.status.turnLive) {
-                interrupt()
+        // An answer still being read aloud is about something else now.
+        if (_state.value.voice?.phase == VoicePhase.Speaking) voice.tapIndicator()
+        val live = chat.liveSessionId
+            ?: return _state.update { it.copy(assistNote = "Still connecting to Hermes") }
+        if (interruptRunning && _state.value.status.turnLive) {
+            interrupt()
+            launch {
                 withTimeoutOrNull(SCREEN_INTERRUPT_MS) { _state.first { !it.status.turnLive } }
+                startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
             }
-            attachments.attach(listOf(image))
-            withTimeoutOrNull(SCREEN_UPLOAD_MS) {
-                _state.first { s -> s.attachments.isNotEmpty() && s.attachments.none { it.status == AttachmentStatus.Uploading } }
-            }
-            val live = chat.liveSessionId
-            val sent = attachments.takeReady()
-            if (live == null || sent.isEmpty()) {
-                dropScreen()
-                _state.update { it.copy(assistNote = "Couldn’t send the picture of the screen") }
-                return@launch
-            }
-            startTurn(live, SCREEN_PART_PROMPT, sent, fromComposer = false, voice = true)
+        } else {
+            startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
         }
     }
 
-    /** The offered picture, for the turn starting now (empty when none was offered or it is not uploaded yet). */
-    private fun takeScreen(): List<PendingAttachment> {
-        if (!screenOffered) return emptyList()
-        return attachments.takeReady().also { if (it.isNotEmpty()) screenOffered = false }
-    }
+    /** The picture for the spoken turn starting now: a circled part waiting for the live voice, else the whole screen. */
+    private fun takeScreen(): PickedFile? = screenPart.also { screenPart = null } ?: screenSource?.invoke()
 
-    private fun dropScreen() {
-        screenOffered = false
-        _state.value.attachments.forEach { attachments.remove(it.localId) }
-    }
+    /** Queues [image] on [live] for the turn about to be submitted; null (with a note on the sheet) when it fails. */
+    private suspend fun uploadScreen(live: String, image: PickedFile): PendingAttachment? =
+        try {
+            val bytes = withContext(io) { image.open().use(Attachments::readCapped) } ?: throw java.io.IOException("too large")
+            val base64 = withContext(io) { java.util.Base64.getEncoder().encodeToString(bytes) }
+            val r = session.attachImage(live, base64, SCREEN_NAME)
+            if (!r.attached) throw java.io.IOException(r.message ?: "not attached")
+            PendingAttachment(
+                "screen-${++userCounter}", SCREEN_NAME, AttachmentKind.Image, bytes.size.toLong(), AttachmentStatus.Ready,
+                serverPath = r.path, liveSessionId = live,
+            )
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            _state.update { it.copy(assistNote = "Couldn’t send the picture of the screen") }
+            null
+        }
 
     /**
      * A GPT-Live delegation: sends [prompt] (the user's last words) with [context] (the recent spoken exchange) as a
@@ -649,7 +652,7 @@ class ChatViewModel(
             return false.also { backend.toast("Compacting the context, try again in a moment") }
         }
         val live = chat.liveSessionId ?: return false.also { backend.toast("Still connecting to Hermes") }
-        startTurn(live, trimmed, takeScreen(), fromComposer = false, surface = VOICE_LIVE, voiceContext = context)
+        startTurn(live, trimmed, emptyList(), fromComposer = false, surface = VOICE_LIVE, voiceContext = context, screen = takeScreen())
         return true
     }
 
@@ -661,21 +664,31 @@ class ChatViewModel(
     private fun startTurn(
         live: String, text: String, sent: List<PendingAttachment>, fromComposer: Boolean,
         voice: Boolean = false, interrupted: Boolean = false, surface: String? = null, voiceContext: String? = null,
-        prompt: String? = null,
+        prompt: String? = null, screen: PickedFile? = null,
     ) {
         val localId = "u-l${++userCounter}"
         pruneQueuedSends()
         val queued = mustQueue(voice, surface)
         _state.update {
             val chat = ChatReducer.onSubmitted(
-                it.chat, text, localId, flair, sent.map(PendingAttachment::name),
-                promptText = prompt ?: Attachments.promptText(text, sent), imagesSent = sent.any { a -> a.queued }, queued = queued,
+                it.chat, text, localId, flair, sent.map(PendingAttachment::name) + listOfNotNull(screen?.let { SCREEN_NAME }),
+                promptText = prompt ?: Attachments.promptText(text, sent), imagesSent = screen != null || sent.any { a -> a.queued }, queued = queued,
                 now = WallClock.now(),
             )
             if (fromComposer) it.copy(input = "", chat = chat) else it.copy(chat = chat)
         }
         val request = FailedSend(text, sent, voice, interrupted, surface, voiceContext, prompt)
-        launch { submit(live, localId, text, sent, request, queued) }
+        val modelSwitch = assistModelJob
+        launch {
+            modelSwitch?.join() // the assistant's first turn runs on its own model, not the one before it
+            if (screen == null) return@launch submit(live, localId, text, sent, request, queued)
+            // The user circled or spoke: the picture and its turn go together even if the sheet closes meanwhile.
+            // A picture left queued without its turn would ride along with whatever is asked next in this chat.
+            withContext(NonCancellable) {
+                val all = sent + listOfNotNull(uploadScreen(live, screen))
+                submit(live, localId, text, all, request.copy(attachments = all), queued)
+            }
+        }
     }
 
     /**
@@ -1061,11 +1074,12 @@ class ChatViewModel(
      * is in, so nothing said before is spoken; [listen] false waits for a tap on the indicator instead of listening
      * at once.
      */
-    fun openVoice(mode: VoiceMode = VoiceMode.InApp, onApprovalNeeded: () -> Unit = {}, listen: Boolean = true) {
+    fun openVoice(mode: VoiceMode = VoiceMode.InApp, onApprovalNeeded: () -> Unit = {}, listen: Boolean = true, allowLive: Boolean = true) {
         if (voice.ending) return backend.toast("Ending live voice…")
         if (_state.value.offline && mode != VoiceMode.Assist) return backend.toast("Voice needs a connection to Hermes")
         if (voice.busy || voiceStart?.isActive == true) return
-        if (!backend.liveVoiceEnabled) return voice.open(mode, onApprovalNeeded, listen)
+        // [allowLive] false: the assistant sheet opened by another app, which must never start a billed session.
+        if (!allowLive || !backend.liveVoiceEnabled) return voice.open(mode, onApprovalNeeded, listen)
         if (liveProbed) return openVoiceOn(liveStatus, mode, onApprovalNeeded, listen)
         _state.update {
             it.copy(voice = VoiceState(phase = VoicePhase.Idle, caption = CONNECTING, startIndex = it.chat.items.size))
@@ -1105,10 +1119,8 @@ class ChatViewModel(
         voiceStart?.cancel()
         voiceStart = null
         voice.close()
-        if (screenOffered || screenJob?.isActive == true) {
-            screenJob?.cancel()
-            dropScreen()
-        }
+        screenSource = null
+        screenPart = null
     }
 
     fun setVoiceMuted(muted: Boolean) = voice.setMuted(muted)
@@ -1208,6 +1220,7 @@ class ChatViewModel(
     }
 
     private var assistModelFor: String? = null
+    private var assistModelJob: Job? = null
 
     /**
      * The assistant sheet's own model ([app.tsukaima.data.prefs.Settings.assistModel]), set on this chat's live
@@ -1220,7 +1233,7 @@ class ChatViewModel(
         if (assistModelFor == live) return
         assistModelFor = live
         if (_state.value.model == pick.model && (pick.provider == null || _state.value.provider == pick.provider)) return
-        launch {
+        assistModelJob = launch {
             try {
                 var r = session.switchModel(live, pick.model, pick.provider)
                 if (r.confirmRequired) r = session.switchModel(live, pick.model, pick.provider, confirmExpensive = true)
@@ -1445,7 +1458,9 @@ class ChatViewModel(
         /** What the live voice is told when the user circles part of the screen. */
         const val SCREEN_NUDGE = "The user just circled part of their screen. Ask Hermes to look at it now."
         const val SCREEN_INTERRUPT_MS = 5_000L
-        const val SCREEN_UPLOAD_MS = 20_000L
+
+        /** The picture's name in the chat. */
+        const val SCREEN_NAME = "screen.jpg"
 
         /** `prompt.submit` status of a send the server holds until the live turn ends. */
         const val QUEUED = "queued"

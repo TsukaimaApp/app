@@ -56,6 +56,7 @@ class TsukaimaVoiceSession(context: Context) : VoiceInteractionSession(context) 
 
     override fun onHide() {
         handler.removeCallbacks(start)
+        nonce = null // a screenshot that arrives after this must not start anything
         super.onHide()
     }
 

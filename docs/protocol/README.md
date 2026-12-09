@@ -708,8 +708,8 @@ The app does not depend on these: its calls are already the gateway's.
 ### v0.18.0 — the assistant sheet (2026-12-09)
 
 - A model name without a provider: `config.set {key:"model", value:"<name> --session"}` on 0.23;
-  `session.mutate {operation:"model", payload:{model}}` on the 1.0 wire (no `provider` key). Not probed again for
-  0.18: it is the payload the `/model <name>` slash path has sent since 0.16.
+  `session.mutate {operation:"model", payload:{model}}` on the 1.0 wire (no `provider` key); the gateway resolves the
+  name and answers with the model it set (`LiveGatewayTest`, Hermes 1.0.0).
 - Live voice client event `session.instructions.append {event_id, delegation_id:null, content}` (as the desktop
   client's `voice-live.ts`): the app sends it to tell the voice that the user circled part of their screen.
 

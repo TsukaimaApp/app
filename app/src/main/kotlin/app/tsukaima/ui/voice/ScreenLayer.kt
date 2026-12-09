@@ -92,7 +92,14 @@ fun ScreenLayer(
             Modifier
                 .fillMaxSize()
                 .semantics { contentDescription = "Picture of the screen. Draw around a part to ask about it." }
-                .pointerInput(onDismiss) { detectTapGestures { onDismiss() } }
+                .pointerInput(onDismiss, frame) {
+                    detectTapGestures { at ->
+                        // A tap on the frame or one of its handles is a missed drag, not a wish to leave.
+                        val f = frame
+                        val inside = f != null && at.x in (f.left - reach)..(f.right + reach) && at.y in (f.top - reach)..(f.bottom + reach)
+                        if (!inside) onDismiss()
+                    }
+                }
                 .pointerInput(selectable, frame) {
                     if (!selectable) return@pointerInput
                     var cornerIndex = -1
