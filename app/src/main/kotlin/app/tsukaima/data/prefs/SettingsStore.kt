@@ -1,5 +1,6 @@
 package app.tsukaima.data.prefs
 
+import app.tsukaima.domain.assist.AssistModel
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -77,6 +78,10 @@ data class Settings(
     val appLock: Boolean = false,
     /** How long the app may be off the screen before it locks again, in seconds; 0 = at once. */
     val appLockAfterSeconds: Int = DEFAULT_APP_LOCK_AFTER_SECONDS,
+    /** The assistant sheet's own model; null = the model new chats use. Never applied outside the sheet. */
+    val assistModel: AssistModel? = null,
+    /** On the assistant gesture, hold a picture of the screen for the user to circle or ask about. Off by default. */
+    val readScreen: Boolean = false,
 ) {
     companion object {
         const val DEFAULT_OFFLINE_SEND_MINUTES = 10
@@ -114,6 +119,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             prefs[OFFLINE_SEND_MINUTES] = next.offlineSendMinutes
             prefs[APP_LOCK] = next.appLock
             prefs[APP_LOCK_AFTER] = next.appLockAfterSeconds
+            prefs.putOrRemove(ASSIST_MODEL, next.assistModel?.model)
+            prefs.putOrRemove(ASSIST_MODEL_PROVIDER, next.assistModel?.provider)
+            prefs[READ_SCREEN] = next.readScreen
             prefs.remove(LEGACY_VOICE_OUTPUT) // never shipped; its choice is not carried over
         }
     }
@@ -158,6 +166,8 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
             offlineSendMinutes = this[OFFLINE_SEND_MINUTES] ?: defaults.offlineSendMinutes,
             appLock = this[APP_LOCK] ?: defaults.appLock,
             appLockAfterSeconds = this[APP_LOCK_AFTER] ?: defaults.appLockAfterSeconds,
+            assistModel = this[ASSIST_MODEL]?.let { AssistModel(it, this[ASSIST_MODEL_PROVIDER]) },
+            readScreen = this[READ_SCREEN] ?: defaults.readScreen,
         )
     }
 
@@ -186,6 +196,9 @@ class SettingsStore(private val dataStore: DataStore<Preferences>) {
         val OFFLINE_SEND_MINUTES = intPreferencesKey("offline_send_minutes")
         val APP_LOCK = booleanPreferencesKey("app_lock")
         val APP_LOCK_AFTER = intPreferencesKey("app_lock_after_seconds")
+        val ASSIST_MODEL = stringPreferencesKey("assist_model")
+        val ASSIST_MODEL_PROVIDER = stringPreferencesKey("assist_model_provider")
+        val READ_SCREEN = booleanPreferencesKey("read_screen")
 
         /** 0.7.x's "Speech recognition" setting (`Phone`/`Server`): read only while [VOICE_PROCESSING] is unset. */
         val LEGACY_VOICE_RECOGNITION = stringPreferencesKey("voice_recognition")

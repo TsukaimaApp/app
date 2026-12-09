@@ -156,4 +156,31 @@ class SettingsStoreTest {
         store.update { it }
         assertNull("the unreleased key is dropped", dataStore.data.first()[stringPreferencesKey("voice_output")])
     }
+
+    @Test
+    fun assistantModelAndReadScreenDefaultToUnset() = runTest {
+        val s = store().settings.first()
+        assertNull(s.assistModel)
+        assertFalse(s.readScreen)
+    }
+
+    @Test
+    fun aTypedAssistantModelRoundTripsWithoutAProvider() = runTest {
+        val store = store()
+        store.update { it.copy(assistModel = app.tsukaima.domain.assist.AssistModel("fast:syn:small:vision", null), readScreen = true) }
+        val s = store.settings.first()
+        assertEquals(app.tsukaima.domain.assist.AssistModel("fast:syn:small:vision", null), s.assistModel)
+        assertTrue(s.readScreen)
+    }
+
+    @Test
+    fun aListedAssistantModelKeepsItsProviderAndClearingRemovesBoth() = runTest {
+        val store = store()
+        store.update { it.copy(assistModel = app.tsukaima.domain.assist.AssistModel("claude-haiku-5-5", "anthropic")) }
+        assertEquals("anthropic", store.settings.first().assistModel?.provider)
+        store.update { it.copy(assistModel = app.tsukaima.domain.assist.AssistModel("typed", null)) }
+        assertNull(store.settings.first().assistModel?.provider)
+        store.update { it.copy(assistModel = null) }
+        assertNull(store.settings.first().assistModel)
+    }
 }
