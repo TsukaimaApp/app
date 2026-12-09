@@ -30,6 +30,22 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filter
+import android.graphics.Bitmap
+import androidx.activity.viewModels
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import app.tsukaima.domain.assist.AssistSheetPolicy
+import app.tsukaima.domain.assist.Frame
+import app.tsukaima.domain.assist.ScreenAsk
+import app.tsukaima.domain.assist.ScreenAskEffect
+import app.tsukaima.domain.assist.ScreenAskState
+import app.tsukaima.domain.assist.ScreenShot
+import app.tsukaima.domain.voice.waiting
+import app.tsukaima.ui.chat.FileInfo
+import app.tsukaima.ui.chat.PickedFile
 import app.tsukaima.MainActivity
 import app.tsukaima.TsukaimaApp
 import app.tsukaima.data.prefs.Settings
@@ -78,8 +94,12 @@ class AssistActivity : ComponentActivity() {
             return
         }
         container = (application as TsukaimaApp).container
+        val nonce = intent?.getStringExtra(AssistNonce.EXTRA)
         trusted = savedInstanceState?.getBoolean(STATE_TRUSTED)
-            ?: (AssistLaunch.trust(AssistNonce.consume(intent?.getStringExtra(AssistNonce.EXTRA))) == AssistLaunch.Trusted)
+            ?: (AssistLaunch.trust(AssistNonce.consume(nonce)) == AssistLaunch.Trusted)
+        // The screenshot the session left for this launch (Read the screen): only a trusted launch has one. Across a
+        // rotation the picture already lives in [AssistScreen].
+        if (savedInstanceState == null) screen.hold(if (trusted) AssistCapture.take(nonce) else null.also { AssistCapture.clear() })
         setContent {
             val settings by container.settings.collectAsStateWithLifecycle()
             TsukaimaTheme(darkTheme = isDarkTheme(settings?.theme), dynamicColor = settings?.materialYou == true) {
@@ -111,8 +131,10 @@ class AssistActivity : ComponentActivity() {
             finish() // nothing on the lock screen, whatever the launch carries
             return
         }
-        if (!AssistNonce.consume(intent.getStringExtra(AssistNonce.EXTRA))) return
+        val nonce = intent.getStringExtra(AssistNonce.EXTRA)
+        if (!AssistNonce.consume(nonce)) return
         trusted = true // a sheet still at rest creates its chat now, trusted
+        screen.hold(AssistCapture.take(nonce)) // a new gesture is a new picture (or none)
         val vm = chat ?: return
         if (vm.state.value.voice?.phase == VoicePhase.Idle) vm.tapVoiceIndicator()
     }
@@ -120,8 +142,15 @@ class AssistActivity : ComponentActivity() {
     /** The sheet never outlives leaving it, a screen lock included (`noHistory` does too; this makes it explicit). */
     override fun onStop() {
         super.onStop()
-        if (!isChangingConfigurations) finish()
+        if (isChangingConfigurations) return
+        // A live conversation never outlives the sheet, and a picture not yet sent never leaves the phone.
+        chat?.closeVoice()
+        screen.close()
+        finish()
     }
+
+    /** The picture of the screen and what became of it; outlives a rotation, not the sheet. */
+    private val screen: AssistScreen by viewModels()
 
     private fun keyguardLocked() = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
 
@@ -209,7 +238,24 @@ class AssistActivity : ComponentActivity() {
             if (granted) startVoice() else mic.launch(Manifest.permission.RECORD_AUDIO)
         }
 
+        // The sheet's own model, once its chat has a live session.
+        val live = state.chat.liveSessionId
+        LaunchedEffect(live, settings.assistModel) {
+            val model = settings.assistModel
+            if (live != null && model != null) vm.applyAssistModel(model)
+        }
+        // A request card in live voice: the phone voice hands off through its controller, the live voice only says so.
+        LaunchedEffect(state.status.waiting, state.voice?.live != null) {
+            if (state.status.waiting && state.voice?.live != null) openApp()
+        }
+
         val voice = state.voice ?: return
+        val shot by screen.shot.collectAsStateWithLifecycle()
+        val thumbnail by screen.thumbnail.collectAsStateWithLifecycle()
+        val asking by screen.state.collectAsStateWithLifecycle()
+        // Speaking without a circle sends the whole screen with what is said.
+        val speaking = voice.heard.isNotBlank()
+        LaunchedEffect(speaking) { if (speaking) screen.speechStarted()?.let(vm::offerScreen) }
         // Keep the screen on while the sheet listens, thinks or speaks; a resting sheet lets it sleep.
         val awake = voice.phase != VoicePhase.Idle
         DisposableEffect(awake) {
@@ -226,6 +272,11 @@ class AssistActivity : ComponentActivity() {
             onDismiss = ::finish,
             // Without a stored id the app would open some other chat.
             canOpenApp = stored != null,
+            shot = shot,
+            screen = asking,
+            thumbnail = thumbnail,
+            onFrame = { frame, w, h -> screen.circled(frame, w, h)?.let { (image, interrupt) -> vm.sendScreenPart(image, interrupt) } },
+            onEnd = ::finish,
         )
     }
 
@@ -241,6 +292,88 @@ class AssistActivity : ComponentActivity() {
 
     private companion object {
         const val STATE_TRUSTED = "assist_trusted"
+    }
+}
+
+/**
+ * The picture of the screen for one sheet: held in memory as a software copy, cropped and encoded only when the
+ * user circles a part or speaks ([ScreenAsk] decides), and recycled when the sheet closes.
+ */
+class AssistScreen : ViewModel() {
+    private var bitmap: Bitmap? = null
+    private var ask = ScreenAsk(captured = false, blank = false)
+    private val _state = MutableStateFlow<ScreenAskState>(ScreenAskState.None)
+    val state: StateFlow<ScreenAskState> = _state.asStateFlow()
+    private val _shot = MutableStateFlow<ImageBitmap?>(null)
+    val shot: StateFlow<ImageBitmap?> = _shot.asStateFlow()
+    private val _thumbnail = MutableStateFlow<ImageBitmap?>(null)
+    val thumbnail: StateFlow<ImageBitmap?> = _thumbnail.asStateFlow()
+
+    /** A new gesture's picture (null: none arrived, or reading the screen is off). Replaces the one before. */
+    fun hold(picture: Bitmap?) {
+        release()
+        // Android hands over a hardware bitmap, which can be neither read nor cropped.
+        val copy = picture?.let {
+            try {
+                it.copy(Bitmap.Config.ARGB_8888, false)
+            } catch (e: RuntimeException) {
+                null
+            } finally {
+                it.recycle()
+            }
+        }
+        bitmap = copy
+        val blank = copy != null &&
+            ScreenShot.isBlank(ScreenShot.samplePoints(copy.width, copy.height).map { (x, y) -> copy.getPixel(x, y) }.toIntArray())
+        ask = ScreenAsk(captured = copy != null, blank = blank)
+        _shot.value = copy?.takeUnless { blank }?.asImageBitmap()
+        _thumbnail.value = null
+        _state.value = ask.state.value
+    }
+
+    /** A finished circle or a corrected frame, measured on a layer of [layerW] × [layerH]: the part to send, if any. */
+    fun circled(frame: Frame, layerW: Float, layerH: Float): Pair<PickedFile, Boolean>? {
+        val source = bitmap ?: return null
+        val effect = ask.circled(frame) as? ScreenAskEffect.SendPart ?: return null
+        _state.value = ask.state.value
+        val crop = AssistSheetPolicy.crop(effect.frame, layerW, layerH, source.width, source.height)
+        val part = Bitmap.createBitmap(source, crop.x, crop.y, crop.width, crop.height)
+        _thumbnail.value = part.asImageBitmap()
+        return jpeg(part) to effect.interruptRunning
+    }
+
+    /** The user started to speak: the whole screen to send with it, unless a part already went. */
+    fun speechStarted(): PickedFile? {
+        val source = bitmap ?: return null
+        if (ask.speechStarted() != ScreenAskEffect.AttachWhole) return null
+        _state.value = ask.state.value
+        _thumbnail.value = source.asImageBitmap()
+        return jpeg(source)
+    }
+
+    /** The sheet is closing: nothing more is sent and the picture is freed. */
+    fun close() {
+        ask.closed()
+        _state.value = ask.state.value
+        release()
+    }
+
+    override fun onCleared() = release()
+
+    private fun release() {
+        _shot.value = null
+        _thumbnail.value = null
+        bitmap = null // not recycled: a frame still drawing it would crash; the collector frees it
+    }
+
+    private fun jpeg(source: Bitmap): PickedFile {
+        val (w, h) = AssistSheetPolicy.scale(source.width, source.height)
+        val scaled = if (w == source.width && h == source.height) source else Bitmap.createScaledBitmap(source, w, h, true)
+        val bytes = ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+        return object : PickedFile {
+            override fun describe() = FileInfo("screen.jpg", "image/jpeg", bytes.size.toLong())
+            override fun open() = bytes.inputStream()
+        }
     }
 }
 

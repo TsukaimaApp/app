@@ -1065,7 +1065,7 @@ class ChatViewModel(
         if (voice.ending) return backend.toast("Ending live voice…")
         if (_state.value.offline && mode != VoiceMode.Assist) return backend.toast("Voice needs a connection to Hermes")
         if (voice.busy || voiceStart?.isActive == true) return
-        if (mode == VoiceMode.Assist || !backend.liveVoiceEnabled) return voice.open(mode, onApprovalNeeded, listen)
+        if (!backend.liveVoiceEnabled) return voice.open(mode, onApprovalNeeded, listen)
         if (liveProbed) return openVoiceOn(liveStatus, mode, onApprovalNeeded, listen)
         _state.update {
             it.copy(voice = VoiceState(phase = VoicePhase.Idle, caption = CONNECTING, startIndex = it.chat.items.size))

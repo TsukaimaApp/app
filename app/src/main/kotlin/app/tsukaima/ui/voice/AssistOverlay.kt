@@ -46,6 +46,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.flow.collectLatest
 import app.tsukaima.R
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import app.tsukaima.domain.assist.AssistSheetPolicy
+import app.tsukaima.domain.assist.Frame
+import app.tsukaima.domain.assist.ScreenAskState
+import app.tsukaima.ui.components.SecondaryButton
+import app.tsukaima.ui.components.Tone
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatState
@@ -92,6 +99,15 @@ fun AssistOverlay(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
     canOpenApp: Boolean = true,
+    /** The picture of the screen, while it is held or a part of it is selected; null shows the plain scrim. */
+    shot: ImageBitmap? = null,
+    screen: ScreenAskState = ScreenAskState.None,
+    /** What was sent, small, for the chip. */
+    thumbnail: ImageBitmap? = null,
+    /** A finished circle or a corrected frame, with the layer's size in pixels. */
+    onFrame: (Frame, Float, Float) -> Unit = { _, _, _ -> },
+    /** The End button of a live conversation. */
+    onEnd: () -> Unit = onDismiss,
 ) {
     val colors = MaterialTheme.tsukaima
     val items = state.chat.items.drop(voice.startIndex)
@@ -105,13 +121,26 @@ fun AssistOverlay(
     val openAlpha = if (canOpenApp) 1f else 0.45f // the disabled look of ChatTopBar's More
 
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val maxSheet = maxHeight * 0.85f
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(AssistScrim)
-                .clickable(interactionSource = noInteraction, indication = null, onClickLabel = "Dismiss", onClick = onDismiss),
-        )
+        // With a picture to circle the sheet stays low, so there is screen left to draw on.
+        val selecting = shot != null && (screen == ScreenAskState.Held || (screen is ScreenAskState.Sent && screen.part))
+        val maxSheet = maxHeight * if (selecting) 0.5f else 0.85f
+        if (shot != null && selecting) {
+            ScreenLayer(
+                shot = shot,
+                frame = (screen as? ScreenAskState.Sent)?.frame,
+                held = screen == ScreenAskState.Held,
+                selectable = true,
+                onFrame = onFrame,
+                onDismiss = onDismiss,
+            )
+        } else {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(AssistScrim)
+                    .clickable(interactionSource = noInteraction, indication = null, onClickLabel = "Dismiss", onClick = onDismiss),
+            )
+        }
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -156,6 +185,12 @@ fun AssistOverlay(
                 IconButton44(IconName.Keyboard, "Type", onKeyboard, Modifier.alpha(openAlpha), enabled = canOpenApp, size = 40.dp)
                 IconButton44(IconName.OpenInNew, "Open Tsukaima", onOpenApp, Modifier.alpha(openAlpha), enabled = canOpenApp, size = 40.dp)
             }
+            AssistSheetPolicy.sentLabel(screen)?.let { SentChip(thumbnail, it) }
+            if (screen == ScreenAskState.Unreadable) {
+                Text(AssistSheetPolicy.UNREADABLE, style = TsukaimaType.caption, color = colors.ink2)
+            }
+            state.assistNote?.let { Text(it, style = TsukaimaType.caption, color = colors.danger) }
+            val live = voice.live
             Row(
                 modifier = Modifier.clickable(interactionSource = noInteraction, indication = null, role = Role.Button, onClick = onTap),
                 verticalAlignment = Alignment.CenterVertically,
@@ -163,14 +198,22 @@ fun AssistOverlay(
             ) {
                 VoiceIndicator(voice.phase, 72.dp, onTap = onTap)
                 Column(Modifier.weight(1f)) {
-                    VoiceStatusLine(voiceLine(voice.phase, state.status, VoiceMode.Assist, voice.transcribing), fontSize = 14.sp, centred = false)
+                    VoiceStatusLine(voiceLine(voice.phase, state.status, VoiceMode.Assist, voice.transcribing, live), fontSize = 14.sp, centred = false)
+                    if (live != null && live.ended == null) {
+                        Text(AssistSheetPolicy.LIVE_NOTE, style = TsukaimaType.caption, color = colors.ink3, modifier = Modifier.padding(top = 2.dp))
+                    }
                     if (utterance.isNotBlank()) {
                         Text(utterance, style = TsukaimaType.body, color = colors.ink1, modifier = Modifier.padding(top = 4.dp))
+                    }
+                    // Live voice: what the voice is saying now.
+                    if (live != null && voice.caption.isNotBlank() && voice.caption != utterance) {
+                        Text(voice.caption, style = TsukaimaType.caption, color = colors.ink2, modifier = Modifier.padding(top = 4.dp))
                     }
                     voice.error?.let {
                         Text(it, style = TsukaimaType.caption, color = colors.danger, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
+                if (live != null && live.ended == null) SecondaryButton("End", onEnd, tone = Tone.Danger, size = ButtonSize.Sm)
             }
             if (results.isNotEmpty()) Results(results, voice, Modifier.weight(1f, fill = false))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -188,6 +231,30 @@ fun AssistOverlay(
                 )
             }
         }
+    }
+}
+
+/** What went to Hermes: a small copy of the picture and the line that says which part. */
+@Composable
+private fun SentChip(thumbnail: ImageBitmap?, label: String) {
+    val colors = MaterialTheme.tsukaima
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(colors.accentWash, TsukaimaShapes.row)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        if (thumbnail != null) {
+            Image(
+                thumbnail,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(width = 56.dp, height = 44.dp).clip(TsukaimaShapes.code),
+            )
+        }
+        Text(label, style = TsukaimaType.caption, color = colors.ink1)
     }
 }
 

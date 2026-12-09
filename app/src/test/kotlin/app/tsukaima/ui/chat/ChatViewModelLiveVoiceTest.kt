@@ -280,9 +280,22 @@ class ChatViewModelLiveVoiceTest {
     }
 
     @Test
-    fun assistModeIsAlwaysChained() = liveTest {
+    fun theAssistantSheetUsesLiveVoiceWhenTheServerOffersIt() = liveTest {
         val b = backend()
         b.status = gptLive()
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.openVoice(VoiceMode.Assist)
+        runCurrent()
+        assertEquals(1, b.liveTransports.size)
+        assertEquals(0, b.speechInputs)
+    }
+
+    @Test
+    fun theAssistantSheetUsesPhoneVoiceWhenLiveVoiceIsSwitchedOff() = liveTest {
+        val b = backend()
+        b.status = gptLive()
+        b.liveVoiceEnabled = false
         val vm = vm(b)
         advanceUntilIdle()
         vm.openVoice(VoiceMode.Assist)
