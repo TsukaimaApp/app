@@ -26,7 +26,6 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
-import kotlin.math.roundToInt
 
 /**
  * The GPT-Live engine: the voice model owns speech (it talks and listens over [transport]); whenever it delegates
@@ -47,6 +46,10 @@ import kotlin.math.roundToInt
  * fields below are unguarded. [onEnded] fires exactly once per controller, with the end reason (`start_failed`,
  * `stop_phrase`, the server's `session.closed` reason, `connection_lost`, or what [stop] was given) and the session's
  * seconds (the server's `usage.seconds` when it sent them). [now] is the clock (milliseconds, monotonic).
+ *
+ * The session's lifecycle is the [LiveSession] machine: one [stage], changed only by [dispatch], which publishes the
+ * new stage and runs the step's effects in order. The start job, the close timer and the meter are started by the
+ * stage's effects; a late result from one of them is refused by the machine outside the stage that started it.
  */
 class LiveVoiceController(
     private val transport: LiveTransport,
@@ -63,10 +66,8 @@ class LiveVoiceController(
     /** The voice screen's state; after the end it keeps [VoiceState.live] (with `ended`) for the reason line. */
     val state: StateFlow<VoiceState> = _state.asStateFlow()
 
-    private var launched = false
-    private var up = false // session.started seen, not ended
-    private var closing = false // session.close sent, waiting for session.closed
-    private var ended = false
+    /** The session's lifecycle ([LiveSession]); written only by [dispatch]. */
+    private var stage: LiveStage = LiveStage.Idle()
     private val startedSignal = CompletableDeferred<Unit>()
 
     private var startJob: Job? = null
@@ -93,7 +94,6 @@ class LiveVoiceController(
     private var spokeAny = false // a reply sentence of the active delegation reached the voice
     private val cursors = ArrayList<ReplyCursor>() // by ordinal: the k-th assistant message since the submit
     private val handledRequests = HashSet<String>() // request card ids already announced
-    private var startedAt = 0L
     private var deferredId: String? = null // a delegation waiting for the interrupted turn to end
     private var deferredJob: Job? = null
     private var rebuilding = false // between beginRebuild and rebased: the chat's items are not the ones fed so far
@@ -128,9 +128,10 @@ class LiveVoiceController(
      * within [START_TIMEOUT_MS], else it ends with `start_failed`. Earlier chat items stay out of the voice transcript.
      * Once per controller.
      */
-    fun start(history: List<LiveHistoryMessage>) {
-        if (launched || ended) return
-        launched = true
+    fun start(history: List<LiveHistoryMessage>) = dispatch(LiveInput.Launched(history))
+
+    /** [LiveEffect.Connect]: shows Connecting and starts the transport, then waits for `session.started`. */
+    private fun connect(history: List<LiveHistoryMessage>) {
         _state.value = VoiceState(
             phase = VoicePhase.Idle,
             startIndex = chat.value.items.size,
@@ -140,51 +141,43 @@ class LiveVoiceController(
         // Subscribed before the transport starts: a session.started arriving during start() must not be missed.
         eventsJob = scope.launch {
             transport.events.collect(::onEvent)
-            // The transport went away without session.closed: before session.started that is a failed start.
-            if (!up && !closing) finish(START_FAILED, 0) else finish(CONNECTION_LOST, seconds)
+            // The transport went away without session.closed or Lost: a failed start, a lost session or a stop's end.
+            dispatch(LiveInput.StreamEnded)
         }
         speakingJob = scope.launch { transport.speaking.collect { refresh() } }
         chatJob = scope.launch { chat.collect(::onChat) }
+        // Never cancelled when the session comes up: session.started may arrive while transport.start still runs.
         startJob = scope.launch {
-            val ok = try {
+            val failed = try {
                 transport.start(history)
-                withTimeoutOrNull(START_TIMEOUT_MS) { startedSignal.await() } != null
+                null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                false
+                LiveInput.StartFailed
             }
-            if (!ok) finish(START_FAILED, 0)
+            if (failed != null) return@launch dispatch(failed)
+            if (withTimeoutOrNull(START_TIMEOUT_MS) { startedSignal.await() } == null) dispatch(LiveInput.StartTimedOut)
         }
     }
 
     /**
      * Ends the session: sends `session.close` and waits up to [CLOSE_TIMEOUT_MS] for `session.closed` (whose reason
-     * and usage then win), else ends with [reason] at once. Idempotent.
+     * and usage then win), else ends with [reason] at once. Idempotent. A stop during the start window ends with
+     * [reason], not `start_failed`; one before [start] ends at once without `session.close`.
      */
-    fun stop(reason: String = CLOSE_REQUESTED) {
-        if (ended || closing) return
-        if (!launched) return finish(reason, 0)
-        closing = true
-        startJob?.cancel() // a stop during the start window ends with [reason], not start_failed
-        clearDelegation()
-        clearDeferred()
-        utteranceJob?.cancel()
-        if (transport.send(buildJsonObject { put("type", "session.close") })) {
-            closeJob = scope.launch {
-                delay(CLOSE_TIMEOUT_MS)
-                finish(reason, seconds)
-            }
-            refresh()
-        } else {
-            finish(reason, seconds)
-        }
-    }
+    fun stop(reason: String = CLOSE_REQUESTED) = dispatch(LiveInput.Stop(reason))
 
     /** Mutes or unmutes the mic (track and server event); phase Muted while nothing else shows. */
     fun setMuted(muted: Boolean) {
-        if (ended) return
+        if (stage is LiveStage.Ended) return
         transport.setMicMuted(muted)
+        sendMute(muted)
+        _state.update { it.copy(muted = muted) }
+        refresh()
+    }
+
+    private fun sendMute(muted: Boolean) {
         val kind = if (muted) "mute" else "unmute"
         transport.send(
             buildJsonObject {
@@ -192,13 +185,11 @@ class LiveVoiceController(
                 put("event_id", nextEventId(kind))
             },
         )
-        _state.update { it.copy(muted = muted) }
-        refresh()
     }
 
     /** Full duplex has no turn boundary: nudges the voice to answer what was said now. */
     fun tapIndicator() {
-        if (!up || closing) return
+        if (stage !is LiveStage.Up) return
         val event = buildJsonObject {
             put("type", "session.instructions.append")
             put("event_id", nextEventId("instr"))
@@ -228,7 +219,7 @@ class LiveVoiceController(
      */
     fun rebased(itemsBeforeRebuild: List<ChatItem>) {
         rebuilding = false
-        if (!launched || ended) return
+        if (stage is LiveStage.Idle || stage is LiveStage.Ended) return
         val items = chat.value.items
         fun moved(index: Int) =
             (items.size - (itemsBeforeRebuild.size - index).coerceAtLeast(0)).coerceIn(0, items.size)
@@ -256,29 +247,25 @@ class LiveVoiceController(
     // ---- server events ----------------------------------------------------------------------------
 
     private fun onEvent(e: LiveEvent) {
-        if (ended) return
+        if (stage is LiveStage.Ended) return
         when (e) {
-            is LiveEvent.Started -> onStarted()
+            is LiveEvent.Started -> {
+                startedSignal.complete(Unit)
+                dispatch(LiveInput.Started(muted = _state.value.muted))
+            }
             is LiveEvent.Transcript -> onTranscript(e.fragment)
             is LiveEvent.Delegation -> onDelegation(e.id)
             is LiveEvent.Error -> if (e.code != IGNORED_ERROR) {
                 _state.update { it.copy(error = "Live voice: ${e.message.take(MAX_ERROR_CHARS)}") }
             }
-            is LiveEvent.Closed -> {
-                if (!up && !closing) return finish(START_FAILED, 0) // closed before session.started
-                val usage = e.usageSeconds?.takeIf { it.isFinite() }?.roundToInt()?.coerceAtLeast(0)
-                finish(e.reason, usage ?: seconds)
-            }
+            is LiveEvent.Closed -> dispatch(LiveInput.ServerClosed(e.reason, e.usageSeconds))
+            is LiveEvent.Lost -> dispatch(LiveInput.TransportLost(e.reason))
             is LiveEvent.Unknown -> Unit
         }
     }
 
-    private fun onStarted() {
-        startedSignal.complete(Unit)
-        if (up || closing) return
-        up = true
-        pendingNote?.let { pendingNote = null; nudge(it) }
-        startedAt = now()
+    /** [LiveEffect.StartMeter]: the caption leaves Connecting and the meter counts whole seconds from [startedAt]. */
+    private fun startMeter(startedAt: Long) {
         _state.update { it.copy(caption = "") }
         meterJob = scope.launch {
             while (true) {
@@ -287,7 +274,6 @@ class LiveVoiceController(
                 _state.update { s -> s.copy(live = s.live?.copy(seconds = elapsed)) }
             }
         }
-        refresh()
     }
 
     private fun onTranscript(f: LiveFragment) {
@@ -316,7 +302,7 @@ class LiveVoiceController(
     }
 
     private fun onDelegation(id: String) {
-        if (!up || closing) return
+        if (stage !is LiveStage.Up) return
         val (prompt, context) = LiveText.delegationPrompt(transcript.contextWindow())
         if (prompt.isNotEmpty() && StopPhrases.isStopCommand(prompt)) return stop(STOP_PHRASE)
         if (prompt.isBlank()) return speak(id, EMPTY_PROMPT) // nothing heard to delegate: the running turn goes on
@@ -329,19 +315,14 @@ class LiveVoiceController(
      * on, so it neither answers for itself nor talks over the answer. False before the session is up.
      */
     fun ask(prompt: String, note: String): Boolean {
-        if (!up || closing || ended) return false
+        if (stage !is LiveStage.Up) return false
         think(OWN, note)
         begin(OWN, prompt, "")
         return true
     }
 
     /** Standing instructions for the voice, sent now or as soon as the session is up. */
-    fun note(text: String) {
-        if (closing || ended) return
-        if (up) nudge(text) else pendingNote = text
-    }
-
-    private var pendingNote: String? = null
+    fun note(text: String) = dispatch(LiveInput.Noted(text))
 
     private fun begin(id: String, prompt: String, context: String) {
         deferredJob?.cancel() // a delegation still waiting for the interrupted turn is replaced, never submitted
@@ -365,7 +346,7 @@ class LiveVoiceController(
     }
 
     private fun submit(id: String, prompt: String, context: String) {
-        if (!up || closing || ended) return
+        if (stage !is LiveStage.Up) return
         delegationId = id
         itemsAtSubmit = Int.MAX_VALUE // nothing is this turn's until send appended its user bubble
         submittedAt = now()
@@ -417,7 +398,7 @@ class LiveVoiceController(
     /** One step of the delegation loop; idempotent (called on every chat change and every [TICK_MS]). */
     private fun feed() {
         val id = delegationId ?: return
-        if (ended || rebuilding) return
+        if (stage is LiveStage.Ended || rebuilding) return
         val c = chat.value
         val status = c.status
         if (status == AgentStatus.Offline) return waitOffline(id, c)
@@ -588,7 +569,7 @@ class LiveVoiceController(
      * instructions, as the reference client's `session.instructions.append`. Nothing before the session is up.
      */
     fun nudge(text: String) {
-        if (!up || closing || ended) return
+        if (stage !is LiveStage.Up) return
         transport.send(
             buildJsonObject {
                 put("type", "session.instructions.append")
@@ -615,11 +596,49 @@ class LiveVoiceController(
 
     // ---- lifecycle --------------------------------------------------------------------------------
 
-    private fun finish(reason: String, seconds: Int) {
-        if (ended) return
-        ended = true
-        up = false
-        closing = false
+    /**
+     * Moves the [LiveSession] machine on [input]: publishes the new [stage], runs the step's effects in order, then
+     * refreshes the phase. An effect that moves the stage on itself (a refused `session.close` ends the session)
+     * stops the rest of the list: nothing runs for a stage that was already left.
+     */
+    private fun dispatch(input: LiveInput) {
+        val step = LiveSession.next(stage, input, now(), seconds)
+        if (step.state === stage && step.effects.isEmpty()) return // refused
+        stage = step.state
+        for (effect in step.effects) {
+            if (stage !== step.state) break
+            runEffect(effect)
+        }
+        refresh()
+    }
+
+    private fun runEffect(effect: LiveEffect) {
+        when (effect) {
+            is LiveEffect.Connect -> connect(effect.history)
+            is LiveEffect.SendNote -> nudge(effect.text)
+            LiveEffect.ReapplyMute -> {
+                transport.setMicMuted(true)
+                sendMute(true)
+            }
+            LiveEffect.StartMeter -> (stage as? LiveStage.Up)?.let { startMeter(it.startedAt) }
+            LiveEffect.CancelWork -> {
+                startJob?.cancel()
+                clearDelegation()
+                clearDeferred()
+                utteranceJob?.cancel()
+            }
+            LiveEffect.SendClose ->
+                if (!transport.send(buildJsonObject { put("type", "session.close") })) dispatch(LiveInput.CloseUnsent)
+            LiveEffect.ArmCloseTimer -> closeJob = scope.launch {
+                delay(CLOSE_TIMEOUT_MS)
+                dispatch(LiveInput.CloseTimedOut)
+            }
+            is LiveEffect.Teardown -> teardown(effect.reason, effect.seconds)
+        }
+    }
+
+    /** [LiveEffect.Teardown]: [stage] is already Ended, so a stop or start from [onEnded] is refused. */
+    private fun teardown(reason: String, seconds: Int) {
         delegationId = null
         deferredId = null
         listOf(startJob, eventsJob, speakingJob, chatJob, meterJob, tickJob, utteranceJob, closeJob, deferredJob)
@@ -634,7 +653,7 @@ class LiveVoiceController(
     private fun refresh() {
         val s = _state.value
         val phase = when {
-            ended || !up -> VoicePhase.Idle
+            !stage.isUp -> VoicePhase.Idle
             chat.value.status.awaitsUser -> VoicePhase.Approval
             transport.speaking.value -> VoicePhase.Speaking
             delegationId != null || deferredId != null -> VoicePhase.Thinking
@@ -672,9 +691,7 @@ class LiveVoiceController(
 
         private const val CONNECTING = "Connecting…"
         private const val CLOSE_REQUESTED = "close_requested"
-        private const val START_FAILED = "start_failed"
         private const val STOP_PHRASE = "stop_phrase"
-        private const val CONNECTION_LOST = "connection_lost"
         private const val IGNORED_ERROR = "context_injection_incomplete"
         private const val NOT_SENT = "Sorry, I could not reach Hermes for that request."
         private const val SUBMIT_FAILED = "Sorry, that request did not reach Hermes."

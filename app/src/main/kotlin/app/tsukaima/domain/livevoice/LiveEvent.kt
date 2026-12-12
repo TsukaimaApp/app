@@ -29,6 +29,13 @@ sealed interface LiveEvent {
     /** `session.closed`. */
     data class Closed(val reason: String, val usageSeconds: Double?) : LiveEvent
 
+    /**
+     * Not on the wire: the transport itself lost the session (the connection failed or dropped, the data channel
+     * closed, the audio focus went away), with [reason] `connection_lost` or `audio_focus_lost`. Only transports emit
+     * it, never [parse]; while a stop waits for `session.closed`, it ends the session with the stop's reason.
+     */
+    data class Lost(val reason: String) : LiveEvent
+
     /** Any other (or incomplete) event. */
     data class Unknown(val type: String) : LiveEvent
 

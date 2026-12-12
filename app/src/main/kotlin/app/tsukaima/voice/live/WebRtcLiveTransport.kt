@@ -55,8 +55,9 @@ import kotlin.coroutines.resumeWithException
  * The remote audio plays through the audio device module ([WebRtc]); an [AudioTrackSink] on it feeds [speaking].
  * Data-channel messages arrive on libwebrtc's threads and are handed to the single [events] collector through an
  * unbounded channel; the observers hold no lock and run no coroutine code. The connection failing or dropping, the
- * data channel closing, or the audio focus going away emits one [LiveEvent.Closed] (`connection_lost` /
- * `audio_focus_lost`) and completes [events]; the controller then calls [close].
+ * data channel closing, or the audio focus going away emits one [LiveEvent.Lost] (`connection_lost` /
+ * `audio_focus_lost`) and completes [events]; the controller then calls [close]. The server's own `session.closed`
+ * stays a [LiveEvent.Closed].
  *
  * The transport never sends an event of its own: the controller sends `session.input_audio.mute`/`unmute` and
  * `session.close`. One [start] per instance.
@@ -264,10 +265,10 @@ class WebRtcLiveTransport(
         _speaking.value = false
     }
 
-    /** `finish('connection_lost' | 'audio_focus_lost')`: one Closed event, then [events] completes. */
+    /** `finish('connection_lost' | 'audio_focus_lost')`: one Lost event, then [events] completes. */
     private fun lost(reason: String) {
         if (!closedEmitted.compareAndSet(false, true)) return
-        channel.trySend(LiveEvent.Closed(reason, null))
+        channel.trySend(LiveEvent.Lost(reason))
         channel.close()
     }
 

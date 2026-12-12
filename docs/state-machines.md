@@ -112,6 +112,7 @@ catalogued but its file has not been given the marker yet. The test reads this t
 | AgentStatus | agentstatus | app/src/main/kotlin/app/tsukaima/domain/chat/AgentStatus.kt | projection | yes |
 | VideoPhase | videophase | app/src/main/kotlin/app/tsukaima/ui/chat/components/VideoPhase.kt | Step machine (UI-only, next to its composable) | yes |
 | GatewayOp | gatewayop | app/src/main/kotlin/app/tsukaima/ui/status/GatewayOp.kt | Step machine (UI-only, next to its view model) | yes |
+| LiveSession | livesession | app/src/main/kotlin/app/tsukaima/domain/livevoice/LiveSession.kt | Step machine | yes |
 
 ### ScreenAsk
 
@@ -208,6 +209,31 @@ The Status screen's gateway Start, Stop and Restart, from the tap until the poll
 - Threading: viewModelScope on Main, single-threaded; fields unguarded.
 - Tests: `GatewayOpTest`, `StatusViewModelTest`.
 
+### LiveSession
+
+One live voice session, from the controller's construction to its single end.
+
+- File: `domain/livevoice/LiveSession.kt`. Holder: `LiveVoiceController`, one `stage` and one `dispatch` that runs
+  the effects in order and stops once an effect moved the stage on (a refused `session.close` ends the session
+  inside `SendClose`, so no close timer is armed after it). The start job, the close timer and the meter are
+  started by effects; a late `StartTimedOut` or `CloseTimedOut` is refused outside the stage that started it. The
+  start job is not cancelled when the session comes up: `session.started` may arrive while `transport.start` runs.
+- States: `Idle(note)`, `Starting(note)`, `Up(startedAt)`, `Closing(reason, wasUp)`, `Ended(reason, seconds)`.
+  Inputs: `Launched(history)`, `Noted(text)`, `Started(muted)`, `StartFailed`, `StartTimedOut`, `Stop(reason)`,
+  `CloseUnsent`, `CloseTimedOut`, `ServerClosed(reason, usage)`, `TransportLost(reason)`, `StreamEnded`. Effects:
+  `Connect(history)`, `SendNote(text)`, `ReapplyMute`, `StartMeter`, `CancelWork`, `SendClose`, `ArmCloseTimer`,
+  `Teardown(reason, seconds)`.
+- Seconds: `next` takes the meter's shown seconds. An end after the session came up reports the meter, one that
+  never came up 0; the server's `usage.seconds` wins when finite (rounded, at least 0).
+- `LiveEvent.Lost(reason)` is emitted only by transports (`WebRtcLiveTransport`'s `lost()`); the server's
+  `session.closed` stays `LiveEvent.Closed`. While closing, a lost transport or a stream end ends the session with
+  the stop's reason; only `session.closed` brings its own reason and usage (sm-b23). A mute tapped before
+  `session.started` is applied again (track and `session.input_audio.mute`) once the session is up (sm-b22).
+- The voice phase is Idle unless `LiveStage.isUp` (Up, or Closing after Up). Delegation and the reply feed stay
+  outside the machine and check only the stage.
+- Threading: runs in the controller's scope, single-threaded; fields unguarded.
+- Tests: `LiveSessionTest`, `LiveVoiceStageTest`, `LiveVoiceLifecycleBaselineTest`, `LiveVoiceControllerTest`.
+
 ## Pending conversions
 
 Implicit machines found in the audit and not converted yet. The ids are audit ids, 2026-12 polish pass. Each later
@@ -222,7 +248,6 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 | sm-w07 | Selection frames normalised to 0..1; no coerceIn crash after rotation | |
 | sm-w08 | Assistant model apply state (attempted vs applied) | |
 | sm-w12 | Device request queue with per-request leases (DeviceQueue) | sm-b14 fixed in place |
-| sm-w13 | Live session stage: LiveStage reducer, LiveEvent.Lost, mute re-apply | |
 | sm-w14 | Live delegation: the old turn's end never settles a capped delegation | |
 | sm-w15 | Chat reducer fixes: restored status, failed echoes, fallback exit | ChatReducer's private `waiting` copy is still to be replaced by `AgentStatus.awaitsUser` |
 | sm-w17 | Connection manager account scoping: auth epoch, account pointers, wake drain, per-URL poll | |
