@@ -49,6 +49,9 @@ class DeviceControllerTest {
         var claims = 0
         var failRegister: Exception? = null
         var failClaim: Exception? = null
+        /** How many result posts still fail (a 503 or a dropped link) before they go through. */
+        var failComplete = 0
+        val failedPosts = mutableListOf<Pair<String, JsonObject>>()
         /** When set, register waits on it: a slow link the caller can be cancelled during. */
         var registerGate: CompletableDeferred<Unit>? = null
         override suspend fun register(deviceId: String, registration: JsonObject) {
@@ -62,6 +65,11 @@ class DeviceControllerTest {
             return batches.removeFirstOrNull() ?: listOfNotNull(queue.removeFirstOrNull())
         }
         override suspend fun complete(deviceId: String, token: String, requestId: String, lease: String, result: JsonObject) {
+            if (failComplete > 0) {
+                failComplete--
+                failedPosts += lease to result
+                throw java.io.IOException("HTTP 503")
+            }
             completed += Triple(requestId, lease, result)
         }
     }
@@ -337,6 +345,49 @@ class DeviceControllerTest {
         advanceTimeBy(25_000)
         assertEquals("r3", rig.controller.state.value.prompt!!.request.id)
         assertEquals(0, rig.health.logged)
+    }
+
+    @Test
+    fun aFailedResultPostIsRetriedUnderTheSameLeaseWithTheSameAnswer() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
+        rig.api.queue += request("r1", "health.log", weight, lease = "a".repeat(32))
+        rig.controller.start()
+        runCurrent()
+        rig.api.failComplete = 1
+        rig.controller.answer(DeviceChoice.Once)
+        runCurrent()
+        advanceTimeBy(2_500)
+        assertEquals(1, rig.health.logged)
+        val (id, lease, result) = rig.api.completed.single()
+        assertEquals("r1" to "a".repeat(32), id to lease)
+        assertEquals(rig.api.failedPosts.single(), lease to result)
+        assertTrue(rig.toasts.isEmpty())
+    }
+
+    @Test
+    fun anAnswerHermesNeverGotIsPostedWhenTheRequestComesBackAndTheWriteDoesNotRunAgain() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
+        rig.api.queue += request("r1", "health.log", weight, lease = "a".repeat(32))
+        rig.controller.start()
+        runCurrent()
+        // Every post of this round fails: the weight is logged, Hermes hears nothing.
+        rig.api.failComplete = 3
+        rig.controller.answer(DeviceChoice.Once)
+        runCurrent()
+        advanceTimeBy(5_000)
+        assertEquals(1, rig.health.logged)
+        assertTrue(rig.api.completed.isEmpty())
+        assertEquals("Couldn’t send the phone’s answer to Hermes", rig.toasts.last())
+
+        // The lease lapses and the plugin hands the request out again: the kept answer goes, with no card and no rerun.
+        rig.now += 40_000
+        rig.api.queue += request("r1", "health.log", weight, lease = "b".repeat(32))
+        advanceTimeBy(3_000)
+        assertNull(rig.controller.state.value.prompt)
+        assertEquals(1, rig.health.logged)
+        val (id, lease, result) = rig.api.completed.single()
+        assertEquals("r1" to "b".repeat(32), id to lease)
+        assertEquals(rig.api.failedPosts.first().second, result)
     }
 
     @Test

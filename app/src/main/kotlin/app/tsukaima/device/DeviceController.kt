@@ -71,6 +71,10 @@ data class DeviceUiState(
  * lapsed: the request is claimed again first (once the old lease lapsed, the plugin hands it out anew), and one Hermes
  * gave up on is not run at all, or the phone would write what the agent was told expired. The answer is posted under
  * a fresh lease the same way when running it took long.
+ *
+ * A request runs at most once. Its answer is kept until Hermes accepted it: a failed post is retried a few times
+ * under the same lease, and if Hermes still has not got it, the kept answer is posted when the plugin hands the
+ * request out again, instead of asking or running it a second time (a write would land twice).
  */
 class DeviceController(
     private val api: DeviceApi,
@@ -97,6 +101,8 @@ class DeviceController(
     private val waiting = ArrayDeque<DeviceRequest>()
     /** When each request's current lease was handed out, by request id (guarded by [lock]). */
     private val claimedAt = HashMap<String, Long>()
+    /** Answers worked out but not yet accepted by Hermes, by request id, with the request's deadline (guarded by [lock]). */
+    private val kept = HashMap<String, Pair<Double, JsonObject>>()
     private var quickUntil = 0L
     private var loop: Job? = null
 
@@ -225,6 +231,8 @@ class DeviceController(
 
     private suspend fun claim() = lock.withLock {
         if (_state.value.prompt != null) return@withLock
+        // An answer whose request is past its deadline and last lease is never handed out again: nothing to post it to.
+        kept.values.removeAll { (expiresAt, _) -> clock() / 1000.0 >= expiresAt + LEASE_MS / 1000.0 }
         val claimed = api.claim(saved.deviceId, saved.token).mapNotNull(DeviceRequest::parse)
         if (claimed.isEmpty()) return@withLock
         quickUntil = clock() + QUICK_WINDOW_MS
@@ -257,6 +265,11 @@ class DeviceController(
     private suspend fun next() {
         while (true) {
             val request = waiting.removeFirstOrNull() ?: return
+            if (request.id in kept) {
+                // Already answered, only the post failed: send that answer under the new lease, without a card or a rerun.
+                finish(request) { kept.getValue(request.id).second }
+                continue
+            }
             val prompt = try {
                 (handler(request) ?: throw DeviceRefusal("this phone does not share what ${request.operation} needs")).prompt(request, now())
             } catch (c: CancellationException) {
@@ -305,13 +318,29 @@ class DeviceController(
     /**
      * Works out [result] for [request] and posts it, each step under a lease still trusted: past it (the user took
      * their time, or running took long) the request is claimed again first. A request Hermes gave up on is not run.
+     *
+     * The answer goes into [kept] as soon as it is worked out and leaves it once Hermes accepted it, so a request
+     * answered before is posted with its [kept] answer and [result] is not called again. The post is tried up to
+     * [POST_TRIES] times, under the same lease while it is trusted; after that the answer waits in [kept] for
+     * the plugin to hand the request out again.
      */
     private suspend fun finish(request: DeviceRequest, result: suspend () -> JsonObject) {
         try {
-            val held = leased(request) ?: return toast("Hermes stopped waiting for the phone")
-            val answer = result()
-            val current = leased(held) ?: return toast("Hermes stopped waiting for the phone")
-            api.complete(saved.deviceId, saved.token, current.id, current.lease, answer)
+            var current = leased(request) ?: return gaveUp(request)
+            val answer = kept[request.id]?.second ?: result().also { kept[request.id] = request.expiresAt to it }
+            for (attempt in 1..POST_TRIES) {
+                current = leased(current) ?: return gaveUp(request)
+                try {
+                    api.complete(saved.deviceId, saved.token, current.id, current.lease, answer)
+                    kept.remove(request.id)
+                    return
+                } catch (c: CancellationException) {
+                    throw c
+                } catch (e: Exception) {
+                    if (attempt == POST_TRIES) throw e
+                }
+                delay(quickPollMs)
+            }
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
@@ -319,6 +348,12 @@ class DeviceController(
         } finally {
             claimedAt.remove(request.id)
         }
+    }
+
+    /** Hermes expired [request]: whatever was kept for it has nowhere to go. */
+    private fun gaveUp(request: DeviceRequest) {
+        kept.remove(request.id)
+        toast("Hermes stopped waiting for the phone")
     }
 
     /**
@@ -363,6 +398,8 @@ class DeviceController(
         const val LEASE_SAFE_MS = 28_000L
         const val LEASE_MS = 35_000L
         const val QUICK_WINDOW_MS = 60_000L
+        /** How many times one [finish] posts an answer before leaving it [kept] for the next hand-out. */
+        const val POST_TRIES = 3
         val SCOPE_KEYS = listOf("calendar_ids", "calendars", "health_metrics", "health_write_metrics", "contact_fields")
     }
 }
