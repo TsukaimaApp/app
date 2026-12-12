@@ -36,7 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger
  * with the text) and [speak] returns, so the voice controller reveals the text and moves on. Cancelling [speak] stops
  * playback (or aborts the request); [stop] stops the sentence playing, cancels the one being synthesised (it does not
  * play) and the prefetched one, deleting its file. Audio focus is held across a run of sentences like
- * [AndroidSpeechOutput]'s; losing it to another app stops the sentence playing (and drops one being synthesised).
+ * [AndroidSpeechOutput]'s; losing it to another app while a [speak] is in flight stops the sentence playing (and
+ * drops one being synthesised) and runs the [setOnInterrupted] hook, lost with none in flight it is only given back.
  *
  * The voice language setting does not apply: the server's TTS voice and language settings decide, so [languages] is
  * empty. One instance per voice session (it plays one sentence at a time).
@@ -47,7 +48,7 @@ class ServerSpeechOutput(
 ) : SpeechOutput {
     private val appContext = context.applicationContext
     private val dir = File(appContext.cacheDir, CACHE_DIR)
-    private val focus = AudioFocus(appContext, onLoss = ::stop)
+    private val focus = AudioFocus(appContext, onLoss = ::focusLost)
     private val main = Handler(Looper.getMainLooper())
     private val releaseFocus = Runnable { if (inFlight.get() == 0) focus.release() }
 
@@ -57,6 +58,10 @@ class ServerSpeechOutput(
     /** The sentence playing now, for [stop]. */
     @Volatile
     private var playback: Playback? = null
+
+    /** See [setOnInterrupted]. */
+    @Volatile
+    private var onInterrupted: () -> Unit = {}
 
     /** Bumped by [stop]: a [speak] that started before the bump does not play. */
     private val stops = AtomicInteger()
@@ -179,6 +184,17 @@ class ServerSpeechOutput(
             it.done.complete(Unit)
             it.release()
         }
+    }
+
+    override fun setOnInterrupted(hook: () -> Unit) {
+        onInterrupted = hook
+    }
+
+    /** [AudioFocus] lost (it already gave the focus back): cut off the [speak] in flight, if any, and say so. */
+    private fun focusLost() {
+        if (inFlight.get() == 0) return
+        stop()
+        onInterrupted()
     }
 
     override fun languages(): Set<String> = emptySet()

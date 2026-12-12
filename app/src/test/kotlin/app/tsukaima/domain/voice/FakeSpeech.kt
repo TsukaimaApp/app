@@ -91,5 +91,24 @@ internal class FakeSpeechOutput(var instant: Boolean = false, override val avail
         stopped++
     }
 
+    private var onInterrupted: () -> Unit = {}
+
+    override fun setOnInterrupted(hook: () -> Unit) {
+        onInterrupted = hook
+    }
+
+    /**
+     * Another app took the audio focus: a [speak] in progress is stopped and returns normally, as the app's outputs do,
+     * then the [setOnInterrupted] hook runs. The hook runs also with nothing in progress (the app's outputs skip it
+     * then), so the controller's own guard can be checked.
+     */
+    fun loseFocus() {
+        if (speaking) {
+            stop()
+            finishSpeaking()
+        }
+        onInterrupted()
+    }
+
     override fun languages(): Set<String> = emptySet()
 }

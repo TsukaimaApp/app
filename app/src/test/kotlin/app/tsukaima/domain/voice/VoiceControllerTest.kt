@@ -507,6 +507,53 @@ class VoiceControllerTest {
         assertTrue(r.input.active)
     }
 
+    @Test fun losingTheAudioFocusMidReplySilencesTheRestAndRests() = runTest {
+        val r = rig()
+        say(r, "tell me a story")
+        r.add(reply("a1", "Once. Upon. A time.", streaming = false), AgentStatus.Replying)
+        r.add(reply("a2", "The end. Or", streaming = true))
+        advanceUntilIdle()
+        assertEquals(listOf("Once."), r.output.spoken)
+        r.output.loseFocus() // a call comes in: the sentence playing ends normally
+        advanceUntilIdle()
+        assertEquals(listOf("Once."), r.output.spoken)
+        assertEquals("Once. Upon. A time.".length, r.state.revealed["a1"])
+        assertEquals("The end. Or".length, r.state.revealed["a2"])
+        assertFalse(r.controller.interruptedSinceLastSend) // the user cut nothing off
+        assertFalse(r.input.active)
+
+        r.replace(reply("a2", "The end. Or not.", streaming = false), AgentStatus.Idle)
+        advanceUntilIdle()
+        assertEquals(listOf("Once."), r.output.spoken)
+        assertEquals("The end. Or not.".length, r.state.revealed["a2"])
+        assertEquals(VoicePhase.Idle, r.state.phase) // rests: no mic during the call
+        assertFalse(r.input.active)
+        assertEquals(1, r.input.listenCount)
+        r.controller.tapIndicator()
+        advanceUntilIdle()
+        assertEquals(VoicePhase.Listening, r.state.phase)
+        assertTrue(r.input.active)
+    }
+
+    @Test fun losingTheAudioFocusWhileNotSpeakingChangesNothing() = runTest {
+        val r = rig()
+        say(r, "status")
+        r.add(reply("a1", "All good.", streaming = false), AgentStatus.Idle)
+        advanceUntilIdle()
+        r.output.finishSpeaking()
+        advanceUntilIdle()
+        assertEquals(VoicePhase.Listening, r.state.phase)
+        assertEquals(2, r.input.listenCount)
+        val before = r.state
+        r.output.loseFocus() // the recogniser takes the focus still held after the last sentence
+        advanceUntilIdle()
+        assertEquals(before, r.state)
+        assertEquals(0, r.output.stopped)
+        assertTrue(r.input.active)
+        assertEquals(2, r.input.listenCount)
+        assertFalse(r.controller.interruptedSinceLastSend)
+    }
+
     @Test fun twoQueuedRepliesAreSpokenInOrder() = runTest {
         val r = rig()
         say(r, "two things")

@@ -93,6 +93,7 @@ class VoiceController(
             startIndex = chat.value.items.size,
             error = if (input.available) null else UNAVAILABLE,
         )
+        output.setOnInterrupted(::speechInterrupted)
         chatJob = scope.launch { chat.collect(::onChat) }
         refresh()
     }
@@ -105,6 +106,7 @@ class VoiceController(
     fun stop() {
         if (!started) return
         started = false
+        output.setOnInterrupted {}
         listOf(chatJob, listenJob, speakJob).forEach { it?.cancel() }
         chatJob = null
         listenJob = null
@@ -184,8 +186,31 @@ class VoiceController(
     }
 
     private fun bargeIn() {
-        output.stop()
         interruptedSinceLastSend = true
+        cutSpeech()
+        awaitingTurn = false
+        resting = false
+        refresh()
+    }
+
+    /**
+     * The output cut off the speech itself (another app or a call took the audio focus, see
+     * [SpeechOutput.setOnInterrupted]): the rest is silenced as by a barge-in, but the user interrupted nothing
+     * ([interruptedSinceLastSend] stays) and the loop rests (Idle, "Tap to speak") instead of opening the mic during a
+     * call. Ignored unless speaking: the focus also goes when the recogniser takes it in the hold after the last
+     * sentence.
+     */
+    private fun speechInterrupted() {
+        if (!started || !speaking) return
+        cutSpeech()
+        awaitingTurn = false
+        resting = true
+        refresh()
+    }
+
+    /** Stops speaking; the replies queued, being spoken or still streaming are revealed in full and never spoken. */
+    private fun cutSpeech() {
+        output.stop()
         speakJob?.cancel()
         speakJob = null
         val cut = (queue.mapNotNull { it.id } + listOfNotNull(current?.id) + chunkers.keys).toSet()
@@ -193,9 +218,6 @@ class VoiceController(
         current = null
         silenced += cut
         chat.value.items.forEach { if (it is ChatItem.AssistantMessage && it.id in cut) reveal(it.id, it.text.length) }
-        awaitingTurn = false
-        resting = false
-        refresh()
     }
 
     // ---- chat -------------------------------------------------------------------------------------

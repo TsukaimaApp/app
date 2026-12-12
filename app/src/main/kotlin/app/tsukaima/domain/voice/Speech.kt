@@ -51,6 +51,14 @@ interface SpeechOutput {
     fun stop()
 
     /**
+     * Installs [hook], run (on the main thread) when the output cut off the [speak] in flight on its own, because
+     * another app or a call took the audio focus: that [speak] returns normally, so only the hook tells the caller the
+     * rest should not be spoken either. Not run when the focus goes while nothing is spoken. Replaces the previous
+     * hook; `{}` removes it. The default ignores it (an output that is never cut off).
+     */
+    fun setOnInterrupted(hook: () -> Unit) {}
+
+    /**
      * BCP-47 tags of the languages the engine can speak; empty while it is not ready (never blocks). Feeds the
      * language picker's options.
      */

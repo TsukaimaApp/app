@@ -22,7 +22,9 @@ import kotlin.coroutines.resume
  * on first use. [speak] never hangs: it returns at once when the engine failed to initialise or refuses the
  * utterance. Cancelling [speak] stops the engine. Audio focus is held across a run of sentences: asked by the first
  * [speak], given back [FOCUS_RELEASE_DELAY_MS] after the last one ended with no new one. Losing the focus to another
- * app (not a duck) stops the speech; the [speak] in flight then returns. Spoken text is never logged.
+ * app (not a duck) while a [speak] is in flight stops the speech: that [speak] returns and the [setOnInterrupted] hook
+ * runs; lost with nothing in flight (the recogniser taking it in the hold after the last sentence) it is only given
+ * back. Spoken text is never logged.
  *
  * [language] is the voice language setting (a BCP-47 tag, null = the engine's default), applied before each
  * utterance when it changed. A language the engine lacks (no voice data, not supported — by `isLanguageAvailable` or
@@ -35,7 +37,7 @@ class AndroidSpeechOutput(
     private val onUnsupported: (String) -> Unit = {},
 ) : SpeechOutput {
     private val appContext = context.applicationContext
-    private val focus = AudioFocus(appContext, onLoss = ::stop)
+    private val focus = AudioFocus(appContext, onLoss = ::focusLost)
     private val initResult = CompletableDeferred<Boolean>()
     private val main = Handler(Looper.getMainLooper())
     private val releaseFocus = Runnable { if (inFlight.get() == 0) focus.release() }
@@ -49,6 +51,10 @@ class AndroidSpeechOutput(
     /** The tag last handed to the engine (also when it fell back to the default); null = the engine's default. */
     @Volatile
     private var appliedTag: String? = null
+
+    /** See [setOnInterrupted]. */
+    @Volatile
+    private var onInterrupted: () -> Unit = {}
 
     /** Tags already reported to [onUnsupported]. */
     private val reported = ConcurrentHashMap.newKeySet<String>()
@@ -132,6 +138,17 @@ class AndroidSpeechOutput(
 
     override fun stop() {
         if (initResult.isCompleted) tts.stop()
+    }
+
+    override fun setOnInterrupted(hook: () -> Unit) {
+        onInterrupted = hook
+    }
+
+    /** [AudioFocus] lost (it already gave the focus back): cut off the [speak] in flight, if any, and say so. */
+    private fun focusLost() {
+        if (inFlight.get() == 0) return
+        stop()
+        onInterrupted()
     }
 
     override fun languages(): Set<String> {
