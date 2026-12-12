@@ -12,7 +12,8 @@ import app.tsukaima.notifications.ApprovalNotifier
 /**
  * The launcher shortcuts on a long press of the app icon: New chat, Voice, Continue last chat. Each opens
  * [MainActivity] with the screen it wants ([ApprovalNotifier.EXTRA_OPEN_SCREEN]), the way a notification does.
- * Published from code at each start, so they follow the build's own package name.
+ * Published from code at each start, so they follow the build's own package name. Each use is reported to the
+ * launcher ([EXTRA_SHORTCUT_ID]), so it can rank the shortcuts by how often they are used.
  */
 object Shortcuts {
     /** The intent that opens the app on [screen]; also what the widget's buttons fire. */
@@ -25,6 +26,12 @@ object Shortcuts {
 
     /** The extra that proves an intent is one of the app's own ([token]). */
     const val EXTRA_TOKEN = "launch_token"
+
+    /**
+     * The id of the launcher shortcut that fired the intent. Only the published shortcuts carry it (not the
+     * widget, which uses plain [intent]), so [MainActivity] can report the shortcut's use to the launcher.
+     */
+    const val EXTRA_SHORTCUT_ID = "shortcut_id"
 
     /**
      * A random value made once per install and kept in the app's private preferences. [MainActivity] is exported
@@ -49,7 +56,7 @@ object Shortcuts {
         fun shortcut(id: String, label: String, icon: Int, screen: String) = ShortcutInfoCompat.Builder(context, id)
             .setShortLabel(label)
             .setIcon(IconCompat.createWithResource(context, icon))
-            .setIntent(intent(context, screen))
+            .setIntent(intent(context, screen).putExtra(EXTRA_SHORTCUT_ID, id))
             .build()
         try {
             ShortcutManagerCompat.setDynamicShortcuts(

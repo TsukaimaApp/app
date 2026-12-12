@@ -23,7 +23,9 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationManagerCompat
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -91,7 +93,18 @@ import okhttp3.OkHttpClient
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
-private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(name = "settings")
+/**
+ * A corrupt settings file is replaced with empty preferences (the defaults, so onboarding runs again; the
+ * credentials live in their own store and are kept). Without the handler every read throws, and the eager
+ * [AppContainer.settings] collector would crash the app at every start.
+ */
+private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
+    name = "settings",
+    corruptionHandler = ReplaceFileCorruptionHandler {
+        Log.w("Tsukaima", "settings file corrupt; resetting to defaults", it)
+        emptyPreferences()
+    },
+)
 
 /**
  * Manual dependency container: dumb wiring only, no logic worth testing. Constructing it does no I/O and

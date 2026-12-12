@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -47,7 +48,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val container = (application as TsukaimaApp).container
         askForNotificationsOnce(container)
-        handleOpenScreen(intent)
+        // Only on a fresh start: after process death the system recreates the activity with the task's original
+        // intent, extras included, which would reopen that screen over the restored one (and the Voice one starts the mic).
+        // Later intents come through onNewIntent.
+        if (savedInstanceState == null) handleOpenScreen(intent)
         setContent {
             val settings by container.settings.collectAsStateWithLifecycle()
             // Until settings load, follow the system (the shell shows only the page background meanwhile).
@@ -124,10 +128,15 @@ class MainActivity : ComponentActivity() {
             ApprovalNotifier.SCREEN_VOICE -> (application as TsukaimaApp).container.openScreen.value =
                 OpenScreen(if (Shortcuts.trusted(this, intent)) screen else ApprovalNotifier.SCREEN_NEW_CHAT)
         }
+        // A launcher shortcut's use ranks it in the launcher; checked before the token is removed, so others cannot inflate it.
+        if (Shortcuts.trusted(this, intent)) {
+            intent.getStringExtra(Shortcuts.EXTRA_SHORTCUT_ID)?.let { ShortcutManagerCompat.reportShortcutUsed(this, it) }
+        }
         // Not again on recreation.
         intent.removeExtra(ApprovalNotifier.EXTRA_OPEN_SCREEN)
         intent.removeExtra(DeepLink.EXTRA_SESSION_ID)
         intent.removeExtra(Shortcuts.EXTRA_TOKEN)
+        intent.removeExtra(Shortcuts.EXTRA_SHORTCUT_ID)
     }
 
     private fun granted(): Boolean = Build.VERSION.SDK_INT < 33 ||
