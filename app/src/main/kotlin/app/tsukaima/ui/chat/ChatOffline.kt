@@ -94,7 +94,27 @@ internal class ChatOffline(
         }
     }
 
-    /** The composer's text changed: it is this chat's draft from now on (blank forgets it). */
+    /**
+     * Typed messages a dropped connection failed, by bubble id (h:data-loss-7). Their text lives only on the Not sent
+     * bubble, which goes with the chat screen (another chat opened from the drawer, the process killed in the
+     * background), so the stored draft keeps them above the composer's text ([draft]): the chat opened again finds
+     * them in its composer. Nothing here sends them: whether Hermes took one before the drop is not known, so the
+     * bubble's Retry (or the user, from the composer) decides.
+     */
+    val unsent = MutableStateFlow<Map<String, String>>(emptyMap())
+
+    /** Message [id] ([text]) failed on a dropped connection: kept in the draft until [forgetUnsent]. */
+    fun keepUnsent(id: String, text: String) = unsent.update { it + (id to text) }
+
+    /** Message [id] went out, was refused, or was dismissed: the draft no longer keeps it. */
+    fun forgetUnsent(id: String) {
+        if (id in unsent.value) unsent.update { it - id }
+    }
+
+    /** The draft stored for composer text [input]: the [unsent] messages first, a blank line between each. */
+    fun draft(input: String): String = (unsent.value.values + input).filter(String::isNotBlank).joinToString("\n\n")
+
+    /** The composer's text changed: [text] ([draft]) is this chat's draft from now on (blank forgets it). */
     fun saveDraft(text: String) {
         scope.launch { store.saveDraft(key, text) }
     }
@@ -119,7 +139,7 @@ internal class ChatOffline(
         outboxWrite = scope.launch {
             load?.join()
             previous?.join()
-            store.saveDraft(storedId, state.value.input)
+            store.saveDraft(storedId, draft(state.value.input))
             store.saveOutbox(storedId, state.value.outbox)
             store.forget(old)
         }

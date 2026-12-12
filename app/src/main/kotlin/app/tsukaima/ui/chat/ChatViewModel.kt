@@ -170,7 +170,7 @@ class ChatViewModel(
 
     private val edits = ChatEdits(
         session, backend, CoroutineScope(viewModelScope.coroutineContext + dispatcher), _state, attachments, flair,
-        forgetFailed = { ids -> ids.forEach(failedSends::remove) },
+        forgetFailed = { ids -> ids.forEach { id -> failedSends.remove(id); offline.forgetUnsent(id) } },
         reload = { reloadHistory(it) },
     ) { "u-l${++userCounter}" }
 
@@ -312,7 +312,11 @@ class ChatViewModel(
             backend.settings.filterNotNull().map { it.offlineSendMinutes }.distinctUntilChanged()
                 .collect { minutes -> _state.update { it.copy(offlineSendMinutes = minutes) } }
         }
-        launch { _state.map { it.input }.distinctUntilChanged().drop(1).debounce(DRAFT_SAVE_MS).collect(offline::saveDraft) }
+        // The draft also keeps the messages a dropped connection failed ([ChatOffline.unsent]).
+        launch {
+            combine(_state.map { it.input }.distinctUntilChanged(), offline.unsent) { input, _ -> offline.draft(input) }
+                .distinctUntilChanged().drop(1).debounce(DRAFT_SAVE_MS).collect(offline::saveDraft)
+        }
         launch {
             _state.filter { it.savedAt == null && !it.loading && it.chat.status == AgentStatus.Idle && it.chat.liveSessionId != null }
                 .mapNotNull { s -> s.chat.storedSessionId?.let { it to s.chat.items } }
@@ -521,7 +525,9 @@ class ChatViewModel(
     /**
      * Overflow "Steer now": the composer's text goes into the running turn (`session.steer`), which reads it after
      * its current tool call; nothing is stopped and no turn is queued. Attachments are not sent with it. When no turn
-     * runs any more (`rejected`) the text is sent as a normal message. A failed call puts the text back.
+     * runs any more the text is sent as a normal message: the server answers `rejected`, or refuses a turn that ended
+     * before the steer reached it (Hermes 1.0 `stale_generation`), or one whose agent is still being built (Hermes
+     * 0.23's 4010 while the turn is live) (TC-7). Any other failed call puts the text back.
      */
     fun steer() {
         val s = _state.value
@@ -545,11 +551,20 @@ class ChatViewModel(
             } catch (e: Exception) {
                 queuedSends.remove(localId)
                 setChat { ChatReducer.onSteerDropped(it, localId) }
+                if (steerMissedTurn(e) && chat.liveSessionId == live) return@launch startTurn(live, text, emptyList(), fromComposer = false)
                 _state.update { it.copy(input = it.input.ifEmpty { text }) }
                 backend.toast("Couldn’t steer: ${e.message ?: "gateway error"}")
             }
         }
     }
+
+    /**
+     * A `session.steer` refusal that means no turn could take it ([steer], TC-7): Hermes 1.0 names a turn that ended
+     * before the steer arrived (`stale_generation`); Hermes 0.23 answers 4010 ("agent does not support steer") while
+     * the turn's agent is still being built, so only while the turn is still live here.
+     */
+    private fun steerMissedTurn(e: Exception) =
+        e is RpcException && (e.message == STALE_GENERATION || e.code == STEER_UNSUPPORTED && _state.value.status.turnLive)
 
     /**
      * "Branch from here" on message [id]: a new chat that holds this one up to that message, opened in its place;
@@ -768,6 +783,7 @@ class ChatViewModel(
                 surface = request.surface, voiceContext = request.voiceContext, submissionId = request.submissionId,
             )
             attachments.sent(sent)
+            offline.forgetUnsent(localId)
             if (queued && accepted.status == QUEUED) queuedSends[localId] = request
             setChat { ChatReducer.onSubmitAccepted(it, localId, accepted.userRowId, status = accepted.status) }
         } catch (c: CancellationException) {
@@ -775,6 +791,9 @@ class ChatViewModel(
         } catch (e: Exception) {
             // A refusal ran nothing; a drop or a timeout may have reached Hermes, so Retry keeps the identity.
             failedSends[localId] = if (e is RpcException) request.copy(submissionId = newSubmissionId()) else request
+            // Typed text a drop failed is kept in the draft too: the bubble alone dies with the screen (h:data-loss-7).
+            if (e !is RpcException && !request.voice && request.surface == null && sent.isEmpty()) offline.keepUnsent(localId, text)
+            else offline.forgetUnsent(localId)
             // A queued send that failed leaves the live turn running.
             setChat { c -> c.copy(items = c.items.markFailed(localId, true), status = if (queued) c.status else unlessOffline(c.status, AgentStatus.Idle)) }
             backend.toast("Message not sent: ${e.message ?: "gateway error"}")
@@ -790,6 +809,7 @@ class ChatViewModel(
         val failed = failedSend(localId) ?: return
         if (chat.items.none { it.id == localId }) {
             failedSends.remove(localId) // the transcript was rebuilt from history meanwhile
+            offline.forgetUnsent(localId)
             queuedSends.remove(localId)
             return
         }
@@ -862,6 +882,7 @@ class ChatViewModel(
     fun dismissFailed(localId: String) {
         val purged = localId in queuedSends
         val failed = failedSend(localId).also { failedSends.remove(localId); queuedSends.remove(localId) }
+        offline.forgetUnsent(localId) // its text goes back to the composer below, which the draft keeps
         setChat { c -> c.copy(items = c.items.filterNot { it.id == localId && it is ChatItem.UserMessage && it.failed }) }
         if (failed == null) return
         _state.update { if (it.input.isEmpty()) it.copy(input = failed.text) else it }
@@ -1372,10 +1393,15 @@ class ChatViewModel(
         launch {
             try {
                 attempt("Couldn’t compact the context") {
-                    val done = ChatSync.compacted(session.compress(live))
+                    val result = session.compress(live)
+                    val done = ChatSync.compacted(result)
+                    // Hermes 1.0's receipt carries no counters, and nothing after it does until the next turn: the
+                    // meter is cleared rather than left showing the context compaction just freed.
+                    val stale = done.usage == null && done.info?.get("usage") == null && compressCommitted(result)
                     setChat { c ->
                         val info = done.info?.let { ChatReducer.onSessionInfo(c, it) } ?: c
-                        val fresh = ChatReducer.withUsage(info, done.usage) // the result's own usage is the post-compaction one
+                        val counted = ChatReducer.withUsage(info, done.usage) // the result's own usage is the post-compaction one
+                        val fresh = if (stale) counted.copy(usage = null) else counted
                         if (done.storedId != null && c.liveSessionId == live) fresh.copy(storedSessionId = done.storedId) else fresh
                     }
                     backend.toast(done.message)
@@ -1384,6 +1410,17 @@ class ChatViewModel(
                 _state.update { it.copy(compacting = false) }
             }
         }
+    }
+
+    /**
+     * A `session.compress` result that removed messages (mc:compact-usage-stale-1-0): not held elsewhere
+     * (`compressed: false`), not running in the background or aborted, and not refused by the summarizer (`noop`).
+     */
+    private fun compressCommitted(result: JsonObject): Boolean {
+        fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull
+        val summary = result["summary"] as? JsonObject
+        return result.text("compressed") != "false" && result.text("status") !in setOf("pending", "aborted") &&
+            summary?.text("noop") != "true"
     }
 
     fun setWorkspace(path: String) {
@@ -1547,6 +1584,12 @@ class ChatViewModel(
 
         /** `session.steer` status when no turn is running. */
         const val STEER_REJECTED = "rejected"
+
+        /** Hermes 1.0's refusal of a call fenced to a turn that is no longer running ([steerMissedTurn]). */
+        const val STALE_GENERATION = "stale_generation"
+
+        /** Hermes 0.23's `session.steer` error code while the turn has no agent yet ([steerMissedTurn]). */
+        const val STEER_UNSUPPORTED = 4010
 
         /** How long a voice language pick waits for the saved setting to show before restarting the recogniser. */
         const val SETTINGS_SETTLE_MS = 2_000L
