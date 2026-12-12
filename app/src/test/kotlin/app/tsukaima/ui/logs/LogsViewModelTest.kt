@@ -10,12 +10,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import app.tsukaima.data.api.ApiException
 import app.tsukaima.data.api.LogsDto
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -134,5 +136,108 @@ class LogsViewModelTest {
         advanceUntilIdle()
         assertNull(vm.state.value.error)
         assertEquals("c", vm.state.value.text)
+    }
+
+    /**
+     * What [LogsContent] does with [logsPlaceholder]: `answered` latches once a fetch for the shown file and level is
+     * back (not loading), and starts over when the file or level changes.
+     */
+    private class Pane(private val vm: LogsViewModel) {
+        private var filter: Pair<String, String?>? = null
+        private var answered = false
+
+        fun caption(): String? {
+            val s = vm.state.value
+            if (s.file to s.level != filter) {
+                filter = s.file to s.level
+                answered = false
+            }
+            val shown = logsPlaceholder(s, answered)
+            if (!s.loading) answered = true
+            return shown
+        }
+    }
+
+    @Test
+    fun `an empty log says Loading until the first answer, then No log lines yet, also while a poll runs`() = runTest {
+        val src = FakeSource().apply {
+            result = Result.success(LogsDto("gateway", emptyList()))
+            gate = CompletableDeferred()
+        }
+        val vm = vm(src)
+        val pane = Pane(vm)
+        runCurrent()
+        assertEquals("Loading…", pane.caption())
+
+        src.gate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("No log lines yet.", pane.caption())
+
+        // The 5 s poll sets loading again underneath: a quiet log must not blink back to Loading.
+        src.gate = CompletableDeferred()
+        vm.refresh()
+        runCurrent()
+        assertTrue(vm.state.value.loading)
+        assertEquals("No log lines yet.", pane.caption())
+        src.gate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("No log lines yet.", pane.caption())
+    }
+
+    @Test
+    fun `a new level or file is Loading again until its own answer`() = runTest {
+        val src = FakeSource().apply { result = Result.success(LogsDto("gateway", emptyList())) }
+        val vm = vm(src)
+        val pane = Pane(vm)
+        advanceUntilIdle()
+        assertEquals("No log lines yet.", pane.caption())
+
+        src.gate = CompletableDeferred()
+        vm.setLevel(LEVEL_WARN)
+        assertEquals("Loading…", pane.caption())
+        src.gate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("No log lines yet.", pane.caption())
+
+        src.gate = CompletableDeferred()
+        vm.setFile("agent")
+        assertEquals("Loading…", pane.caption())
+        src.gate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("No log lines yet.", pane.caption())
+    }
+
+    @Test
+    fun `lines or a failure show no placeholder`() = runTest {
+        val src = FakeSource()
+        val vm = vm(src)
+        val pane = Pane(vm)
+        advanceUntilIdle()
+        assertNull(pane.caption())
+
+        // A refresh in flight keeps the lines, so still no placeholder.
+        src.gate = CompletableDeferred()
+        vm.refresh()
+        runCurrent()
+        assertNull(pane.caption())
+        src.gate!!.complete(Unit)
+        advanceUntilIdle()
+
+        // A failed fetch with no lines: the error caption says why, the pane adds neither Loading nor No lines.
+        src.result = Result.failure(ApiException(502, "Bad Gateway"))
+        vm.setLevel(LEVEL_WARN)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.loading)
+        assertTrue(vm.state.value.lines.isEmpty())
+        assertNull(pane.caption())
+    }
+
+    @Test
+    fun `the placeholder copy is exactly the decided text`() {
+        assertEquals("Loading…", logsPlaceholder(LogsUiState(loading = true), answered = false))
+        assertEquals("No log lines yet.", logsPlaceholder(LogsUiState(), answered = false))
+        assertEquals("No log lines yet.", logsPlaceholder(LogsUiState(loading = true), answered = true))
+        assertNull(logsPlaceholder(LogsUiState(lines = listOf("a\n")), answered = false))
+        assertNull(logsPlaceholder(LogsUiState(error = "Couldn't load logs"), answered = true))
     }
 }

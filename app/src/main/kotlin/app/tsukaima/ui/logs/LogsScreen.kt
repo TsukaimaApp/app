@@ -15,9 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,6 +50,18 @@ private const val REFRESH_MS = 5_000L
 
 /** About one log line: closer than this to the bottom still counts as following the tail. */
 private val FOLLOW_SLACK = 24.dp
+
+/**
+ * What the log pane says in place of the lines (D8, r1-states-12), or null when it shows the lines, or nothing when a
+ * fetch failed with no lines (the error caption above already says why). [answered] is whether a fetch for the shown
+ * file and level has come back yet: until then an empty pane is 'Loading…'. After it, an empty pane is 'No log lines
+ * yet.' even while the 5 s poll runs, so a quiet log does not blink back to 'Loading…' at every poll.
+ */
+internal fun logsPlaceholder(state: LogsUiState, answered: Boolean): String? = when {
+    state.lines.isNotEmpty() || state.error != null -> null
+    state.loading && !answered -> "Loading…"
+    else -> "No log lines yet."
+}
 
 /** Read-only log tail. Auto-refreshes every 5 s while the screen is resumed. */
 @Composable
@@ -95,6 +109,10 @@ internal fun LogsContent(
             pinned = true
         }
     }
+    // A new file or level starts unanswered: the VM sets `loading` in the same update that changes the filter.
+    var answered by remember(state.file, state.level) { mutableStateOf(false) }
+    SideEffect { if (!state.loading) answered = true }
+    val placeholder = logsPlaceholder(state, answered)
 
     Column(Modifier.fillMaxSize().background(colors.surfacePage)) {
         Row(
@@ -102,7 +120,8 @@ internal fun LogsContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton44(IconName.ArrowBack, "Back", onBack)
+            // D4 (r2-a11y-r2-08): 44dp to look at, Android's 48dp to touch.
+            IconButton44(IconName.ArrowBack, "Back", onBack, Modifier.minimumInteractiveComponentSize())
             Text("Logs", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.semantics { heading() })
         }
         // Wraps on a narrow screen or a large font instead of clipping the level chips.
@@ -113,11 +132,26 @@ internal fun LogsContent(
             itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             listOf("gateway", "agent").forEach { f ->
-                Chip("$f.log", onClick = { onFile(f) }, selected = state.file == f)
+                Chip(
+                    "$f.log",
+                    onClick = { onFile(f) },
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                    selected = state.file == f,
+                )
             }
             Box(Modifier.width(1.dp).height(24.dp).background(colors.hairline))
-            Chip("All", onClick = { onLevel(null) }, selected = state.level == null)
-            Chip("Warn+", onClick = { onLevel(LEVEL_WARN) }, selected = state.level == LEVEL_WARN)
+            Chip(
+                "All",
+                onClick = { onLevel(null) },
+                modifier = Modifier.minimumInteractiveComponentSize(),
+                selected = state.level == null,
+            )
+            Chip(
+                "Warn+",
+                onClick = { onLevel(LEVEL_WARN) },
+                modifier = Modifier.minimumInteractiveComponentSize(),
+                selected = state.level == LEVEL_WARN,
+            )
         }
         if (state.error != null) {
             Text(
@@ -134,7 +168,11 @@ internal fun LogsContent(
                 .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp)
                 .verticalScroll(scroll),
         ) {
-            CodeBlock(code = text, lang = "${state.file}.log · last $LOG_LINES", readOnly = true)
+            if (placeholder != null) {
+                Text(placeholder, style = TsukaimaType.caption, color = colors.ink3)
+            } else {
+                CodeBlock(code = text, lang = "${state.file}.log · last $LOG_LINES", readOnly = true)
+            }
         }
     }
 }
