@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
@@ -53,7 +54,12 @@ fun LockScreen(onUnlocked: () -> Unit, modifier: Modifier = Modifier) {
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(18.dp),
         ) {
-            Image(painterResource(R.drawable.mark), contentDescription = null, modifier = Modifier.size(72.dp))
+            Image(
+                painterResource(R.drawable.mark),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.accent),
+                modifier = Modifier.size(72.dp),
+            )
             Text("Tsukaima is locked", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.semantics { heading() })
             Text(
                 "Your chats and approvals stay hidden until you unlock.",

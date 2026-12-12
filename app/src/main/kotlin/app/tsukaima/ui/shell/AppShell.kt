@@ -92,6 +92,9 @@ fun AppShell(container: AppContainer) {
             container.toastState,
             Modifier
                 .align(Alignment.BottomCenter)
+                // Capped like the rest of the wide layout: a long toast wraps rather than spanning the whole window
+                // (and the drawer pane beside the content).
+                .widthIn(max = 480.dp)
                 // The IME too: with edge-to-edge the keyboard is only an inset, so a toast raised while typing
                 // would otherwise sit under it. Without a keyboard this is just the navigation bar.
                 .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))

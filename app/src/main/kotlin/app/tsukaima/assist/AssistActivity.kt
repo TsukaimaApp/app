@@ -4,10 +4,12 @@ import android.Manifest
 import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -105,7 +107,14 @@ class AssistActivity : ComponentActivity() {
         if (savedInstanceState == null) screen.hold(if (trusted) AssistCapture.take(nonce) else null.also { AssistCapture.clear() })
         setContent {
             val settings by container.settings.collectAsStateWithLifecycle()
-            TsukaimaTheme(darkTheme = isDarkTheme(settings?.theme), dynamicColor = settings?.materialYou == true) {
+            val dark = isDarkTheme(settings?.theme)
+            // The navigation bar follows the app's Theme setting, not the system's night mode: the sheet runs
+            // under it. The status bar keeps the default, since it sits over the other app under the scrim.
+            LaunchedEffect(dark) {
+                val style = if (dark) SystemBarStyle.dark(Color.TRANSPARENT) else SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                enableEdgeToEdge(navigationBarStyle = style)
+            }
+            TsukaimaTheme(darkTheme = dark, dynamicColor = settings?.materialYou == true) {
                 // Nothing until settings load (a few ms): the session to resume depends on them.
                 settings?.let { loaded ->
                     // The app lock covers this sheet too: while the app is locked it shows no chat. The gesture opens
