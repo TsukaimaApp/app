@@ -3,7 +3,68 @@
 All notable changes to Tsukaima. Versions follow `versionName` in `app/build.gradle.kts`. Decisions behind each
 release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers/2026-10-20-build-rulings.md).
 
+## 0.19.0 — 2026-12-12 (versionCode 42)
+
+Not checked on a phone. This is also the first release with the 0.18.0 device assistant (below), which was never
+released on its own. The changes come from a review of every place the app talks to Hermes, checked against the
+Hermes 1.0 source, and of the app's implicit state machines. Each fix was gated alone with the full unit test suite
+(2,018 tests) and lint. The app's own socket client was run against a test Hermes 1.0.0.
+
+### Fixed
+- Reconnects on Hermes 1.0:
+  - images attached before a reconnect are kept;
+  - approval and clarify answers survive a reconnect, and the app waits for Hermes' reply to them;
+  - the replay after a reconnect picks up where it stopped, including after a replay gap, and a refused resume is
+    retried;
+  - a turn that ends while the socket is down still ends in the app;
+  - a chat you left with a turn still running is followed again after a reconnect, so its approvals, questions and
+    end still reach the notifications;
+  - a retried send or new chat is never created twice.
+- Transcript:
+  - a crash from duplicate rows after repeated reconnects;
+  - queued messages vanishing on a reconnect;
+  - split and duplicated replies;
+  - failed or interrupted tools shown as done;
+  - subagent rows missing when a chat is reopened.
+- Sending and editing:
+  - a typed message that fails to send is kept in the draft, so a chat switch or a restart no longer loses it;
+  - Hermes 1.0 reasons are shown when it refuses an edit, a regenerate, a steer or a model pick;
+  - a model that needs confirmation asks for it;
+  - a refused steer goes as a queued message;
+  - a BMP image refused by Hermes 1.0 is sent as a file;
+  - the context meter clears after a compaction that reports no usage.
+- Status: a degraded gateway is no longer shown as stopped.
+- Device assistant:
+  - a circled part that failed to upload no longer shows as sent, and circling again resends it;
+  - dragging a frame's corner after a rotation no longer crashes;
+  - the screenshot is waited for on a cold start;
+  - the sheet no longer lingers as an empty window or goes dead after a failed resume;
+  - the in-app voice screen and the assistant sheet no longer talk over each other: the one opened last runs.
+- Voice:
+  - a phone call stops the whole spoken reply;
+  - live voice keeps its answer through a short network drop;
+  - tapping the live voice notification no longer ends the session.
+- Phone access:
+  - a request can no longer run twice;
+  - an expired request goes away;
+  - the phone registers again after a profile switch;
+  - an answer is kept until Hermes accepts it;
+  - sign-out clears the switches and grants.
+- App lock and lifecycle:
+  - the widget mic and the Voice shortcut no longer get past the app lock;
+  - a new chat survives the app being closed in the background;
+  - sign-in and sign-out can no longer overlap;
+  - a call refused for old credentials no longer asks you to sign in again after you already have.
+- Alarms are set again when the app starts after a force stop, and weekly alarms that passed while the phone was off move to their next time.
+- Accessibility, window insets, large fonts, landscape, and offline and error states across chat, settings, the chat
+  list, cron, status, logs and dialogs.
+
+### Changed
+- The widget closes only the approval that was answered, and resets a stale status after a reconnect.
+
 ## 0.18.0 — 2026-12-09 (versionCode 41)
+
+Not released on its own: it first shipped in 0.19.0.
 
 Not checked on a phone: the screenshot Android hands the assistant, the drawing on the sheet and live voice in the
 sheet were never run, as this build machine has no phone. The rules for when the picture is sent, the selection's

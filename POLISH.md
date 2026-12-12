@@ -2,13 +2,15 @@
 
 Branch `refactor/state-machines` (stacked on the unmerged `feat/device-assistant`, which carries 0.18.0), from `856c651` to the commit that adds this file. Nothing was pushed, tagged, released or signed, and the version is unchanged (0.18.0, versionCode 41). Only debug variants were built.
 
+Afterwards, at your request, round 6 worked the remaining backlog (section below), and 0.19.0 was released from this branch, merged into `main`.
+
 ## In short
 
 - 87 commits, each gated alone with `./gradlew assembleDebug lintDebug testDebugUnitTest` and committed only when green: 17 test-only, 62 fix groups, 6 large state-machine units signed off by the Fable 5.2 advisor, 2 partial reverts by the fresh reviewer.
 - Unit tests went from 1,347 to 1,824 `@Test`s. Diff: 115 production files (+3,390 / -752), 76 test files (+9,021 / -34).
 - `LiveGatewayTest` (the app's own socket client against the test Hermes 1.0, never production) passed after round 3 and again at 09:13 on the final code.
 - No group stayed red, so nothing was stashed. No test was weakened or deleted; the reviewer checked every round.
-- Not done anywhere: a run on a phone, and a release (R8) build. The only build-file changes are in `0eb86e5`: Turbine removed (unused), the duplicate location permission entries in the manifest merged, a widget preview added. Their release-build effect is untested because release builds were off limits.
+- Not done anywhere: a run on a phone. Not done during the run itself: a release (R8) build. The 0.19.0 release build after round 6 was the first. The only build-file changes are in `0eb86e5`: Turbine removed (unused), the duplicate location permission entries in the manifest merged, a widget preview added. Their release-build effect is untested because release builds were off limits.
 
 ## How it ran
 
@@ -134,6 +136,33 @@ Most user-visible of these:
 - App lifecycle: tapping the live-voice notification no longer ends the session; a new chat survives process death; the widget mic and Voice shortcut no longer bypass the app lock.
 - Accessibility, insets, offline and error states across chat, settings, drawer, cron, status, logs and dialogs.
 
+### Round 6 (10:57–12:31, started by you after the run)
+
+No fresh audit: it worked the round 5 backlog. Every unit was gated alone and committed only when green. The four large units were signed off by the Fable 5.2 advisor before work and again on the green diff. The fresh reviewer kept every commit.
+
+- `f622bd4` (tests) test(gateway): pin CanonicalWire 1.0 turn-control and session-edit baseline [TC-8, mc:compress-retry-not-idempotent, am:attach-before-resume-after-reconnect, mc:deferred-pick-outcome-ignored]
+- `743dd51` (tests) test(chat): pin ChatReconnector session.info/updated and ChatSubagents watch-page baseline [mc:deferred-pick-outcome-ignored, sw:2, sm-b39]
+- `9ca011c` (tests) test(chat): pin ChatEdits refusal codes and steer/send failure baseline [TC-6, TC-7, h:data-loss-7, mc:compact-usage-stale-1-0]
+- `11dfeda` (fix) fix(chat): act on a deferred model pick's refused/confirmation outcome [mc:deferred-pick-outcome-ignored]
+- `c42b473` (fix) fix(gateway): CanonicalWire turn control, compress retry, attach and steer fixes [TC-8, TC-7, mc:compress-retry-not-idempotent, am:attach-before-resume-after-reconnect]
+- `e2d25c5` (fix) fix(chat): hydrate subagent rows from subagent.list on bind, read ended child once back online, keep page draft [sw:2, sm-b39, sm-b40]
+- `c5346dd` (fix) fix(chat): keep failed typed sends in the draft, queue refused steers, clear usage after compact [h:data-loss-7, TC-7, mc:compact-usage-stale-1-0]
+- `1948f52` (fix) fix(device,widget): clear phone-access grants on sign-out, close only the answered approval, reset stale widget status on reconnect [h:device-bg-grants-survive-signout, sm-b29, sm-b30]
+- `dca4466` (fix) fix(chat): map Hermes 1.0 rewind refusals (4001 reason + data) in edits [TC-6]
+- `2b24be2` (fix) fix(background): re-read a hand-off policy overtaken by reevaluate, defer service stop until startForeground ran [sm-b31, sm-b32]
+- `bba8638` (fix) fix(connection): scope auth failures, polls and assistant chat to the current account [sm-b46, sm-b48, sm-b45, sm-b47]
+- `c3d0313` (fix) fix(chat): attach a BMP refused by Hermes 1.0 image staging as a file [am:bmp-refused-on-1-0]
+- `a27e091` (fix) fix(assist): keep a corner drag from crashing on a frame from before a rotation [sm-b10]
+- `496b16b` (fix) fix(assist): wait for the screenshot while settings are still loading on a cold start [sm-b12]
+- `f7c58c4` (fix) fix(settings): refuse overlapping sign-in/sign-out, drop a connection-test result once its URL is edited [sm-b59, sm-b60]
+- `36677c4` (large, signed off by the Fable 5.2 advisor) fix(gateway): resubscribe to sessions a closed chat left running after a reconnect [h:silent-failure-left-chats-unsubscribed-after-reconnect]
+- `dbd163d` (large, signed off by the Fable 5.2 advisor) refactor(assist): ScreenAsk as a pure step machine that counts a picture sent only once Hermes accepts it [sm-w06, sm-b07]
+- `184844d` (large, signed off by the Fable 5.2 advisor) fix(voice): run one phone voice per process, newest open closes the other [h:voice-two-phone-voices-share-tts]
+- `d3db482` (large, signed off by the Fable 5.2 advisor) refactor(assist): AssistSheet phase as a pure projection for the assistant sheet [sm-w05]
+- `2e84436` (fix, by the orchestrator) fix(connection): the gateway ticket reports an auth failure under the epoch it started in [sm-b45]. A fixer reported this leftover of `bba8638`: the file was outside its group.
+
+After round 6, `LiveGatewayTest` against the test Hermes 1.0 passed again. Unit tests: 2,018 `@Test`s.
+
 ## Reverted, and why
 
 - Round 2: `5230af2` (partial), committed as `5243206`. The finding (r2-r2-ui-07) only asks for weight(1f, fill=false) on the caption Texts. Replacing BoxWithConstraints with fillMaxWidth(0.82f).wrapContentWidth is a drive-by perf refactor that the comment itself justifies as avoiding subcomposition. It also changes layout: the outer column is now always at least 82% wide. It affects every transcript user row and is not needed for the fix. The ConfirmDialog scroll with pinned buttons (states2-07 alternative) and the OfflineBar maxLines=2 are in scope.
@@ -184,12 +213,15 @@ These were left undone on purpose: they change design tokens or copy, or need a 
 - Round 4 [sm-b63-recording-stretch] sm-b63-recording-stretch: The fix stops a language change from dropping the utterance while server STT is transcribing (the case in the brief and the reproduction). The verifier also found that in server mode, restartListening during the recording stretch, before Transcribing, still cancels the run and loses the sentence. The restart is pointless there because server STT ignores the language. Fixing that needs a SpeechInput flag such as 'usesLanguage' in Speech.kt and ServerSpeechInput.kt, which this group does not own. Recommend a small follow-up in a group that owns those files, or folding it into sm-w28 (LanguageChanged as a no-op for language-agnostic inputs).
 - Round 5 [h:voice-circle-turn-bypasses-controller] h:voice-circle-turn-bypasses-controller: ChatViewModel cannot reach the phone VoiceController. ChatVoice keeps it private (`controller`) and has no pass-through, so a VoiceController hook (for example `claimTurn(): Boolean`, which marks the circled turn as awaited with turnSeen and returns and clears interruptedSinceLastSend) could not be called from sendScreenPart. The fix needs a one-line pass-through in ChatVoice.kt (`fun claimTurn() = controller?.claimTurn() ?: false`), which is not an owned file. It also needs about 12 lines in VoiceController, about 3 in sendScreenPart (pass `interrupted = voice.claimTurn()` to both startTurn calls) and a test. That is about 40 lines in total, so it fits a small fix group that owns ChatVoice.kt, VoiceController.kt and ChatViewModel.kt. Adding only the VoiceController half would leave unused code, so nothing was changed for this finding.
 
+- Round 6 [sm-b61] Settings sections: tell "couldn't load" apart from "empty". This needs new copy and states, which is your call.
+- Round 6 [h:device-bg-grants-survive-signout] Sign-out now clears the phone-access switches and grants (`1948f52`), but keeps the device id and token. Should it rotate them, or unregister the phone from the old server? Sign-out also does not tell the old Hermes that phone access is off, because the credentials are already gone by then.
+
 ## What the next round would have looked at
 
-- Round 5's deferred items: re-subscribing chats you navigated away from when they still run a turn after a reconnect; a deferred model pick later refused or held; Hermes 1.0 refusal reasons for edit, steer and stop (needs `error.data` kept in `RpcException`); the remaining `CanonicalWire` items (compress retry, stale compact usage, BMP refused on 1.0, attach before resume after a reconnect); subagent rows on reopen; a failed send kept only in memory; assist-sheet and subagent-page leftovers (`sm-b07`, `sm-b12`, `sm-b39`, `sm-b40`); two phone-voice controllers sharing TTS; the circled turn bypassing the voice controller (about 40 lines across ChatVoice, VoiceController and ChatViewModel).
-- 19 state-machine conversions still pending in `docs/state-machines.md`: `sm-w03` prompt lifecycle, `sm-w04` explicit 1.0 attachments, `sm-w05`/`sm-w06` assistant sheet phase and ScreenAsk delivery, `sm-w07`, `sm-w08`, `sm-w15`, `sm-w17` to `sm-w22`, `sm-w24` to `sm-w29`. Several of their bugs were already fixed directly; the conversions remain for developer and agent experience. `sm-w12` (device queue) is under needs decision.
-- A fresh audit of all seven lanes on the new code (rounds 3-5 did not audit), then low-severity findings, then tests for code still without them.
-- A release build and a phone smoke test of the whole branch, together with the still-pending 0.18.0 phone test.
+- Round 6 left: `sor:F7` (resume with omit_messages and read the transcript separately); `sm-b11`, `sm-b43`, `sm-b44` (assistant model applied versus attempted, conditional rename rollback, loss in the open's tail; these belong to sm-w08/sm-w26); `sm-b50`, `sm-b51`, `sm-b52` (ChatReducer fallback flag, restored status, failed echo turnStart; sm-w15); `sm-b03`, `sm-b49` (staged screen picture after a failed submit, dead `Input.Send` branch; sm-w04/sm-w03). Where the selection frame lands after a rotation (`sm-b10`) waits on the r2-states2-14 decision; only the crash was fixed.
+- 17 state-machine conversions still pending in `docs/state-machines.md`: `sm-w03`, `sm-w04`, `sm-w07`, `sm-w08`, `sm-w15`, `sm-w17` to `sm-w22`, `sm-w24` to `sm-w29`. `sm-w05` and `sm-w06` were done in round 6.
+- A fresh audit of all seven lanes on the new code (rounds 3-6 did not audit), then low-severity findings, then tests for code still without them.
+- A phone smoke test of 0.19.0, which also covers the 0.18.0 device assistant that was never run on a phone.
 
 ## Dropped by the verifiers
 

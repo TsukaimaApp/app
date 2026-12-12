@@ -230,7 +230,7 @@ every Android 10+ phone is 64-bit ARM.
 
 ## Docs
 
-- [`CHANGELOG.md`](CHANGELOG.md): changes per release. The current version is **0.18.0** (versionCode 41).
+- [`CHANGELOG.md`](CHANGELOG.md): changes per release. The current version is **0.19.0** (versionCode 42).
 - [`docs/protocol/README.md`](docs/protocol/README.md): auth, WebSocket RPC and REST endpoints.
 - [`docs/voice.md`](docs/voice.md): voice mode, live voice and the assistant slot in detail.
 - [`docs/building.md`](docs/building.md): release signing and the smoke test.
