@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import app.tsukaima.data.gateway.GatewaySession
 import app.tsukaima.data.gateway.PdfPagesUnavailable
+import app.tsukaima.data.gateway.RpcException
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -328,9 +329,24 @@ internal class ChatAttachments(
             val live = liveSession() ?: throw IOException("no chat session yet")
             val done = when (chip.kind) {
                 AttachmentKind.Image -> {
-                    val r = session.attachImage(live, base64, Attachments.imageFilename(info.name, info.mime))
-                    if (!r.attached) throw IOException(r.message ?: "not attached")
-                    chip.copy(status = AttachmentStatus.Ready, serverPath = r.path, liveSessionId = live)
+                    val filename = Attachments.imageFilename(info.name, info.mime)
+                    val r = try {
+                        session.attachImage(live, base64, filename)
+                    } catch (e: RpcException) {
+                        // Hermes 1.0's gateway stages only PNG, JPEG, GIF and WebP and refuses a BMP outright
+                        // (`invalid_params`; the old one took it), so a retry would fail forever.
+                        if (e.message != "invalid_params" || !filename.lowercase().endsWith(".bmp")) throw e
+                        null
+                    }
+                    if (r == null) {
+                        // Like a PDF there: the BMP goes into the workspace as a file, for the agent's own tools.
+                        val f = session.attachFile(live, Attachments.dataUrl("image/bmp", base64), filename)
+                        if (!f.attached || f.refText.isBlank()) throw IOException("not attached")
+                        chip.copy(kind = AttachmentKind.File, status = AttachmentStatus.Ready, serverPath = f.path, refText = f.refText)
+                    } else {
+                        if (!r.attached) throw IOException(r.message ?: "not attached")
+                        chip.copy(status = AttachmentStatus.Ready, serverPath = r.path, liveSessionId = live)
+                    }
                 }
                 AttachmentKind.Pdf -> {
                     val r = try {

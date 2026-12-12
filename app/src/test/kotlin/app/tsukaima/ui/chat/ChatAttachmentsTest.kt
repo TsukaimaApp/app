@@ -147,6 +147,51 @@ class ChatAttachmentsTest {
     }
 
     @Test
+    fun aBmpTheServerRefusesAsAnImageBecomesAFile() = runTest {
+        val h = Harness(this, live)
+        // Hermes 1.0's gateway stages no BMP: `image.attach_bytes` answers 4001 `invalid_params`.
+        h.transport.errors["image.attach_bytes"] = RpcException(4001, "invalid_params")
+        h.transport.results["file.attach"] = obj("""{"attached":true,"name":"scan.bmp","path":"/w/.hermes/attachments/scan.bmp","ref_text":"@file:.hermes/attachments/scan.bmp"}""")
+        val bmpBytes = byteArrayOf(0x42, 0x4d, 1, 2)
+
+        h.attachments.attach(listOf(File("scan", "image/bmp", bmpBytes)))
+        advanceUntilIdle()
+
+        assertEquals("scan.bmp", h.transport.last("image.attach_bytes")["filename"]!!.jsonPrimitive.content)
+        val params = h.transport.last("file.attach")
+        assertEquals("data:image/bmp;base64," + Base64.getEncoder().encodeToString(bmpBytes), params["data_url"]!!.jsonPrimitive.content)
+        assertEquals("scan.bmp", params["name"]!!.jsonPrimitive.content)
+        val chip = h.chips.single()
+        assertEquals(AttachmentKind.File, chip.kind)
+        assertEquals(AttachmentStatus.Ready, chip.status)
+        assertEquals("@file:.hermes/attachments/scan.bmp", chip.refText)
+        assertFalse("a workspace file is not queued for the turn", chip.queued)
+        assertTrue(h.toasts.isEmpty())
+    }
+
+    @Test
+    fun aBmpTheServerTakesStaysAQueuedImageAndOtherRefusalsStillFail() = runTest {
+        val h = Harness(this, live)
+        h.transport.results["image.attach_bytes"] = obj(imageAttached)
+        h.attachments.attach(listOf(File("old.bmp", "image/bmp", byteArrayOf(1))))
+        advanceUntilIdle()
+        assertEquals(AttachmentKind.Image, h.chips.single().kind)
+        assertEquals(AttachmentStatus.Ready, h.chips.single().status)
+
+        // Only a BMP's `invalid_params` falls back: a PNG refused, or a BMP refused for another reason, fails as before.
+        h.transport.errors["image.attach_bytes"] = RpcException(4001, "invalid_params")
+        h.attachments.attach(listOf(File("shot.png", "image/png", byteArrayOf(1))))
+        advanceUntilIdle()
+        h.transport.errors["image.attach_bytes"] = RpcException(4001, "storage_unavailable")
+        h.attachments.attach(listOf(File("scan.bmp", "image/bmp", byteArrayOf(1))))
+        advanceUntilIdle()
+
+        assertEquals(listOf(AttachmentStatus.Ready, AttachmentStatus.Failed, AttachmentStatus.Failed), h.chips.map { it.status })
+        assertEquals(0, h.transport.count("file.attach"))
+        assertEquals(listOf("Couldn’t attach shot.png: invalid_params", "Couldn’t attach scan.bmp: storage_unavailable"), h.toasts)
+    }
+
+    @Test
     fun pdfIsRoutedToPdfAttach() = runTest {
         val h = Harness(this, live)
         h.transport.results["pdf.attach"] = pdfResult(3)
