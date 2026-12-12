@@ -455,7 +455,11 @@ object ChatReducer {
         val p = ev.payload
         return afterTurnEnd(ev.type, p, when (ev.type) {
             "message.start" -> onMessageStart(s, ev.seq, flair)
-            "thinking.delta" -> s.copy(status = AgentStatus.Thinking(flair()))
+            // A blank delta is the server clearing its spinner (after tool.generating, after the first reply
+            // chunk): it never replaces Running or Replying, only re-flairs a Thinking status.
+            "thinking.delta" ->
+                if (p.string("text").isNullOrBlank() && s.status !is AgentStatus.Thinking) s
+                else s.copy(status = AgentStatus.Thinking(flair()))
             "reasoning.delta" -> {
                 val text = p.string("text").orEmpty()
                 val (withItem, current) = ensureStreamingAssistant(s, ev.seq)
@@ -511,9 +515,19 @@ object ChatReducer {
                 title = p.string("title") ?: s.title,
                 storedSessionId = p.string("session_id")?.takeIf { it.isNotBlank() } ?: s.storedSessionId,
             )
+            // Hermes 1.0 sends no `session.title`: a rename of this session (here or by another client) comes as this.
+            "session.updated" ->
+                if (p.string("operation") == "rename" && (p.string("session_id") ?: ev.sessionId) == ev.sessionId) {
+                    s.copy(title = p.string("title")?.takeIf { it.isNotBlank() } ?: s.title)
+                } else {
+                    s
+                }
             "request.cancel" -> {
                 val id = p.string("id") ?: return s
                 val card = s.items.firstOrNull { it.id == id && it.isRequest() } ?: return s
+                // Hermes 1.0 settles every answered request with `reason: resolved`, to the viewer that answered it
+                // too: the card the user answered here stays as the record (Sent, Declined, Approved).
+                if (p.string("reason") == "resolved" && card.isAnswered()) return s
                 val items = s.items - card
                 s.copy(items = items, status = statusAfterApproval(s.status, items, flair))
             }
@@ -728,13 +742,15 @@ object ChatReducer {
 
     /**
      * The `session.info` snapshot (event, or the `info` of `session.create` / `resume`): its token counters,
-     * reasoning effort and model. A lazy session's info has neither yet, which keeps what is known.
+     * reasoning effort, model and title (Hermes 1.0 names the auto-title here, not in `session.title`). A lazy
+     * session's info has none of them yet, which keeps what is known.
      */
     fun onSessionInfo(state: ChatState, info: JsonObject): ChatState {
         val effort = if ("reasoning_effort" in info) info.string("reasoning_effort").orEmpty() else state.reasoningEffort
         // After a fallback turn the snapshot names the fallback model; the session's own is restored at the next turn.
         val model = info.string("model")?.takeIf { it.isNotBlank() && !state.fallback } ?: state.model
-        return withUsage(state.copy(reasoningEffort = effort, model = model), info["usage"])
+        val title = info.string("title")?.takeIf { it.isNotBlank() } ?: state.title
+        return withUsage(state.copy(reasoningEffort = effort, model = model, title = title), info["usage"])
     }
 
     /**
@@ -1274,6 +1290,7 @@ object ChatReducer {
             answered = false,
             allowSession = allowSession,
             allowAlways = allowAlways,
+            description = req.params.string("description")?.takeIf { it.isNotBlank() },
         )
         val items = withoutEmptyBubble(state.items) + card
         return state.copy(items = items, status = statusFor(items) ?: AgentStatus.Approval)
@@ -1309,6 +1326,15 @@ object ChatReducer {
     /** A card the user answers: approval, clarify, masked prompt or connection operation. */
     private fun ChatItem.isRequest(): Boolean =
         this is ChatItem.Approval || this is ChatItem.Clarify || this is ChatItem.SecretPrompt || this is ChatItem.ConnectionRequest
+
+    /** A request card ([isRequest]) that is already answered, or settled for a connection operation. */
+    private fun ChatItem.isAnswered(): Boolean = when (this) {
+        is ChatItem.Approval -> answered
+        is ChatItem.Clarify -> answered
+        is ChatItem.SecretPrompt -> answered
+        is ChatItem.ConnectionRequest -> settled
+        else -> false
+    }
 
     /**
      * The streaming assistant item that new text may still flow into: the last streaming one,

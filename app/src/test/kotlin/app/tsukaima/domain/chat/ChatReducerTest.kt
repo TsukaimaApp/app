@@ -2197,4 +2197,88 @@ class ChatReducerTest {
 
         assertEquals(listOf("h-1", "a-2", "h-3"), ChatReducer.rebuild(history, before).map { it.id })
     }
+
+    // ---- Hermes 1.0: the title in session.info and session.updated (LER-7) ----------------------
+
+    @Test
+    fun aHermes10TitleComesFromSessionInfoAndARenameFromSessionUpdated() {
+        // The recorded 1.0 shapes (recorded-gateway-v1-turn.jsonl): the auto-title in session.info, a rename after.
+        val titled = live.feed(ev("session.info", """{"model":"m","title":"Use the terminal tool to run: echo…"}""", 1))
+        assertEquals("Use the terminal tool to run: echo…", titled.title)
+        assertEquals("a snapshot without a title keeps it", titled.title, titled.feed(ev("session.info", """{"running":false,"title":""}""", 2)).title)
+
+        val renamed = titled.feed(
+            ev("session.updated", """{"session_id":"$sid","revision":2,"operation":"rename","title":"probe renamed"}""", 3),
+        )
+        assertEquals("probe renamed", renamed.title)
+        val archived = renamed.feed(ev("session.updated", """{"session_id":"$sid","revision":3,"operation":"archive","archived":true}""", 4))
+        assertEquals("another operation changes no title", "probe renamed", archived.title)
+        val other = renamed.feed(ev("session.updated", """{"session_id":"other","operation":"rename","title":"Not ours"}""", 5))
+        assertEquals("a rename of another session changes no title", "probe renamed", other.title)
+
+        // The info of session.create / resume goes through the same path.
+        assertEquals("Kernel", ChatReducer.onSessionInfo(live, obj("""{"title":"Kernel"}""")).title)
+    }
+
+    // ---- a blank thinking.delta is the server clearing its spinner (LER-8) ----------------------
+
+    @Test
+    fun aBlankThinkingDeltaKeepsRunningAndReplying() {
+        val running = live.feed(ev("message.start", seq = 1), ev("tool.generating", """{"name":"terminal"}""", 2))
+        assertEquals(AgentStatus.Tool("shell command"), running.status)
+        assertEquals(AgentStatus.Tool("shell command"), running.feed(ev("thinking.delta", """{"text":""}""", 3)).status)
+
+        val replying = live.feed(ev("message.start", seq = 1), ev("message.delta", """{"text":"Hi"}""", 2))
+        assertEquals(AgentStatus.Replying, replying.feed(ev("thinking.delta", """{"text":""}""", 3)).status)
+        assertEquals(AgentStatus.Replying, replying.feed(ev("thinking.delta", seq = 3)).status)
+
+        assertEquals("a blank delta starts nothing", AgentStatus.Idle, live.feed(ev("thinking.delta", """{"text":" "}""")).status)
+        assertTrue(
+            "real thinking text still shows",
+            replying.feed(ev("thinking.delta", """{"text":"pondering"}""", 3)).status is AgentStatus.Thinking,
+        )
+    }
+
+    // ---- request.cancel {reason: resolved} keeps the card the user answered (pr:F5) --------------
+
+    @Test
+    fun aResolvedRequestCancelKeepsAnAnsweredCardAndAnyOtherCancelStillRemovesIt() {
+        val waiting = live.feed(
+            approvalRequest,
+            prompt("srq-u", "sudo", """"command":"sudo apt update""""),
+            clarifyRequest("srq-q"),
+        )
+        val answered = ChatReducer.onClarifyAnswered(
+            ChatReducer.onSecretAnswered(ChatReducer.onApprovalAnswered(waiting, "srq-1", flair), "srq-u", declined = false, flair),
+            "srq-q", mapOf("q1" to "a"), flair,
+        )
+        for (id in listOf("srq-1", "srq-u", "srq-q")) {
+            val resolved = answered.feed(ev("request.cancel", """{"id":"$id","method":"x","reason":"resolved"}"""))
+            assertEquals(id, answered, resolved)
+            val refused = answered.feed(ev("request.cancel", """{"id":"$id","reason":"refused"}"""))
+            assertTrue(id, refused.items.none { it.id == id })
+        }
+
+        // Resolved by another client before this one answered: the card still goes.
+        val elsewhere = waiting.feed(ev("request.cancel", """{"id":"srq-u","reason":"resolved"}"""))
+        assertTrue(elsewhere.items.none { it.id == "srq-u" })
+    }
+
+    // ---- the approval description (pr:F6) -------------------------------------------------------
+
+    @Test
+    fun anApprovalCardKeepsTheDescriptionHermesGives() {
+        val withReason = live.feed(
+            Frame.ServerRequest(
+                "srq-d", "approval",
+                obj("""{"session_id":"$sid","request_id":"r","command":"rm -rf /","description":"recursive delete"}"""),
+            ),
+        ).items.single() as ChatItem.Approval
+        assertEquals("recursive delete", withReason.description)
+
+        val blank = live.feed(
+            Frame.ServerRequest("srq-e", "approval", obj("""{"session_id":"$sid","request_id":"r","description":"  "}""")),
+        ).items.single() as ChatItem.Approval
+        assertNull(blank.description)
+    }
 }

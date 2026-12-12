@@ -97,6 +97,7 @@ internal fun decisionLabel(choice: ApprovalChoice?): String = when (choice) {
  * [onApproveFor]. [decision] is the choice sent once [ChatItem.Approval.answered] is true (the domain item only
  * records that it was answered); null shows a neutral "Answered". When not [answerable] (the app has no id that
  * binds the answer to this request) every button is disabled and the card points to the dashboard.
+ * [ChatItem.Approval.description], when the request gives one, shows as one line above the command.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -119,6 +120,17 @@ fun ApprovalCard(
             color = colors.ink3,
             modifier = Modifier.padding(bottom = 6.dp),
         )
+        // Why Hermes asks (agent-influenced text, so one line only: the command below is what gets approved).
+        item.description?.let { reason ->
+            Text(
+                text = reason,
+                style = TsukaimaType.caption,
+                color = colors.ink2,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(bottom = 6.dp),
+            )
+        }
         val revealed = remember(item.command) { CommandText.reveal(item.command) }
         var expanded by rememberSaveable(item.id) { mutableStateOf(false) }
         // null = not measured yet; fail closed so Approve is never live before the layout is known.
@@ -243,7 +255,10 @@ private fun sample(answered: Boolean) = ChatItem.Approval(
 @Composable
 private fun ApprovalPreview(dark: Boolean) = PreviewPage(dark) {
     ApprovalCard(sample(false), {}, {})
-    ApprovalCard(sample(false).copy(id = "srq-2", command = "rm -r /tmp/x", allowSession = true, allowAlways = true), {}, {})
+    ApprovalCard(
+        sample(false).copy(id = "srq-2", command = "rm -r /tmp/x", allowSession = true, allowAlways = true, description = "recursive delete"),
+        {}, {},
+    )
     ApprovalCard(sample(true), {}, {}, decision = ApprovalChoice.session)
     ApprovalCard(sample(false).copy(id = "pending-", requestId = "", command = "reboot"), {}, {}, answerable = false)
 }

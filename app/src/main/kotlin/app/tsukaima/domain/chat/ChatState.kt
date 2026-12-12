@@ -114,6 +114,8 @@ sealed interface ChatItem {
     /**
      * An `approval` server request; [id] is the server-request id (`srq-…`) to answer. [allowSession] and
      * [allowAlways] say whether the server offers the `session` / `always` scopes besides `once` and `deny`.
+     * [description] is why Hermes asks (the request's `description`, e.g. "dangerous command" or a protected file);
+     * null when the request gives none. On Hermes 1.0 it is often all there is besides the command (no `tool_name`).
      */
     data class Approval(
         override val id: String,
@@ -123,6 +125,7 @@ sealed interface ChatItem {
         val answered: Boolean,
         val allowSession: Boolean = false,
         val allowAlways: Boolean = false,
+        val description: String? = null,
     ) : ChatItem
 
     /**
