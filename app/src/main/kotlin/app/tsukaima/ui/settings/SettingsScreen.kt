@@ -161,6 +161,8 @@ class SettingsActions(
     val onDismissCrash: () -> Unit = {},
     val onAskSignOut: (Boolean) -> Unit = {},
     val onSignOut: () -> Unit = {},
+    /** "Retry" under a server-backed section that couldn't load. */
+    val onRetryRemote: () -> Unit = {},
 )
 
 @Composable
@@ -265,6 +267,7 @@ fun SettingsScreen(
             onDismissCrash = vm::dismissCrash,
             onAskSignOut = vm::askSignOut,
             onSignOut = vm::signOut,
+            onRetryRemote = vm::retryRemote,
         ),
         modifier = modifier,
     )
@@ -421,11 +424,12 @@ internal fun settingsSummary(page: SettingsPage, s: SettingsUiState): String = w
         }
     }
     SettingsPage.Model -> s.model ?: "Not chosen"
-    SettingsPage.Skills -> countOn(s.skills.size, s.skills.count { it.enabled == true })
-    SettingsPage.Toolsets -> countOn(s.toolsets.size, s.toolsets.count { it.enabled == true })
+    SettingsPage.Skills -> countOn(s.skillsLoad, s.skills.size, s.skills.count { it.enabled == true })
+    SettingsPage.Toolsets -> countOn(s.toolsetsLoad, s.toolsets.size, s.toolsets.count { it.enabled == true })
     SettingsPage.Pairing -> when {
         s.pendingPairing.isNotEmpty() -> "${s.pendingPairing.size} waiting for approval"
         s.approvedPairing.isNotEmpty() -> "${s.approvedPairing.size} paired"
+        s.pairingLoad == RemoteLoad.Failed -> COULD_NOT_LOAD.removeSuffix(".")
         else -> "No paired accounts"
     }
     SettingsPage.Notifications -> {
@@ -536,7 +540,35 @@ private fun AssistModelSheet(visible: Boolean, state: SettingsUiState, actions: 
     }
 }
 
-private fun countOn(total: Int, on: Int) = if (total == 0) "Loads once you are signed in" else "$on of $total on"
+/** A list's summary: "2 of 5 on", or with nothing in it whether it failed, loaded empty or is not loaded yet. */
+private fun countOn(load: RemoteLoad, total: Int, on: Int) = when {
+    total > 0 -> "$on of $total on"
+    load == RemoteLoad.Failed -> COULD_NOT_LOAD.removeSuffix(".")
+    load == RemoteLoad.Loaded -> NOTHING_YET.removeSuffix(".")
+    else -> "Loads once you are signed in"
+}
+
+private const val COULD_NOT_LOAD = "Couldn't load."
+private const val NOTHING_YET = "Nothing here yet."
+
+/**
+ * What a server-backed section shows in place of its rows ([RemoteLoad]): "Couldn't load." with Retry when its load
+ * failed, "Nothing here yet." when it loaded empty, [notLoaded] (if any) before it has loaded. True when [empty] is
+ * false: the caller then shows its rows.
+ */
+@Composable
+private fun RemoteSectionState(load: RemoteLoad, empty: Boolean, notLoaded: String?, onRetry: () -> Unit): Boolean {
+    when {
+        !empty -> return true
+        load == RemoteLoad.Failed -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Caption(COULD_NOT_LOAD)
+            GhostButton("Retry", onRetry, size = ButtonSize.Sm)
+        }
+        load == RemoteLoad.Loaded -> Caption(NOTHING_YET)
+        notLoaded != null -> Caption(notLoaded)
+    }
+    return false
+}
 
 /** The list of pages: two groups, a row each with its summary; [selected] is the page open beside it. */
 @Composable
@@ -559,6 +591,7 @@ private fun SettingsHub(state: SettingsUiState, selected: SettingsPage?, onOpen:
                     leading = page.icon,
                     trailing = { Chevron() },
                     onClick = { onOpen(page) },
+                    selected = page == selected,
                     modifier = Modifier
                         .background(if (page == selected) colors.accentSelected else Color.Transparent, TsukaimaShapes.row)
                         .then(if (page == selected) Modifier.semantics { this.selected = true } else Modifier),
@@ -655,9 +688,7 @@ private fun SettingsPageBody(
             }
             SettingsPage.Model -> {
             Section(null) {
-                if (state.models.isEmpty()) {
-                    Caption(state.model ?: "Models load once you are signed in.")
-                } else {
+                if (RemoteSectionState(state.modelsLoad, state.models.isEmpty(), state.model ?: "Models load once you are signed in.", actions.onRetryRemote)) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         state.models.forEach { (provider, model) ->
                             Chip(model, onClick = { actions.onModel(provider, model) }, selected = state.model == model)
@@ -666,9 +697,10 @@ private fun SettingsPageBody(
                 }
             }
             }
-            SettingsPage.Skills -> SkillsPage(state.skills, actions.onSkill)
+            SettingsPage.Skills -> SkillsPage(state.skills, state.skillsLoad, actions.onSkill, actions.onRetryRemote)
             SettingsPage.Toolsets -> {
             Section(null, hint = "Applies to new sessions. Provider keys and setup stay in the dashboard.") {
+                RemoteSectionState(state.toolsetsLoad, state.toolsets.isEmpty(), "Loads once you are signed in.", actions.onRetryRemote)
                 Column {
                     state.toolsets.forEach { tool ->
                         val on = tool.enabled == true
@@ -688,7 +720,7 @@ private fun SettingsPageBody(
                 state.pendingPairing.forEach { p ->
                     PairingCard(p.platform, p.who, p.userId, onApprove = { actions.onApprove(p) })
                 }
-                if (state.approvedPairing.isEmpty() && state.pendingPairing.isEmpty()) Caption("No paired accounts.")
+                RemoteSectionState(state.pairingLoad, state.approvedPairing.isEmpty() && state.pendingPairing.isEmpty(), "Loads once you are signed in.", actions.onRetryRemote)
                 Column {
                     state.approvedPairing.forEach { p ->
                         TsukaimaRow(
@@ -945,17 +977,14 @@ internal fun skillGroups(skills: List<SkillDto>, query: String, filter: SkillFil
 
 /** Skills with a search field and All / On / Off, grouped: a hundred switches are found, not scrolled through. */
 @Composable
-private fun SkillsPage(skills: List<SkillDto>, onSkill: (String, Boolean) -> Unit) {
+private fun SkillsPage(skills: List<SkillDto>, load: RemoteLoad, onSkill: (String, Boolean) -> Unit, onRetry: () -> Unit) {
     val colors = MaterialTheme.tsukaima
     var query by rememberSaveable { mutableStateOf("") }
     var filter by rememberSaveable { mutableStateOf(SkillFilter.All) }
     val on = skills.count { it.enabled == true }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Caption("Toggle only. Installing new skills is a desktop task.")
-        if (skills.isEmpty()) {
-            Caption("Skills load once you are signed in.")
-            return@Column
-        }
+        if (!RemoteSectionState(load, skills.isEmpty(), "Skills load once you are signed in.", onRetry)) return@Column
         TsukaimaTextField(query, { query = it }, placeholder = "Search ${skills.size} skills")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip("All ${skills.size}", onClick = { filter = SkillFilter.All }, selected = filter == SkillFilter.All)

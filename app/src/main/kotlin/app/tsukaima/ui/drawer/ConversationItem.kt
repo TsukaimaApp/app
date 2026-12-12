@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -38,9 +39,13 @@ import app.tsukaima.ui.theme.tsukaima
 
 /**
  * Drawer row (`ConversationItem.jsx`): 44dp min, 10×12dp padding, 12dp radius, ui 14sp title with an optional
- * leading 20dp [icon] and trailing caption [meta]. [selected] fills it with `accentSelected` (ink text) and
- * suppresses the press wash. [onLongClick] fires after 480 ms; a long press does not also click. [active] puts an
- * accent dot before the meta: the server saw activity in the session in the last minutes.
+ * leading 20dp [icon] and trailing caption [meta]. [selected] fills it with `accentSelected` (ink1 text, the meta
+ * too: ink3 on that fill fails contrast) and suppresses the press wash. [onLongClick] fires after 480 ms; a long
+ * press does not also click. [active] puts an accent dot before the meta: the server saw activity in the session in
+ * the last minutes.
+ *
+ * The fill stays 44dp tall, but the row takes 48dp of room ([minimumInteractiveComponentSize]) so its touch area
+ * meets Android's 48dp minimum without overlapping the next row's.
  */
 @Composable
 fun ConversationItem(
@@ -60,6 +65,7 @@ fun ConversationItem(
         Row(
             modifier = modifier
                 .fillMaxWidth()
+                .minimumInteractiveComponentSize()
                 .defaultMinSize(minHeight = 44.dp)
                 .clip(shape)
                 .then(if (selected) Modifier.background(colors.accentSelected) else Modifier.pressWash(source, shape))
@@ -97,7 +103,7 @@ fun ConversationItem(
                 )
             }
             if (!meta.isNullOrEmpty()) {
-                Text(meta, style = TsukaimaType.caption, color = colors.ink3, maxLines = 1)
+                Text(meta, style = TsukaimaType.caption, color = if (selected) colors.ink1 else colors.ink3, maxLines = 1)
             }
         }
     }

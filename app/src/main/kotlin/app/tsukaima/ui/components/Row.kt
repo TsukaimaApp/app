@@ -44,6 +44,9 @@ import app.tsukaima.ui.theme.tsukaima
  * `Role.Switch` toggle for accessibility services, read as its title with the on/off state, and [onClick]
  * flips it. The trailing slot is cleared from the semantics tree so TalkBack does not stop on the switch a
  * second time; it still takes touches.
+ *
+ * A [selected] row (the open page beside the Settings list, whose caller fills it with `accentSelected`) draws its
+ * subtitle in ink1 like its title: ink3 on that fill fails contrast.
  */
 @Composable
 fun TsukaimaRow(
@@ -57,6 +60,7 @@ fun TsukaimaRow(
     onLongClick: (() -> Unit)? = null,
     danger: Boolean = false,
     checked: Boolean? = null,
+    selected: Boolean = false,
 ) {
     val colors = MaterialTheme.tsukaima
     val shape = TsukaimaShapes.row
@@ -114,7 +118,7 @@ fun TsukaimaRow(
                     Text(
                         subtitle,
                         style = TsukaimaType.caption,
-                        color = colors.ink3,
+                        color = if (selected) colors.ink1 else colors.ink3,
                         maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis,
                     )

@@ -952,6 +952,79 @@ class SettingsViewModelTest {
         assertEquals(2, skillCalls.get())
     }
 
+    // ---- D8: not loaded, failed and empty are three states ----------------------------------------------------
+
+    @Test
+    fun aServerBackedSectionTellsNotLoadedFailedAndLoadedEmptyApart() = runBlocking<Unit> {
+        assertEquals(RemoteLoad.NotLoaded, vm().state.value.skillsLoad)
+
+        routes["/api/skills"] = { MockResponse.Builder().code(503).build() }
+        routes["/api/tools/toolsets"] = { json("[]") }
+        signedInStore()
+        val vm = vm()
+
+        val s = vm.await { it.skillsLoad != RemoteLoad.NotLoaded && it.toolsetsLoad != RemoteLoad.NotLoaded }
+        assertEquals(RemoteLoad.Failed, s.skillsLoad)
+        assertEquals(RemoteLoad.Loaded, s.toolsetsLoad)
+        assertTrue(s.skills.isEmpty() && s.toolsets.isEmpty())
+    }
+
+    @Test
+    fun retryLoadsASectionThatCouldNotLoad() = runBlocking<Unit> {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        routes["/api/skills"] = {
+            if (calls.getAndIncrement() == 0) MockResponse.Builder().code(503).build()
+            else json("""[{"name":"airtable","enabled":true}]""")
+        }
+        signedInStore()
+        val vm = vm()
+        vm.await { it.skillsLoad == RemoteLoad.Failed }
+
+        vm.retryRemote()
+
+        val s = vm.await { it.skillsLoad == RemoteLoad.Loaded }
+        assertEquals(listOf("airtable"), s.skills.map { it.name })
+    }
+
+    @Test
+    fun aFailedReloadKeepsASectionThatHadLoadedAndItsRows() = runBlocking<Unit> {
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        routes["/api/skills"] = {
+            if (calls.getAndIncrement() == 0) json("""[{"name":"airtable","enabled":true}]""")
+            else MockResponse.Builder().code(503).build()
+        }
+        signedInStore()
+        val vm = vm()
+        vm.await { it.skillsLoad == RemoteLoad.Loaded }
+
+        vm.retryRemote()
+        withTimeout(STORE_TIMEOUT_MS) { while (calls.get() < 2) kotlinx.coroutines.delay(10) }
+        kotlinx.coroutines.delay(100)
+
+        assertEquals(RemoteLoad.Loaded, vm.state.value.skillsLoad)
+        assertEquals(listOf("airtable"), vm.state.value.skills.map { it.name })
+    }
+
+    @Test
+    fun aNewProfileStartsItsSectionsAsNotLoaded() = runBlocking<Unit> {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        routes["/api/skills"] = {
+            if (calls.getAndIncrement() > 0) gate.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            json("[]")
+        }
+        signedInStore()
+        val vm = vm()
+        vm.await { it.skillsLoad == RemoteLoad.Loaded }
+        try {
+            vm.setProfile("research")
+            assertEquals(RemoteLoad.NotLoaded, vm.state.value.skillsLoad)
+        } finally {
+            gate.countDown()
+        }
+        vm.await { it.skillsLoad == RemoteLoad.Loaded }
+    }
+
     @Test
     fun notificationTogglesPersist() = runBlocking<Unit> {
         store.update { it.copy(theme = ThemeMode.Dark) }

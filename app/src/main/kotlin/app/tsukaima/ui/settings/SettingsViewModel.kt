@@ -66,6 +66,17 @@ data class PairingEntry(
 )
 
 /**
+ * Where a Settings section that Hermes fills (Model, Skills, Toolsets, Pairing) stands, so the page can tell three
+ * cases apart that an empty list alone cannot: not loaded yet (signed out, a new profile, the first load still
+ * running), the load failed ("Couldn't load." with Retry), and loaded but empty ("Nothing here yet."). A reload that
+ * fails over a section that had loaded keeps [Loaded] and its rows.
+ */
+enum class RemoteLoad { NotLoaded, Failed, Loaded }
+
+/** [RemoteLoad.Failed] after a failed load, unless an earlier load filled the section: its rows stay. */
+private fun RemoteLoad.afterFailure() = if (this == RemoteLoad.Loaded) this else RemoteLoad.Failed
+
+/**
  * Everything the Settings screen shows. [serverUrl], [username] and [password] are the form's current
  * input; [storedUrl] is what the app is actually signed in to. [password] is never filled from storage:
  * [passwordSaved] only says one exists.
@@ -92,6 +103,11 @@ data class SettingsUiState(
     val pendingPairing: List<PairingEntry> = emptyList(),
     val approvedPairing: List<PairingEntry> = emptyList(),
     val usage: String? = null,
+    /** How the last load of [models], [skills], [toolsets] and the pairing lists went; see [RemoteLoad]. */
+    val modelsLoad: RemoteLoad = RemoteLoad.NotLoaded,
+    val skillsLoad: RemoteLoad = RemoteLoad.NotLoaded,
+    val toolsetsLoad: RemoteLoad = RemoteLoad.NotLoaded,
+    val pairingLoad: RemoteLoad = RemoteLoad.NotLoaded,
     val theme: ThemeMode = ThemeMode.System,
     val materialYou: Boolean = false,
     val simulateOffline: Boolean = false,
@@ -256,14 +272,7 @@ class SettingsViewModel(
         // Hermes came back (unreachable -> reachable): the server-backed pages reload, since a load made while it was
         // unreachable kept every list empty. The load waits for a profile write in flight, as [setProfile]'s does.
         viewModelScope.launch {
-            connection.hermes.map { it.reachable }.distinctUntilChanged().drop(1).filter { it }.collect {
-                val s = _state.value
-                if (s.passwordSaved && s.storedUrl.isNotEmpty() && !s.signingOut) {
-                    loadJob?.cancel()
-                    val write = profileWrite
-                    loadJob = viewModelScope.launch { write?.join(); loadRemote() }
-                }
-            }
+            connection.hermes.map { it.reachable }.distinctUntilChanged().drop(1).filter { it }.collect { retryRemote() }
         }
     }
 
@@ -399,15 +408,42 @@ class SettingsViewModel(
         loadJob = viewModelScope.launch { loadRemote() }
     }
 
-    /** Loads profiles, models, skills, toolsets, pairing and usage. A failed piece keeps its previous value. */
+    /**
+     * A section's "Retry", and Hermes becoming reachable again: loads every server-backed section again while
+     * signed in, cancelling a load in flight but waiting for a profile write in flight (as [setProfile]'s load does).
+     */
+    fun retryRemote() {
+        val s = _state.value
+        if (!s.passwordSaved || s.storedUrl.isEmpty() || s.signingOut) return
+        loadJob?.cancel()
+        val write = profileWrite
+        loadJob = viewModelScope.launch { write?.join(); loadRemote() }
+    }
+
+    /**
+     * Loads profiles, models, skills, toolsets, pairing and usage. A failed piece keeps its previous value; a section
+     * that never loaded is marked [RemoteLoad.Failed].
+     */
     suspend fun loadRemote() {
         coroutineScope {
             listOf(
                 async { repo.profiles().onSuccess { p -> _state.update { it.copy(profiles = p.profiles) } } },
-                async { repo.modelOptions().onSuccess(::applyModels) },
-                async { repo.skills().onSuccess { v -> _state.update { it.copy(skills = v) } } },
-                async { repo.toolsets().onSuccess { v -> _state.update { it.copy(toolsets = v) } } },
-                async { repo.pairing().onSuccess(::applyPairing) },
+                async {
+                    repo.modelOptions().onSuccess(::applyModels)
+                        .onFailure { _state.update { it.copy(modelsLoad = it.modelsLoad.afterFailure()) } }
+                },
+                async {
+                    repo.skills().onSuccess { v -> _state.update { it.copy(skills = v, skillsLoad = RemoteLoad.Loaded) } }
+                        .onFailure { _state.update { it.copy(skillsLoad = it.skillsLoad.afterFailure()) } }
+                },
+                async {
+                    repo.toolsets().onSuccess { v -> _state.update { it.copy(toolsets = v, toolsetsLoad = RemoteLoad.Loaded) } }
+                        .onFailure { _state.update { it.copy(toolsetsLoad = it.toolsetsLoad.afterFailure()) } }
+                },
+                async {
+                    repo.pairing().onSuccess(::applyPairing)
+                        .onFailure { _state.update { it.copy(pairingLoad = it.pairingLoad.afterFailure()) } }
+                },
                 async { repo.usage(30).onSuccess { u -> _state.update { it.copy(usage = usageSummary(u.totals)) } } },
             ).awaitAll()
         }
@@ -418,7 +454,7 @@ class SettingsViewModel(
         val models = provider?.let { slug ->
             o.providers.firstOrNull { it.slug == slug }?.models.orEmpty().map { slug to it }
         }.orEmpty()
-        _state.update { it.copy(models = models, model = it.model ?: o.model) }
+        _state.update { it.copy(models = models, model = it.model ?: o.model, modelsLoad = RemoteLoad.Loaded) }
     }
 
     private fun applyPairing(p: PairingDto) {
@@ -427,6 +463,7 @@ class SettingsViewModel(
                 pairing = p,
                 pendingPairing = p.pending.mapNotNull(::pairingEntry),
                 approvedPairing = p.approved.mapNotNull(::pairingEntry),
+                pairingLoad = RemoteLoad.Loaded,
             )
         }
     }
@@ -439,6 +476,8 @@ class SettingsViewModel(
                 profile = name,
                 skills = emptyList(), toolsets = emptyList(), models = emptyList(), model = null,
                 pairing = null, pendingPairing = emptyList(), approvedPairing = emptyList(), usage = null,
+                modelsLoad = RemoteLoad.NotLoaded, skillsLoad = RemoteLoad.NotLoaded,
+                toolsetsLoad = RemoteLoad.NotLoaded, pairingLoad = RemoteLoad.NotLoaded,
             )
         }
         // The API reads the profile from settings, so the load waits for the write; but the write is its own
