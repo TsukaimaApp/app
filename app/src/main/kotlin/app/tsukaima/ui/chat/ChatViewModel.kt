@@ -222,7 +222,12 @@ class ChatViewModel(
     private fun launch(block: suspend () -> Unit) = viewModelScope.launch(dispatcher) { block() }
 
     init {
-        storedSessionId?.let(backend::takeDraft)?.let { draft -> _state.update { it.copy(input = draft) } }
+        storedSessionId?.let(backend::takeDraft)?.let { draft ->
+            _state.update { it.copy(input = draft) }
+            // A branch's message ([branch]): the draft saver skips the composer's first value, so it is kept here,
+            // or leaving the branch before changing it would lose it.
+            if (sharing) offline.saveDraft(draft)
+        }
         if (sharing) {
             _state.update { it.copy(offlineSendMinutes = backend.settings.value?.offlineSendMinutes ?: it.offlineSendMinutes) }
             startOffline()
@@ -273,6 +278,8 @@ class ChatViewModel(
             // Lets notifications open the stored session that asked, knowing only its live id.
             _state.map { it.chat.liveSessionId to it.chat.storedSessionId }.distinctUntilChanged().collect { (live, stored) ->
                 if (live != null) {
+                    // Also when the circled part stopped waiting for the session ([sendScreenPart]) or a newer one went at once.
+                    _state.update { if (it.assistNote == STILL_CONNECTING) it.copy(assistNote = null) else it }
                     backend.bindSession(live, stored)
                     attachments.onLiveSession(live)
                 }
@@ -429,6 +436,9 @@ class ChatViewModel(
      * NewChat share when this is a new chat created while the share was already waiting ([shareAtStart]): a new chat
      * on screen when the user shared is resumed before the app navigates to the chat opened for the share, and would
      * otherwise take it and then be replaced.
+     *
+     * Without Hermes a share with files is not taken (they could not be uploaded, and the share would be gone): it
+     * waits, and is taken once Hermes is back ([shareWait]).
      */
     fun takePendingShare() {
         if (!sharing) return
@@ -437,8 +447,21 @@ class ChatViewModel(
             ShareTarget.NewChat -> storedSessionId == null && content === shareAtStart
             ShareTarget.LastChat -> content.sessionId != null && content.sessionId == storedSessionId
         }
-        if (mine && backend.takeShare(content)) attachShared(content)
+        if (!mine) return
+        if (content.files.isNotEmpty() && _state.value.offline) {
+            if (shareWait?.isActive != true) backend.toast("The shared files go in once Hermes is reachable")
+            shareWait?.cancel()
+            shareWait = launch {
+                _state.first { !it.offline }
+                takePendingShare()
+            }
+            return
+        }
+        if (backend.takeShare(content)) attachShared(content)
     }
+
+    /** A share of this chat's waiting for Hermes ([takePendingShare]). */
+    private var shareWait: Job? = null
 
     /**
      * A share taken off [ChatBackend.pendingShare]: its text goes into the composer (after a blank line when there
@@ -647,11 +670,11 @@ class ChatViewModel(
         if (live != null && !stop) {
             return startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
         }
-        if (live == null) _state.update { it.copy(assistNote = "Still connecting to Hermes") }
+        if (live == null) _state.update { it.copy(assistNote = STILL_CONNECTING) }
         if (stop && !chat.stopRequested) interrupt() // an earlier correction may have stopped it already
         screenPartJob = launch {
             val bound = live ?: liveSession() ?: return@launch
-            if (live == null) _state.update { if (it.assistNote == "Still connecting to Hermes") it.copy(assistNote = null) else it }
+            if (live == null) _state.update { if (it.assistNote == STILL_CONNECTING) it.copy(assistNote = null) else it }
             if (stop) withTimeoutOrNull(SCREEN_INTERRUPT_MS) { _state.first { !it.status.turnLive } }
             startTurn(bound, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
         }
@@ -667,6 +690,7 @@ class ChatViewModel(
             val base64 = withContext(io) { java.util.Base64.getEncoder().encodeToString(bytes) }
             val r = session.attachImage(live, base64, SCREEN_NAME)
             if (!r.attached) throw java.io.IOException(r.message ?: "not attached")
+            _state.update { if (it.assistNote == PICTURE_FAILED) it.copy(assistNote = null) else it } // an earlier one's
             PendingAttachment(
                 "screen-${++userCounter}", SCREEN_NAME, AttachmentKind.Image, bytes.size.toLong(), AttachmentStatus.Ready,
                 serverPath = r.path, liveSessionId = live,
@@ -674,7 +698,7 @@ class ChatViewModel(
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
-            _state.update { it.copy(assistNote = "Couldn’t send the picture of the screen") }
+            _state.update { it.copy(assistNote = PICTURE_FAILED) }
             null
         }
 
@@ -1507,6 +1531,10 @@ class ChatViewModel(
 
         /** The picture's name in the chat. */
         const val SCREEN_NAME = "screen.jpg"
+
+        /** The sheet's notes ([ChatUiState.assistNote]): a part circled before the session, a picture not uploaded. */
+        const val STILL_CONNECTING = "Still connecting to Hermes"
+        const val PICTURE_FAILED = "Couldn’t send the picture of the screen"
 
         /** `prompt.submit` status of a send the server holds until the live turn ends. */
         const val QUEUED = "queued"

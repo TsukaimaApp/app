@@ -178,6 +178,27 @@ class ChatViewModelShareTest {
     }
 
     @Test
+    fun aShareWithFilesTakenWithoutHermesWaitsAndGoesInOnceItIsBack() = runTest(dispatcher) {
+        val b = backend().apply { hermes.value = HermesState(reachable = false) }
+        val file = sharedFile()
+        val share = SharedContent("hello", listOf(file), ShareTarget.NewChat, sessionId = null)
+        b.pendingShare.value = share
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.takePendingShare()
+        advanceUntilIdle()
+        assertSame("not consumed while its files cannot be uploaded", share, b.pendingShare.value)
+        assertTrue(vm.state.value.attachments.isEmpty())
+        assertTrue(b.deleted.isEmpty())
+
+        b.hermes.value = HermesState()
+        advanceUntilIdle()
+        assertEquals("hello", vm.state.value.input)
+        assertEquals("notes.txt", vm.state.value.attachments.single().name)
+        assertNull(b.pendingShare.value)
+    }
+
+    @Test
     fun shareForAnotherChatIsLeftAlone() = runTest(dispatcher) {
         val b = backend(stored = "s-mine")
         val share = SharedContent("hello", listOf(sharedFile()), ShareTarget.LastChat, sessionId = "s-other")

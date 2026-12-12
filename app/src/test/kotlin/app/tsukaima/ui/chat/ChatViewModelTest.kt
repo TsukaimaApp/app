@@ -1938,6 +1938,19 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun aBranchsMessageWaitingInTheComposerIsKeptEvenIfLeftUnchanged() = runTest(dispatcher) {
+        val b = backend().apply {
+            transport.on("session.resume", obj(resumeJson))
+            putDraft(stored, "the message to change") // what [ChatViewModel.branch] leaves for the new chat
+        }
+        val vm = vm(b, stored)
+        advanceUntilIdle()
+        assertEquals("the message to change", vm.state.value.input)
+        // Leaving the branch before typing must not lose it: the next open reads it from the phone.
+        assertEquals("the message to change", b.store.savedDrafts[stored])
+    }
+
+    @Test
     fun aMessageSentOfflineInANewChatShowsAsWaitingInsteadOfThePicker() = runTest(dispatcher) {
         virtualClock()
         val b = backend().apply {
@@ -2185,6 +2198,42 @@ class ChatViewModelTest {
         assertEquals(1, b.transport.methods().count { it == "prompt.submit" })
         assertEquals(live, b.transport.last("prompt.submit")["session_id"]!!.jsonPrimitive.content)
         assertEquals(listOf("screen.jpg"), vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single().attachments)
+    }
+
+    @Test
+    fun theConnectingNoteGoesOnceTheSessionOpensEvenAfterThePartStoppedWaiting() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val b = backend().apply {
+            cannedAttach()
+            transport.gateNext["session.create"] = gate
+        }
+        val vm = vm(b)
+        runCurrent()
+        vm.sendScreenPart(png, interruptRunning = false)
+        advanceTimeBy(31_000) // the part's wait for the session runs out
+        runCurrent()
+        assertEquals("Still connecting to Hermes", vm.state.value.assistNote)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(live, vm.state.value.chat.liveSessionId)
+        assertNull(vm.state.value.assistNote)
+    }
+
+    @Test
+    fun thePictureNoteGoesOnceALaterPictureIsUploaded() = runTest(dispatcher) {
+        val b = backend().apply { cannedAttach() }
+        b.transport.crashing += "image.attach_bytes"
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.sendScreenPart(png, interruptRunning = false)
+        advanceUntilIdle()
+        assertEquals("Couldn’t send the picture of the screen", vm.state.value.assistNote)
+
+        b.transport.crashing -= "image.attach_bytes"
+        vm.sendScreenPart(png, interruptRunning = false)
+        advanceUntilIdle()
+        assertNull(vm.state.value.assistNote)
     }
 
     @Test
