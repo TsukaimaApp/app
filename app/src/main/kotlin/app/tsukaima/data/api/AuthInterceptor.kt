@@ -41,6 +41,7 @@ class AuthInterceptor(
 
         val usedToken = stored.accessToken
         val first = chain.proceed(request.withBearer(usedToken))
+        if (first.code != 401) keepRotatedCookies(first, usedToken)
         if (first.code != 401 || request.tag(NoReLogin::class.java) != null) return first
         val configured = settings().serverUrl.toHttpUrlOrNull()
         if (configured == null || !sameOrigin(configured, origin)) return first // origin is mid-switch: no replay
@@ -52,7 +53,41 @@ class AuthInterceptor(
             retry.close()
             throw AuthException()
         }
+        keepRotatedCookies(retry, token)
         return retry
+    }
+
+    /**
+     * Folds cookies the server rotated on [response] into the stored [COOKIE_CREDENTIAL] that [sentToken] was.
+     *
+     * A Hermes 1.0 gateway's Webapp refreshes an expired session cookie server-side from the refresh cookie and sends
+     * the new pair back as `Set-Cookie` (Hermes `gated_auth_middleware`, `_serve_refreshed`). Replaying the login's
+     * cookies unchanged would make every request after the access cookie's 12 h lifetime another refresh, each with
+     * an audit-log record, so the new values replace the stored ones. Only names already in the credential are
+     * updated, and deletions (an empty value or `Max-Age=0`) are ignored: a dead session shows up as a 401 and goes
+     * through the re-login. The write happens under the re-login lock and only while the stored credential is still
+     * the one sent, so a re-login, a sign-out or another request's rotation that got there first is never undone.
+     */
+    private fun keepRotatedCookies(response: Response, sentToken: String?) {
+        if (sentToken == null || !sentToken.startsWith(COOKIE_CREDENTIAL)) return
+        val rotated = response.headers("Set-Cookie").mapNotNull { header ->
+            val pair = header.substringBefore(';').trim()
+            val value = pair.substringAfter('=', "").trim().removeSurrounding("\"")
+            val deleted = header.split(';').drop(1).any { it.trim().equals("Max-Age=0", ignoreCase = true) }
+            pair.takeIf { '=' in it && value.isNotEmpty() && !deleted }
+        }.associateBy { it.substringBefore('=').trim() }
+        if (rotated.isEmpty()) return
+        val sent = sentToken.removePrefix(COOKIE_CREDENTIAL).split(';').map { it.trim() }.filter { it.isNotEmpty() }
+        val merged = sent.map { pair -> rotated[pair.substringBefore('=').trim()] ?: pair }
+        if (merged == sent) return
+        lock.withLock {
+            val stored = creds.originAndToken()
+            if (stored.accessToken != sentToken) return
+            val password = creds.password()
+            // A sign-out or sign-in that raced the reads above must win: never write the old credentials back.
+            if (creds.originAndToken() != stored) return
+            creds.save(password, COOKIE_CREDENTIAL + merged.joinToString("; "), stored.origin)
+        }
     }
 
     /** Credentials state at the time a re-login last failed with an auth error; null when none is latched. */

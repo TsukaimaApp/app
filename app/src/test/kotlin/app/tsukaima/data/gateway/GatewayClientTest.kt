@@ -105,6 +105,7 @@ class GatewayClientTest {
         baseUrl: () -> String = { serverUrl() },
         ticketTimeoutMs: Long = 15_000,
         cleartextAllowed: (okhttp3.HttpUrl) -> Boolean = { true },
+        logger: (String, Throwable?) -> Unit = { _, _ -> },
     ) = GatewayClient(
         client = okHttp,
         baseUrl = baseUrl,
@@ -115,6 +116,7 @@ class GatewayClientTest {
         deadlineMs = deadlineMs,
         backoffMs = backoffMs,
         cleartextAllowed = cleartextAllowed,
+        logger = logger,
     ).also { gateways += it }
 
     private fun serverUrl() = server.url("/").toString().trimEnd('/')
@@ -243,6 +245,30 @@ class GatewayClientTest {
         assertNotNull(t1)
         assertNotNull(t2)
         assertNotEquals(t1, t2)
+    }
+
+    @Test
+    fun anOutageLogsEachNewRefusalCodeOnceAndKeepsRetrying() = runBlocking {
+        val logs = LinkedBlockingQueue<Pair<String, Throwable?>>()
+        server.enqueue(MockResponse.Builder().code(403).build())
+        server.enqueue(MockResponse.Builder().code(403).build())
+        upgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.close(4513, "gateway_unavailable: gateway_absent")
+            }
+        })
+        upgrade(FakeServer())
+        val gw = gateway(logger = { message, error -> logs.add(message to error) })
+        gw.connect()
+        gw.awaitState(ConnectionState.Connected)
+
+        val lost = logs.filter { it.first.startsWith("gateway: connection lost") }
+        assertEquals(
+            listOf("gateway: connection lost (failure HTTP 403)", "gateway: connection lost (closed 4513 gateway_unavailable: gateway_absent)"),
+            lost.map { it.first },
+        )
+        assertNotNull(lost[0].second) // the handshake failure's throwable goes along
+        assertEquals(4, server.requestCount)
     }
 
     @Test

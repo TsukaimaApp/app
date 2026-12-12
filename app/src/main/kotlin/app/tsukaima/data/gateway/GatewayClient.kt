@@ -117,6 +117,9 @@ class GatewayClient(
     @Volatile private var liveSocket: WebSocket? = null
     private var lastInboundAt = 0L
     private var retries = 0
+
+    /** [Input.Dropped.reason] of the last drop, so an outage logs each distinct close code or HTTP status once. */
+    private var lastDropReason: String? = null
     private var ticketJob: Job? = null
     private var retryJob: Job? = null
     private var heartbeatJob: Job? = null
@@ -281,7 +284,12 @@ class GatewayClient(
             is Input.Opened -> if (current(input.epoch)) onOpened()
             is Input.Message -> if (current(input.epoch)) onMessage(input.text)
             is Input.Dropped -> if (current(input.epoch)) {
-                if (retries == 0) logger("gateway: connection lost (${input.reason})", input.error)
+                // The first drop after a success logs, and so does each new cause during an outage (a 4513 relay
+                // close after a 403 upgrade refusal, say); the same cause repeating every backoff step does not.
+                if (retries == 0 || input.reason != lastDropReason) {
+                    logger("gateway: connection lost (${input.reason})", input.error)
+                }
+                lastDropReason = input.reason
                 drop()
             }
             is Input.Tick -> if (current(input.epoch)) onTick()

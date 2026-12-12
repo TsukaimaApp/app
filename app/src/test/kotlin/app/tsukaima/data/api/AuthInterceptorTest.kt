@@ -73,6 +73,52 @@ class AuthInterceptorTest {
     }
 
     @Test
+    fun cookiesTheGatewayRotatesReplaceTheStoredOnesForTheNextRequest() {
+        creds.save("pw", "cookie:hermes_session_at_71fa=at; hermes_session_rt_71fa=rt; hermes_webapp_signin_71fa=s", baseUrl())
+        server.enqueue(
+            MockResponse.Builder().code(200).body("{}")
+                .addHeader("Set-Cookie", "hermes_session_at_71fa=at2; HttpOnly; Path=/; Max-Age=43200")
+                .addHeader("Set-Cookie", "hermes_session_rt_71fa=rt2; HttpOnly; Path=/")
+                .addHeader("Set-Cookie", "unrelated=x; Path=/")
+                .build(),
+        )
+        server.enqueue(ok())
+        val client = client()
+        assertEquals(200, get(client))
+        assertEquals(200, get(client))
+        server.takeRequest(1, TimeUnit.SECONDS)!!
+        val next = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("hermes_session_at_71fa=at2; hermes_session_rt_71fa=rt2; hermes_webapp_signin_71fa=s", next.headers["Cookie"])
+        assertEquals("cookie:hermes_session_at_71fa=at2; hermes_session_rt_71fa=rt2; hermes_webapp_signin_71fa=s", creds.accessToken())
+        assertEquals("pw", creds.password())
+        assertEquals(baseUrl(), creds.origin())
+        assertEquals(0, loginCalls.get())
+    }
+
+    @Test
+    fun aDeletedOrForeignCookieLeavesTheStoredCookieCredentialAlone() {
+        val stored = "cookie:hermes_session_at_71fa=at; hermes_webapp_signin_71fa=s"
+        creds.save("pw", stored, baseUrl())
+        server.enqueue(
+            MockResponse.Builder().code(200).body("{}")
+                .addHeader("Set-Cookie", "hermes_session_at_71fa=\"\"; Max-Age=0; Path=/")
+                .addHeader("Set-Cookie", "hermes_webapp_signin_71fa=gone; Max-Age=0; Path=/")
+                .addHeader("Set-Cookie", "hermes_session_at_99ff=other; Path=/")
+                .build(),
+        )
+        assertEquals(200, get(client()))
+        assertEquals(stored, creds.accessToken())
+    }
+
+    @Test
+    fun aBearerCredentialIgnoresSetCookie() {
+        creds.save("pw", "tok", baseUrl())
+        server.enqueue(MockResponse.Builder().code(200).body("{}").addHeader("Set-Cookie", "hermes_session_at=at2; Path=/").build())
+        assertEquals(200, get(client()))
+        assertEquals("tok", creds.accessToken())
+    }
+
+    @Test
     fun addsBearerHeader() {
         creds.save("pw", "tok", baseUrl())
         server.enqueue(ok())
