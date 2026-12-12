@@ -111,6 +111,7 @@ catalogued but its file has not been given the marker yet. The test reads this t
 | GatewayClient | gatewayclient | app/src/main/kotlin/app/tsukaima/data/gateway/GatewayClient.kt | actor with sealed Input and epoch; publishes ConnectionState | pending |
 | AgentStatus | agentstatus | app/src/main/kotlin/app/tsukaima/domain/chat/AgentStatus.kt | projection | pending |
 | VideoPhase | videophase | app/src/main/kotlin/app/tsukaima/ui/chat/components/VideoPhase.kt | Step machine (UI-only, next to its composable) | yes |
+| GatewayOp | gatewayop | app/src/main/kotlin/app/tsukaima/ui/status/GatewayOp.kt | Step machine (UI-only, next to its view model) | yes |
 
 ### ScreenAsk
 
@@ -184,6 +185,22 @@ One video card in the chat, from its poster to playing, and the one-thing-plays-
 - Threading: main thread only; fields unguarded.
 - Tests: `VideoPhaseTest`, `NowPlayingTest`.
 
+### GatewayOp
+
+The Status screen's gateway Start, Stop and Restart, from the tap until the polled status shows the gateway got there.
+
+- File: `ui/status/GatewayOp.kt` (UI-only). Holder: `StatusViewModel`, one `op` and one `dispatch` that projects it
+  onto `StatusUiState.busy`; the confirm dialog stays `StatusUiState.confirm`, outside the machine.
+- States: `Idle`, `Calling(kind)`, `Polling(kind, polls, beforePid, sawDown)`. Events: `Tapped(kind)`,
+  `Answered(ok, beforePid)`, `Polled(status, reachable)`, `Abandoned`. Effects: `Call(kind)`, `Poll`.
+- Start is done at `running`, Stop at `stopped`. A Restart is done when a poll saw the gateway down and a later one
+  sees it `running`, or when it runs under a `gateway_pid` other than the one read fresh at tap time (both known).
+  The `gateway_updated_at` heartbeat no longer settles it (sm-b26, sm-b27). An unreachable poll is never a down.
+- The refresh beside it is not a machine: a `platforms.changed` during a refresh sets a rerun flag, and the same job
+  loads once more (sm-b28).
+- Threading: viewModelScope on Main, single-threaded; fields unguarded.
+- Tests: `GatewayOpTest`, `StatusViewModelTest`.
+
 ## Pending conversions
 
 Implicit machines found in the audit and not converted yet. The ids are audit ids, 2026-12 polish pass. Each later
@@ -202,7 +219,6 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 | sm-w13 | Live session stage: LiveStage reducer, LiveEvent.Lost, mute re-apply | |
 | sm-w14 | Live delegation: the old turn's end never settles a capped delegation | |
 | sm-w15 | Chat reducer fixes: restored status, failed echoes, fallback exit | |
-| sm-w16 | Status screen gateway action and refresh | |
 | sm-w17 | Connection manager account scoping: auth epoch, account pointers, wake drain, per-URL poll | |
 | sm-w18 | Drawer list and search: one superseding load per server | |
 | sm-w19 | Cron editor session id and a single load slot | |

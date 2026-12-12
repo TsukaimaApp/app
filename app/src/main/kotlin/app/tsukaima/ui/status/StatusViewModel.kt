@@ -163,9 +163,9 @@ private fun memoryTitle(memory: JsonObject?): String {
 
 /**
  * Status home. Gateway actions call the API, then poll [StatusSource.refreshNow] every [pollMs] (up to
- * [maxPolls] times, 10 s by default) until the gateway reaches the expected state; [busy] covers the whole thing.
- * A `platforms.changed` ([StatusSource.changes]) re-runs [refresh], debounced by [changeDebounceMs], while the
- * screen is [setVisible].
+ * [maxPolls] times, 10 s by default) until the gateway reaches the expected state ([GatewayOp]); `busy` covers the
+ * whole thing. A `platforms.changed` ([StatusSource.changes]) re-runs [refresh], debounced by [changeDebounceMs],
+ * while the screen is [setVisible]; one that lands while a refresh is in flight runs it once more when it ends.
  */
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class StatusViewModel(
@@ -180,14 +180,23 @@ class StatusViewModel(
     private val _state = MutableStateFlow(StatusUiState(hermes = source.hermes.value, serverUrl = source.serverUrl))
     val state: StateFlow<StatusUiState> = _state.asStateFlow()
 
+    /**
+     * The gateway action ([GatewayOp]) and the job running it. Runs in viewModelScope on Main, single-threaded;
+     * fields unguarded. [actionJob] is only returned to a duplicate tap, never read as state.
+     */
+    private var op: GatewayOpState = GatewayOpState.Idle
     private var actionJob: Job? = null
     private var refreshJob: Job? = null
+
+    /** A `platforms.changed` landed while [refreshJob] was in flight: it loads once more when done. Main only. */
+    private var rerun = false
     private val visible = MutableStateFlow(false)
 
     init {
         viewModelScope.launch { source.hermes.collect { h -> _state.update { it.copy(hermes = h, serverUrl = source.serverUrl) } } }
         viewModelScope.launch {
-            visible.flatMapLatest { shown -> if (shown) source.changes.debounce(changeDebounceMs) else emptyFlow() }.collect { refresh() }
+            visible.flatMapLatest { shown -> if (shown) source.changes.debounce(changeDebounceMs) else emptyFlow() }
+                .collect { platformsChanged() }
         }
         refresh()
     }
@@ -206,11 +215,23 @@ class StatusViewModel(
         _state.update { it.copy(refreshing = true) }
         refreshJob = viewModelScope.launch {
             try {
-                loadAll()
+                // One job for every pass, so `refreshing` stays true across a rerun.
+                do {
+                    rerun = false
+                    loadAll()
+                } while (rerun)
             } finally {
                 _state.update { it.copy(refreshing = false) }
             }
         }
+    }
+
+    /**
+     * A gateway `platforms.changed`. During a refresh it is not dropped: the data that refresh loads may predate the
+     * change, so it loads once more when done (sm-b28). Two ticks in one flight still give one more pass.
+     */
+    private fun platformsChanged() {
+        if (refreshJob?.isActive == true) rerun = true else refresh()
     }
 
     private suspend fun loadAll() {
@@ -250,43 +271,63 @@ class StatusViewModel(
         }
     }
 
-    fun startGateway(): Job = gatewayAction("start", "running") { source.gatewayStart() }
-    fun restartGateway(): Job = gatewayAction("restart", "running", requireNewUpdatedAt = true) { source.gatewayRestart() }
-    fun stopGateway(): Job = gatewayAction("stop", "stopped") { source.gatewayStop() }
+    fun startGateway(): Job = gatewayAction(GatewayKind.Start)
+    fun restartGateway(): Job = gatewayAction(GatewayKind.Restart)
+    fun stopGateway(): Job = gatewayAction(GatewayKind.Stop)
 
-    /** A refused action is reported with the server's `detail` ([toast]); nothing is polled then. */
-    private fun gatewayAction(
-        verb: String,
-        target: String,
-        requireNewUpdatedAt: Boolean = false,
-        call: suspend () -> Result<Unit>,
-    ): Job {
-        actionJob?.takeIf { it.isActive }?.let { return it }
-        _state.update { it.copy(busy = true) }
-        // A restart reads "running" before and after, so it is only done once gateway_updated_at moves.
-        val before = source.hermes.value.status?.gatewayUpdatedAt
+    /** The one dispatch point of [GatewayOp]: moves [op], projects it onto `busy` and hands back the effects. */
+    private fun dispatch(event: GatewayOpEvent): List<GatewayOpEffect> {
+        val step = GatewayOp.next(op, event, maxPolls)
+        op = step.state
+        _state.update { it.copy(busy = op != GatewayOpState.Idle) }
+        return step.effects
+    }
+
+    /**
+     * Runs [kind] through [GatewayOp]; a tap while one runs returns the running job. A refused action is reported
+     * with the server's `detail` ([toast]); nothing is polled then.
+     */
+    private fun gatewayAction(kind: GatewayKind): Job {
+        val first = dispatch(GatewayOpEvent.Tapped(kind))
+        if (first.isEmpty()) return checkNotNull(actionJob) { "gateway op $op without its job" }
         val job = viewModelScope.launch {
             try {
-                val result = call()
-                result.exceptionOrNull()?.let { e ->
-                    toast("Couldn’t $verb the gateway" + (e.userMessage()?.let { ": $it" } ?: ""))
-                }
-                if (result.isSuccess) {
-                    var polls = 0
-                    while (polls < maxPolls) {
-                        delay(pollMs)
-                        source.refreshNow()
-                        polls++
-                        val status = source.hermes.value.status
-                        if (status?.gatewayState == target && !(requireNewUpdatedAt && status.gatewayUpdatedAt == before)) break
-                    }
-                }
+                var effects = first
+                while (effects.isNotEmpty()) effects = effects.flatMap { perform(it) }
             } finally {
-                _state.update { it.copy(busy = false) }
+                dispatch(GatewayOpEvent.Abandoned) // refused once the op settled; frees the buttons otherwise
             }
         }
         actionJob = job
         return job
+    }
+
+    private suspend fun perform(effect: GatewayOpEffect): List<GatewayOpEffect> = when (effect) {
+        is GatewayOpEffect.Call -> {
+            // A Restart reads "running" before and after: a fresh pid tells the new process apart. A failed read
+            // leaves the cached status, so its pid is used then.
+            val beforePid = if (effect.kind == GatewayKind.Restart) {
+                source.refreshNow()
+                source.hermes.value.status?.gatewayPid
+            } else {
+                null
+            }
+            val result = when (effect.kind) {
+                GatewayKind.Start -> source.gatewayStart()
+                GatewayKind.Stop -> source.gatewayStop()
+                GatewayKind.Restart -> source.gatewayRestart()
+            }
+            result.exceptionOrNull()?.let { e ->
+                toast("Couldn’t ${effect.kind.verb} the gateway" + (e.userMessage()?.let { ": $it" } ?: ""))
+            }
+            dispatch(GatewayOpEvent.Answered(result.isSuccess, beforePid))
+        }
+        GatewayOpEffect.Poll -> {
+            delay(pollMs)
+            source.refreshNow()
+            val polled = source.hermes.value
+            dispatch(GatewayOpEvent.Polled(polled.status, polled.reachable))
+        }
     }
 
     /** Pairing approvals/revokes in flight, by entry: a second tap while one runs is ignored. Main thread only. */

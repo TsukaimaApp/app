@@ -6,9 +6,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
@@ -181,20 +185,81 @@ class StatusViewModelTest {
     }
 
     @Test
-    fun restartWaitsForUpdatedAtChange() = runTest {
-        val src = FakeSource(HermesState(status = running().copy(gatewayUpdatedAt = "t0"), lastSeenAt = 0L))
+    fun aRestartIsNotSettledByTheHeartbeatAlone() = runTest {
+        // sm-b26: gateway_updated_at moves every few seconds while the old gateway still runs, so it settled a
+        // restart before the gateway went down. Same pid and never down: the restart runs out of polls instead.
+        val src = FakeSource(HermesState(status = running().copy(gatewayUpdatedAt = "t0", gatewayPid = 41), lastSeenAt = 0L))
         val vm = vm(src)
         advanceUntilIdle()
         val before = src.statusCalls
         src.onRefresh = { n ->
-            if (n == before + 3) src.hermes.value = HermesState(status = running().copy(gatewayUpdatedAt = "t1"), lastSeenAt = 0L)
+            // n == before + 1 is the pid read at tap time; before + 4 is the third poll.
+            if (n == before + 4) src.hermes.value = HermesState(status = running().copy(gatewayUpdatedAt = "t1", gatewayPid = 41), lastSeenAt = 0L)
         }
         vm.restartGateway()
-        repeat(2) { advanceTimeBy(1_001) } // polls 1 and 2: still "running" with the old timestamp
+        repeat(5) { advanceTimeBy(1_001) } // polls 1 to 5: still "running", the heartbeat moved on poll 3
         runCurrent()
-        assertTrue(vm.state.value.busy)
+        assertTrue("a heartbeat alone does not end the restart", vm.state.value.busy)
         advanceUntilIdle()
-        assertEquals(3, src.statusCalls - before)
+        assertEquals("the pid read at tap time and all 10 polls", 11, src.statusCalls - before)
+        assertFalse(vm.state.value.busy)
+        assertEquals(listOf("restart"), src.actions)
+        assertTrue("running out of polls is silent", toasts.isEmpty())
+    }
+
+    @Test
+    fun aRestartSettlesWhenTheGatewayRunsUnderANewPidReadAgainstTheFreshPidAtTapTime() = runTest {
+        val src = FakeSource(HermesState(status = running().copy(gatewayPid = 40), lastSeenAt = 0L))
+        val vm = vm(src)
+        advanceUntilIdle()
+        val before = src.statusCalls
+        src.onRefresh = { n ->
+            when (n) {
+                // The cached pid 40 is stale; the read at tap time says 41.
+                before + 1 -> src.hermes.value = HermesState(status = running().copy(gatewayPid = 41), lastSeenAt = 0L)
+                // The second poll sees the new process, never having seen it down.
+                before + 3 -> src.hermes.value = HermesState(status = running().copy(gatewayPid = 42), lastSeenAt = 0L)
+            }
+        }
+        vm.restartGateway()
+        advanceUntilIdle()
+        assertEquals("the pid read and two polls", 3, src.statusCalls - before)
+        assertFalse(vm.state.value.busy)
+    }
+
+    @Test
+    fun aRestartWithNoPidAndNoUpdatedAtSettlesOnceTheGatewayWentDownAndCameBack() = runTest {
+        // sm-b27: with neither field the old check compared null with null and polled to the end every time.
+        val src = FakeSource(HermesState(status = running(), lastSeenAt = 0L))
+        val vm = vm(src)
+        advanceUntilIdle()
+        val before = src.statusCalls
+        src.onRefresh = { n ->
+            when (n) {
+                before + 2 -> src.hermes.value = HermesState(status = stopped(), lastSeenAt = 0L)
+                before + 3 -> src.hermes.value = HermesState(status = running(), lastSeenAt = 0L)
+            }
+        }
+        vm.restartGateway()
+        advanceUntilIdle()
+        assertEquals("the pid read, down on poll 1, running on poll 2", 3, src.statusCalls - before)
+        assertFalse(vm.state.value.busy)
+    }
+
+    @Test
+    fun anUnreachablePollDuringARestartDoesNotCountAsTheGatewayGoingDown() = runTest {
+        val src = FakeSource(HermesState(status = running(), lastSeenAt = 0L))
+        val vm = vm(src)
+        advanceUntilIdle()
+        val before = src.statusCalls
+        src.onRefresh = { n ->
+            // Poll 1 fails over a stale cached "stopped" (an earlier read); it says nothing about this restart.
+            if (n == before + 2) src.hermes.value = HermesState(reachable = false, status = stopped(), lastSeenAt = 0L)
+            if (n == before + 3) src.hermes.value = HermesState(status = running(), lastSeenAt = 0L)
+        }
+        vm.restartGateway()
+        advanceUntilIdle()
+        assertEquals("no down seen, no pid: all 10 polls", 11, src.statusCalls - before)
         assertFalse(vm.state.value.busy)
     }
 
@@ -214,6 +279,34 @@ class StatusViewModelTest {
         vm.refresh()
         advanceUntilIdle()
         assertEquals(2, src.statusCalls)
+    }
+
+    @Test
+    fun aPlatformsChangedDuringARefreshRunsItOnceMoreWhenItEnds() = runTest {
+        // sm-b28: the tick was dropped, so the card kept the platforms from before the change.
+        val src = FakeSource(HermesState(status = running(), lastSeenAt = 0L)).apply { gate = CompletableDeferred() }
+        val vm = vm(src)
+        val seen = mutableListOf<Boolean>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            vm.state.map { it.refreshing }.distinctUntilChanged().collect { seen += it }
+        }
+        vm.setVisible(true)
+        runCurrent()
+        assertEquals("the first refresh waits at the gate", 1, src.statusCalls)
+        src.changes.emit(Unit)
+        advanceTimeBy(1_001)
+        runCurrent()
+        src.changes.emit(Unit)
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals("both ticks wait for the refresh in flight", 1, src.statusCalls)
+        val refreshingDuringRerun = mutableListOf<Boolean>()
+        src.onRefresh = { refreshingDuringRerun += vm.state.value.refreshing }
+        src.gate!!.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("two ticks in one flight give exactly one more pass", 2, src.statusCalls)
+        assertEquals(listOf(true), refreshingDuringRerun)
+        assertEquals("refreshing stays true across the rerun", listOf(true, false), seen)
     }
 
     @Test
