@@ -27,8 +27,10 @@ object KnownEvents {
         "voice.partial", "voice.status", "voice.transcript", "wake.detected",
         "turn.error",
         // Hermes 1.0's gateway wire (`hermes-gateway-v1`): the prompt events CanonicalWire turns into server
-        // requests, its mutation receipts and the per-step marker of a turn.
+        // requests, its mutation receipts, the per-step marker of a turn and the notice that a slow socket's
+        // subscription was dropped.
         "agent.step", "approval.request", "approval.settled", "clarify.request", "clarify.settled", "session.updated",
+        "session.replay_gap",
     )
 
     private const val SUBAGENT_PREFIX = "subagent."

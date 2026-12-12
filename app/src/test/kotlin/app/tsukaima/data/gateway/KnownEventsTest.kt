@@ -23,6 +23,7 @@ class KnownEventsTest {
     fun anUnknownTypeIsReportedOnceAndChangesNothing() {
         assertTrue(KnownEvents.isKnown("subagent.tool"))
         assertTrue(KnownEvents.isKnown("tool.progress"))
+        assertTrue("Hermes 1.0's slow-socket notice", KnownEvents.isKnown("session.replay_gap"))
         assertFalse(KnownEvents.isKnown("hologram.projected"))
         assertTrue(KnownEvents.isNew("hologram.projected"))
         assertFalse("only the first time", KnownEvents.isNew("hologram.projected"))

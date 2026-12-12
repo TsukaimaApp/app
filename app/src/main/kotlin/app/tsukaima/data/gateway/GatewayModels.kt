@@ -94,6 +94,12 @@ data class SessionResumed(
     val inflight: JsonObject? = null,
     /** The `session.info` snapshot (model, reasoning effort, token `usage`, …). */
     val info: JsonObject = JsonObject(emptyMap()),
+    /**
+     * Hermes 1.0 only (null on the old wire): the event seq this snapshot covers. The gateway joins the socket to the
+     * session's fanout at this watermark, so every frame with a higher seq reaches the socket live, and none at or
+     * below it is needed on top of the snapshot. The chat's replay watermark starts here.
+     */
+    @SerialName("last_sequence") val lastSequence: Long? = null,
 )
 
 /**

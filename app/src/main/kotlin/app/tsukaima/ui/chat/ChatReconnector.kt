@@ -51,6 +51,9 @@ internal class ChatReconnector(
     /** Ids the latest resume snapshot listed as open (`open_requests` + `pending_approval`); null before one. */
     private var snapshotOpenIds: Set<String>? = null
 
+    /** The latest bound resume snapshot's [SessionResumed.lastSequence] (Hermes 1.0); null on the old wire. */
+    private var snapshotSeq: Long? = null
+
     private val chat get() = state.value.chat
     private fun setChat(block: (ChatState) -> ChatState) = state.update { it.copy(chat = block(it.chat)) }
 
@@ -105,13 +108,15 @@ internal class ChatReconnector(
             val replay = ChatSync.replay(session.eventsSince(r.sessionId, if (sameLive) maxOf(chat.lastSeq, 0) else 0))
             if (replay.truncated) {
                 // The ring lost events we never saw: trust the stored history instead of a replay with holes. A
-                // pending Stop stays only while the session still runs: a lost turn end will never clear it.
+                // pending Stop stays only while the session still runs: a lost turn end will never clear it. The
+                // watermark is the snapshot's own (Hermes 1.0), not the later stream head the replay reports: the
+                // live events held meanwhile past the snapshot must still apply.
                 val beforeTruncated = chat.items
                 onRebuilding()
                 setChat {
                     it.copy(
                         items = ChatReducer.rebuild(ChatSync.transcript(r), it.items),
-                        lastSeq = replay.latestSeq ?: it.lastSeq,
+                        lastSeq = r.lastSequence ?: replay.latestSeq ?: it.lastSeq,
                         stopRequested = it.stopRequested && r.running,
                     )
                 }
@@ -142,11 +147,23 @@ internal class ChatReconnector(
      * it has streamed so far ([ChatSync.transcript]); rows keep their ids and the rows history never holds (pending
      * side notes, notices, the todo checklist) their places ([ChatReducer.rebuild]); live deltas then append to that
      * bubble. The result's `todo_state` then seeds (or replaces) the checklist.
+     *
+     * Hermes 1.0 names the seq its snapshot covers ([SessionResumed.lastSequence]). A rebuilt transcript is that
+     * snapshot, so the watermark becomes exactly that seq. A kept transcript keeps its watermark (the replay that
+     * follows continues from it) unless the snapshot is behind it: the session's stream restarted, and a stale
+     * higher watermark would drop every new event.
      */
     fun bindResumed(r: SessionResumed, rebuild: Boolean) {
+        snapshotSeq = r.lastSequence
         setChat { c ->
             val bound = ChatReducer.onSessionBound(c, r.sessionId, r.storedSessionId ?: routeStoredId)
-            val items = if (rebuild) bound.copy(items = ChatReducer.rebuild(ChatSync.transcript(r), c.items)) else bound
+            val rebuilt = if (rebuild) bound.copy(items = ChatReducer.rebuild(ChatSync.transcript(r), c.items)) else bound
+            val fence = r.lastSequence
+            val items = when {
+                fence == null -> rebuilt
+                rebuild -> rebuilt.copy(lastSeq = fence)
+                else -> rebuilt.copy(lastSeq = minOf(rebuilt.lastSeq, fence))
+            }
             val withTodos = ChatReducer.onTodoState(items, r.todoState)
             val withInfo = ChatReducer.onSessionInfo(withTodos, r.info).copy(resumeProgress = null)
             if (r.running) withInfo.copy(status = AgentStatus.Thinking(flair())) else ChatReducer.onConnectionRestored(withInfo)
@@ -157,8 +174,12 @@ internal class ChatReconnector(
      * The server may re-attach a live session that already streamed events (another client, or this chat
      * reopened within the server's grace window). Its history covers them, so start the watermark at the
      * ring's latest seq: a later reconnect to the same live id then replays only what this screen missed.
+     *
+     * Not on Hermes 1.0: [bindResumed] already set the watermark to the snapshot's own seq, and the ring's head is
+     * later than that, so raising it would drop the live events published after the snapshot (a turn's end among them).
      */
     suspend fun syncWatermark(live: String) {
+        if (snapshotSeq != null) return
         try {
             val latest = ChatSync.replay(session.eventsSince(live, Long.MAX_VALUE)).latestSeq ?: return
             setChat { if (it.liveSessionId == live && latest > it.lastSeq) it.copy(lastSeq = latest) else it }
@@ -218,6 +239,12 @@ internal class ChatReconnector(
             if (gone == live && job?.isActive != true && chat.status != AgentStatus.Offline) reconnect()
             return
         }
+        if (ev.type == REPLAY_GAP) {
+            // The gateway ended this socket's subscription (it fell too far behind) while the socket stays up: no
+            // reconnect would come, so resume now, which subscribes again and rebuilds from the snapshot.
+            if (ev.sessionId == live && job?.isActive != true && chat.status != AgentStatus.Offline) reconnect()
+            return
+        }
         if (ev.sessionId.isNotEmpty() && ev.sessionId != live) return
         // While a fallback serves the session the snapshot names the fallback model, not the session's.
         if (ev.type == "session.info" && !chat.fallback) {
@@ -250,6 +277,9 @@ internal class ChatReconnector(
 
         /** `session.reclaimed {session_id, stored_session_id, reason}`: a broadcast; `session_id` is the live id that is gone. */
         const val RECLAIMED = "session.reclaimed"
+
+        /** Hermes 1.0 `session.replay_gap {replay_epoch, latest_seq}` for one session: its subscription on this socket is over. */
+        const val REPLAY_GAP = "session.replay_gap"
 
         /** `notification.show {text, level, kind, key}`: an out-of-band notice (model switch dropped, slow start). */
         const val NOTIFICATION = "notification.show"

@@ -640,6 +640,74 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun aReplayGapForTheBoundSessionResumesItAtOnce() = runTest(dispatcher) {
+        val b = backend().apply { transport.on("session.resume", obj(resumeJson)) }
+        val vm = vm(b, stored)
+        advanceUntilIdle()
+        val resumes = b.transport.calls.count { it.first == "session.resume" }
+        // Another session's gap is not ours.
+        b.events.emit(Frame.Event("session.replay_gap", "someone-else", null, obj("""{"replay_epoch":"e1","latest_seq":40}""")))
+        advanceUntilIdle()
+        assertEquals(resumes, b.transport.calls.count { it.first == "session.resume" })
+
+        // The socket stays up, so only the gap itself can bring the subscription back.
+        b.events.emit(Frame.Event("session.replay_gap", live, null, obj("""{"replay_epoch":"e1","latest_seq":40}""")))
+        advanceUntilIdle()
+        assertEquals(resumes + 1, b.transport.calls.count { it.first == "session.resume" })
+        assertEquals(stored, b.transport.last("session.resume")["session_id"]!!.jsonPrimitive.content)
+        assertFalse(vm.state.value.offline)
+    }
+
+    @Test
+    fun openingOnHermesOneStartsTheWatermarkAtTheSnapshotNotTheStreamHead() = runTest(dispatcher) {
+        val b = backend().apply {
+            transport.on("session.resume", obj(resumeJson.replace("\"running\":false", "\"running\":true,\"last_sequence\":14")))
+            transport.on("session.events.since", obj("""{"events":[],"latest_seq":30,"truncated":true}"""))
+        }
+        val vm = vm(b, stored)
+        advanceUntilIdle()
+        assertEquals(14L, vm.state.value.chat.lastSeq)
+        assertFalse("no ring probe: the snapshot already names its seq", "session.events.since" in b.transport.methods())
+
+        // Published after the snapshot, before the ring's later head: still applied.
+        b.events.emit(ev("tool.start", 15, """{"tool_id":"t15","name":"terminal"}"""))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.chat.items.any { it.id == "t15" })
+        assertEquals(15L, vm.state.value.chat.lastSeq)
+    }
+
+    @Test
+    fun aHermesOneReconnectKeepsTheLiveEventsPublishedAfterTheResumeSnapshot() = runTest(dispatcher) {
+        val b = backend().apply {
+            transport.on("session.resume", obj(resumeJson.replace("\"running\":false", "\"running\":true,\"last_sequence\":14")))
+        }
+        val vm = vm(b, stored)
+        advanceUntilIdle()
+
+        // Same live id on reconnect; the snapshot covers up to 20, but events.since answers later, at head 23.
+        b.transport.on("session.resume", obj(resumeJson.replace("\"running\":false", "\"running\":true,\"last_sequence\":20")))
+        b.transport.on("session.events.since", obj("""{"events":[],"latest_seq":23,"truncated":true}"""))
+        val replayGate = CompletableDeferred<Unit>()
+        b.transport.gateNext["session.events.since"] = replayGate
+        b.connection.value = ConnectionState.Reconnecting
+        advanceUntilIdle()
+        b.connection.value = ConnectionState.Connected
+        advanceUntilIdle()
+        assertEquals(14L, b.transport.last("session.events.since")["last_seen"]!!.jsonPrimitive.long)
+        // Live, held while the replay is in flight; the turn ends among them.
+        b.events.emit(ev("tool.start", 21, """{"tool_id":"t21","name":"terminal"}"""))
+        b.events.emit(ev("message.complete", 22, """{"text":"done"}"""))
+        advanceUntilIdle()
+        replayGate.complete(Unit)
+        advanceUntilIdle()
+
+        val s = vm.state.value.chat
+        assertTrue("the held tool row past the snapshot applies", s.items.any { it.id == "t21" })
+        assertEquals(22L, s.lastSeq)
+        assertEquals(AgentStatus.Idle, s.status)
+    }
+
+    @Test
     fun queuedBubbleBecomesSentWhenItsTurnStarts() = runTest(dispatcher) {
         val b = backend().apply {
             transport.on("prompt.submit", obj("""{"status":"streaming","user_row_id":1}"""), obj("""{"status":"queued"}"""))
