@@ -1,5 +1,6 @@
 package app.tsukaima.data
 
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -20,6 +21,7 @@ import app.tsukaima.data.gateway.GatewayClient
 import app.tsukaima.data.prefs.CredentialStore
 import app.tsukaima.data.prefs.InMemoryCredentialStore
 import app.tsukaima.data.prefs.Settings
+import app.tsukaima.data.prefs.SettingsStore
 import app.tsukaima.domain.chat.AgentStatus
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
@@ -35,7 +37,10 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -43,6 +48,9 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 class ConnectionManagerTest {
+    @get:Rule
+    val tempDir = TemporaryFolder()
+
     private lateinit var server: MockWebServer
     private lateinit var scope: CoroutineScope
     private val okHttp = OkHttpClient()
@@ -453,6 +461,69 @@ class ConnectionManagerTest {
         assertTrue(cm.authRequired.value)
         cm.clearAuthRequired()
         assertFalse(cm.authRequired.value)
+    }
+
+    @Test
+    fun anAuthFailureOfACallStartedBeforeTheSignInDoesNotAskForSignInAgain() {
+        val cm = manager()
+        val old = cm.authEpoch // a call made with the old credentials starts
+        cm.clearAuthRequired() // the sign-in succeeds while it is in flight
+        cm.reportAuthFailure(old)
+        assertFalse("the old credentials' failure is not the new ones'", cm.authRequired.value)
+
+        cm.reportAuthFailure(cm.authEpoch)
+        assertTrue("a failure of the current sign-in still counts", cm.authRequired.value)
+
+        val beforeSignOut = cm.authEpoch
+        cm.signOut()
+        cm.reportAuthFailure(beforeSignOut)
+        assertFalse("nor does one from before a sign-out", cm.authRequired.value)
+    }
+
+    @Test
+    fun aWakeSentWhileNoLoopRanDoesNotMakeTheNextLoopPollTwice() = runBlocking<Unit> {
+        val cm = manager() // 20 s poll: a second poll within the wait can only come from a stale wake
+        cm.clearAuthRequired() // a sign-in with no loop running
+        cm.start()
+        await { while (statusPolls.get() < 1) delay(10) }
+        delay(300)
+        assertEquals(1, statusPolls.get())
+    }
+
+    @Test
+    fun aFailedPollAgainstANewServerDoesNotShowTheOldServersStatus() = runBlocking<Unit> {
+        val cm = manager()
+        cm.refreshNow()
+        assertEquals("1.0", cm.hermes.value.status?.version)
+
+        val gone = MockWebServer().apply { start() }
+        val goneUrl = gone.url("/").toString().trimEnd('/')
+        gone.close()
+        settings.value = Settings(serverUrl = goneUrl, username = "u")
+        cm.refreshNow()
+        val down = cm.hermes.value
+        assertFalse(down.reachable)
+        assertNull("no status was ever seen from the new server", down.status)
+        assertNull(down.lastSeenAt)
+    }
+
+    @Test
+    fun signOutForgetsTheAssistantsChatAlongWithTheLastSession() = runBlocking<Unit> {
+        val store = SettingsStore(
+            PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tempDir.root, "s.preferences_pb") }),
+        )
+        store.update {
+            it.copy(onboarded = true, lastSessionId = "s1", lastChatId = "c1", assistSessionId = "a1", assistSessionAt = 5L)
+        }
+        val api = HermesApi(okHttp, { settings.value?.serverUrl.orEmpty() }, { settings.value ?: Settings() })
+        val repo = HermesRepository(api, store, creds, manager(), loginApi = { url -> HermesApi(okHttp, { url }) })
+
+        assertTrue(repo.signOut().isSuccess)
+        val after = store.settings.first()
+        assertFalse(after.onboarded)
+        assertNull(after.lastSessionId)
+        assertNull("the next account must not resume this one's assistant chat", after.assistSessionId)
+        assertNull(after.assistSessionAt)
     }
 
     private companion object {

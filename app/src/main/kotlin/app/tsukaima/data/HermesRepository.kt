@@ -84,8 +84,9 @@ class HermesRepository(
      * [HermesApi.LOGOUT_TIMEOUT_MS], every failure ignored, so sign-out finishes offline too), so a copy of the
      * credential taken off the phone stops working with it. Then forgets the stored password and token (off the
      * main thread: the first credential access builds the encrypted store), disconnects the gateway at once
-     * ([ConnectionManager.signOut]) and clears `onboarded` and the last session, so the next launch starts at
-     * Onboarding. The URL and username are kept to prefill the sign-in form. The logout and the clear run
+     * ([ConnectionManager.signOut]) and clears `onboarded`, the last session and the assistant sheet's chat, so the
+     * next launch starts at Onboarding and the next account never resumes a chat id of this one. The URL and username
+     * are kept to prefill the sign-in form. The logout and the clear run
      * [NonCancellable]: a caller cancelled during the logout's wait must not leave the credentials stored. Never
      * throws except on cancellation; a failed settings write is returned as a failure.
      */
@@ -99,7 +100,11 @@ class HermesRepository(
         }
         credsVersion.value++
         connection.signOut()
-        return attempt { settings.update { it.copy(onboarded = false, lastSessionId = null, lastChatId = null) } }
+        return attempt {
+            settings.update {
+                it.copy(onboarded = false, lastSessionId = null, lastChatId = null, assistSessionId = null, assistSessionAt = null)
+            }
+        }
     }
 
     // ---- pass-through --------------------------------------------------------------------
@@ -200,9 +205,14 @@ class HermesRepository(
 
     // ---- plumbing ------------------------------------------------------------------------
 
-    /** [attempt] that also reports auth failures to the connection manager. */
-    private suspend inline fun <T> call(crossinline block: suspend () -> T): Result<T> =
-        attempt(block).onFailure { if (it is AuthException) connection.reportAuthFailure() }
+    /**
+     * [attempt] that also reports auth failures to the connection manager, tagged with the sign-in the call started
+     * under: a failure of credentials a sign-in has since replaced is ignored ([ConnectionManager.authEpoch]).
+     */
+    private suspend inline fun <T> call(crossinline block: suspend () -> T): Result<T> {
+        val epoch = connection.authEpoch
+        return attempt(block).onFailure { if (it is AuthException) connection.reportAuthFailure(epoch) }
+    }
 
     /** runCatching that rethrows cancellation and lets [Error]s (OOM etc.) crash as they should. */
     private suspend inline fun <T> attempt(crossinline block: suspend () -> T): Result<T> =

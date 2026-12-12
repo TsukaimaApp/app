@@ -99,7 +99,13 @@ class ConnectionManager(
     private val now: () -> Long = System::currentTimeMillis,
     private val logger: (String, Throwable?) -> Unit = { _, _ -> },
 ) : ConnectionControl {
-    private data class Poll(val reachable: Boolean = true, val status: StatusDto? = null, val lastSeenAt: Long? = null)
+    /** The last poll's outcome; [url] is the server it was about, so a server change never inherits it. */
+    private data class Poll(
+        val reachable: Boolean = true,
+        val status: StatusDto? = null,
+        val lastSeenAt: Long? = null,
+        val url: String? = null,
+    )
 
     /** Guards [poll], [pollJob], [generation] and the derive-and-set in [publish]. */
     private val lock = Any()
@@ -129,6 +135,15 @@ class ConnectionManager(
 
     /** True after an auth failure (re-login failed, or no stored credentials); the UI routes to Settings. */
     val authRequired: StateFlow<Boolean> = _authRequired.asStateFlow()
+
+    /**
+     * Which sign-in auth failures are about: bumped by [clearAuthRequired] (a sign-in) and [signOut], under [lock]. A
+     * call reads it when it starts and passes it to [reportAuthFailure], so a call made with credentials that have
+     * since been replaced (it was in flight across the sign-in, or its re-login saw the credentials change) cannot
+     * flip [authRequired] back on for the new ones.
+     */
+    @Volatile var authEpoch = 0L
+        private set
 
     private val _serverRequests = MutableSharedFlow<Frame.ServerRequest>(replay = 16, extraBufferCapacity = 64)
 
@@ -206,6 +221,8 @@ class ConnectionManager(
                 return
             }
             val gen = ++generation
+            // A wake sent while no loop ran (a sign-in clearing auth) is not news to a loop whose first poll is now.
+            wake.tryReceive()
             pollJob = scope.launch {
                 // Cold start: wait for DataStore, never poll with defaults. The URL is recorded before the
                 // watcher below starts, or its first emission could race the first iteration and wake it twice.
@@ -245,7 +262,9 @@ class ConnectionManager(
     /** Polls `/api/status` now and publishes the result before returning. Never throws (except cancellation). */
     suspend fun refreshNow() {
         refreshMutex.withLock {
-            val outcome: Result<StatusDto>? = if (settings.value?.serverUrl.isNullOrEmpty()) {
+            val url = settings.value?.serverUrl
+            val epoch = authEpoch
+            val outcome: Result<StatusDto>? = if (url.isNullOrEmpty()) {
                 null
             } else {
                 try {
@@ -257,17 +276,18 @@ class ConnectionManager(
                 }
             }
             synchronized(lock) {
-                val prev = poll
+                // What another server said is not this one's last known status: a new URL starts from nothing.
+                val prev = poll.takeIf { it.url == url } ?: Poll(url = url)
                 poll = when {
                     outcome == null -> Poll() // no server configured: nothing to be offline from
-                    outcome.isSuccess -> Poll(true, outcome.getOrThrow(), now())
+                    outcome.isSuccess -> Poll(true, outcome.getOrThrow(), now(), url)
                     // The server answered; the credentials are the problem.
                     outcome.exceptionOrNull() is AuthException -> prev.copy(reachable = true, lastSeenAt = now())
                     else -> prev.copy(reachable = false)
                 }
             }
             outcome?.exceptionOrNull()?.let { e ->
-                if (e is AuthException) reportAuthFailure() else logger("connection: status poll failed", e)
+                if (e is AuthException) reportAuthFailure(epoch) else logger("connection: status poll failed", e)
             }
             publish()
         }
@@ -286,19 +306,28 @@ class ConnectionManager(
             stop()
             // Requests of the old sign-in must not resurface as notifications after the next sign-in.
             _serverRequests.resetReplayCache()
+            authEpoch++
             _authRequired.value = false
             if (running) run(intervalMs)
         }
     }
 
-    /** Marks that the stored credentials no longer work. The gateway is not reconnected until cleared. */
-    fun reportAuthFailure() {
-        _authRequired.value = true
+    /**
+     * Marks that the stored credentials no longer work. The gateway is not reconnected until cleared. [epoch] is the
+     * [authEpoch] read when the failed call started; a failure from before the latest sign-in or sign-out is ignored.
+     */
+    fun reportAuthFailure(epoch: Long = authEpoch) {
+        synchronized(lock) {
+            if (epoch == authEpoch) _authRequired.value = true
+        }
     }
 
     /** Called after a successful sign-in (or sign-out): clears [authRequired] and re-syncs the gateway now. */
     fun clearAuthRequired() {
-        _authRequired.value = false
+        synchronized(lock) {
+            authEpoch++
+            _authRequired.value = false
+        }
         wake.trySend(Unit)
     }
 
