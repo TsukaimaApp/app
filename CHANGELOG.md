@@ -3,6 +3,53 @@
 All notable changes to Tsukaima. Versions follow `versionName` in `app/build.gradle.kts`. Decisions behind each
 release are in [`docs/superpowers/2026-10-20-build-rulings.md`](docs/superpowers/2026-10-20-build-rulings.md).
 
+## 0.20.0 — 2026-12-12 (versionCode 43)
+
+Not checked on a phone. This release carries out the decisions on the open questions the 0.19.0 review left
+(`POLISH.md`). Each change was gated alone with the full unit test suite (2,273 tests) and lint.
+
+### Changed
+- Colours: every text and icon colour in both themes meets WCAG AA, including the light accent (now #6556C7), white
+  on the accent, and red in the dark theme. The sparkle colours are retuned for the light theme.
+- Selected rows in the chat list use full-strength text.
+- Paused cron jobs and stale status rows are no longer dimmed: they say "Paused" or "Last known · N min ago".
+- Controls drawn at 44dp take 48dp of touch room.
+- The theme no longer flashes the wrong colours on a cold start.
+- A small widget hides its lower rows instead of clipping them.
+- Loading and empty states: Logs says "Loading…" and "No log lines yet."; a settings section says "Couldn't load."
+  with Retry, or "Nothing here yet."; Status says "Sign in again to see status." when the sign-in has expired.
+- Device assistant:
+  - when the screen turns, the picture is dropped and the sheet says "The screen changed. Long-press again to
+    circle.";
+  - when Hermes asks for phone access, a compact card shows in the voice screen and the assistant sheet.
+- Live voice:
+  - a second live session started from the assistant takes over the first;
+  - live voice started while a card waits for an answer queues behind the card;
+  - losing audio focus while connecting ends with "Live voice stopped: another app is using audio";
+  - a stop phrase shows "Ending…".
+- Chat on Hermes 1.0: a bare `/model` opens the model picker, `/compact` runs Compact and `/fork` runs Branch. With
+  an argument they still go to Hermes.
+- A turn that fails while the app is in the background posts "Hermes couldn't finish".
+- When a chat fails to open, the messages waiting to send are listed under the error.
+- A finished connection card says "Connected: <name>", "Skipped" or "Expired".
+- Server addresses with a sub-path (Hermes behind a reverse proxy, such as `https://example.org/hermes`) work.
+- When Hermes refuses the connection, the offline bar says "Hermes refused the connection" and the app tries again
+  less often (after 30 s, then 1, 2 and 5 minutes), and at once when you return to the app or sign in again.
+- Sign-out tells the old Hermes that phone access is off before it clears the credentials, and keeps the phone's
+  device id.
+
+### Fixed
+- A message whose attached file expired on the server says "Attach the file again, then send" instead of failing
+  the same way on every Retry.
+- Opening a saved chat tries a brief resume failure again instead of replacing the transcript with an error.
+- A message Hermes did take no longer leaves a duplicate "Not sent" bubble.
+- A circled screen part sent in voice mode no longer opens the mic during the reply.
+- A cancelled or steered reply for another message no longer ends the turn that is running.
+- Finished side notes and subagent rows stay after a reconnect.
+- A rename that fails no longer undoes a later rename that worked.
+- Approvals and questions replayed after a reconnect are handled like live ones.
+- A pasted dashboard page address falls back to the server root only when the root answers as Hermes.
+
 ## 0.19.0 — 2026-12-12 (versionCode 42)
 
 Not checked on a phone. This is also the first release with the 0.18.0 device assistant (below), which was never

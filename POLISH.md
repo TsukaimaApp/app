@@ -2,7 +2,7 @@
 
 Branch `refactor/state-machines` (stacked on the unmerged `feat/device-assistant`, which carries 0.18.0), from `856c651` to the commit that adds this file. Nothing was pushed, tagged, released or signed, and the version is unchanged (0.18.0, versionCode 41). Only debug variants were built.
 
-Afterwards, at your request, round 6 worked the remaining backlog (section below), and 0.19.0 was released from this branch, merged into `main`.
+Afterwards, at your request, round 6 worked the remaining backlog (section below), and 0.19.0 was released from this branch, merged into `main`. Rounds 7 and 8 then carried out your decisions on the open questions, and 0.20.0 was released.
 
 ## In short
 
@@ -163,6 +163,44 @@ No fresh audit: it worked the round 5 backlog. Every unit was gated alone and co
 
 After round 6, `LiveGatewayTest` against the test Hermes 1.0 passed again. Unit tests: 2,018 `@Test`s.
 
+### Round 7 (17:59–20:27, your decisions)
+
+No audit: it carried out your answers to the "Needs your decision" list (below) and the technical follow-ups. Same rules as round 6. The fresh reviewer kept every commit. Three groups went red only because a baseline test written earlier in the round pinned the behaviour your decision changes; the orchestrator flipped those baselines and landed the groups by hand (marked below).
+
+- `a786e1c` (tests) test(chat): baseline slash routing and rename rollback before G-chatvm [D15, T12/sm-b43]
+- `cee4c6b` (tests) test(states): baseline remote settings sections, status auth, logs loading and failed-turn notices before D8/D17 [D8, D17]
+- `ac4c7d6` (tests) test(baseline): pin root URLs, events.since replay, post-rewind submit failure and sign-out device identity before D20/T10/T5/D22 [D20, T10, T5, D22]
+- `efed6a1` (fix) fix(settings): tell not-loaded, failed and empty sections apart; ink1 on selected rows; 48dp drawer row touch area [D8 sm-b61, D2 r1-a11y-08, D4 r2-a11y-r2-08]
+- `f4e7ae1` (fix) fix(theme): AA contrast tokens, light-theme spell colours, 48dp reasoning picker targets [D1, D7, D4]
+- `27764ad` (fix) fix(device): tell the old Hermes phone access is off before sign-out clears credentials [D22]
+- `6f7c800` (fix) fix(gateway): outer timeout after a committed rewind is RewoundThenFailed; replayed prompt events go through inbound; drop dead Input.Send null-reply branch [T5, T10, T12 sm-b49]
+- `8b63476` (fix) fix(status,cron): full-contrast paused/stale rows with ink2 labels; sign-in-expired Status state; 48dp tappables [D3, D8, D4]
+- `6c0443f` (fix) fix(logs): Loading and No log lines yet placeholders; 48dp touch area on back and filter chips [D8, D4]
+- `bc2111a` (fix) fix(theme): apply the Theme setting before the first frame from a synchronous cache [D5, r1-ui-12]
+- `0edbbf6` (fix) fix(connections): settled card says Connected: <names>, Expired or Skipped; 48dp touch area on card buttons [D19, sm-b36, D4]
+- `f3f10cd` (fix) fix(widget): drop lower rows at small heights so the status line never clips [D6]
+- `0c9a62c` (large, signed off by the Fable 5.2 advisor) fix(server-url): keep a reverse-proxy sub-path in the server address and scope credentials to it [D20, AUTH-4]
+- `6af925f` (large, signed off by the Fable 5.2 advisor) fix(assist): phone-access card in voice and the assistant sheet, drop the picture on a turned screen, failed-open outbox [D10, D9, T1, D18, D4]
+- `379b455` (large, signed off by the Fable 5.2 advisor) fix(voice): live voice takeover, queued delegation, focus-loss end, Ending state, server STT restart [D11, D12, D13, D14, D10, T4]
+- `f9417da` (large, signed off by the Fable 5.2 advisor) fix(ui): 44dp controls take 48dp of touch room across chat cards, buttons, chips and switch [D4]
+- `fdfd463` (fix, landed by the orchestrator) fix(theme): light accent #6556C7 so accent text and white-on-accent meet AA [D1]
+- `f7c6da8` (fix, landed by the orchestrator) fix(notifications): post "Hermes couldn't finish" for a turn that fails in the background [D17]
+- `61c56c2` (fix, landed by the orchestrator) fix(chat): bare /model, /compact and /fork run the app's own controls on Hermes 1.0; a failed rename no longer undoes a later one [D15, sm-b43]
+- `5b1a8d8` (fix, landed by the orchestrator) fix(chat): ignore a cancelled or steered message.complete for another admission; keep finished side notes and subagent rows over a rebuild [T6, T9]
+
+### Round 8 (20:40–21:30, round 7's leftovers)
+
+The fresh reviewer kept every commit.
+
+- `e58a8ae` (tests) test: pin gateway backoff, probeBase fallback and chat open-failure baselines [R8-INPUT TG1]
+- `5d54093` (tests) test: pin turn-status, fallback, interrupted-end and spoken barge-in baselines for L2 and T3 [R8 TG2]
+- `224aa3e` (fix) fix(data): probeBase root fallback takes the root only when it answers Hermes's health [R8-INPUT item 6, R7-LEDGER L1]
+- `9e92502` (large, signed off by the Fable 5.2 advisor) fix(chat): expired staged files, open retry, resume-required reconnect, delivered-drop dedupe, screen-part voice claim [R8-INPUT, DECISIONS T2 T3 T7 T8, R7-LEDGER]
+- `b514300` (large, signed off by the Fable 5.2 advisor) refactor(chat): ChatReducer state-machine marker, ModelFallback step machine, one startsTurn test [SM-BUGS sm-b50 sm-b52, R8-INPUT, DECISIONS]
+- D21 ("Hermes refused the connection"): its group went red on one existing test that pinned the old backoff. The orchestrator landed it by hand as `0e142cc`, with an escalating wait (30 s, 1, 2, then 5 min) instead of a flat 5 minutes, because close 4513 is also what a restarting gateway answers.
+
+After round 8, unit tests: 2,273 `@Test`s.
+
 ## Reverted, and why
 
 - Round 2: `5230af2` (partial), committed as `5243206`. The finding (r2-r2-ui-07) only asks for weight(1f, fill=false) on the caption Texts. Replacing BoxWithConstraints with fillMaxWidth(0.82f).wrapContentWidth is a drive-by perf refactor that the comment itself justifies as avoiding subcomposition. It also changes layout: the outer column is now always at least 82% wide. It affects every transcript user row and is not needed for the fix. The ConfirmDialog scroll with pinned buttons (states2-07 alternative) and the OfflineBar maxLines=2 are in scope.
@@ -170,58 +208,43 @@ After round 6, `LiveGatewayTest` against the test Hermes 1.0 passed again. Unit 
 
 Both reverts were partial; the rest of each commit (the part the finding asked for) stays.
 
-## Needs your decision
+## Your decisions (2026-12-12) and where they landed
 
-These were left undone on purpose: they change design tokens or copy, or need a product call, or a fixer found the full fix went beyond its brief. Entries named only by an id are follow-ups a fixer reported: part of the finding is fixed and the reason the rest is not is given.
+You answered the open questions on 2026-12-12. Every answer was carried out in rounds 7 and 8:
 
-- Round 1 [r1-ui-07, r1-a11y-07] Text-colour tokens below AA (danger in both themes, light accent and warn, white on accent): Changes a palette token documented in design/HANDOFF.md. Candidate values: dark danger #E07B72 or #D9776E, light warn #8A6A2E. An alternative is text-only tokens.
-- Round 1 [r1-ui-12] Cold-start flash when the Theme setting differs from the system: setApplicationNightMode recreates activities on a theme switch and changes what System theme means.
-- Round 1 [r1-ui-13] Widget can be resized so small that its text clips: Either raise minResizeHeight to about 150dp (removes a size the user may use) or hide rows at small sizes.
-- Round 1 [r1-a11y-08] ink3 text on the accentSelected fill (drawer and settings hub): Changes the visual hierarchy: ink1 on selected rows, or a lighter fill.
-- Round 1 [r1-a11y-13] Paused cron rows dimmed to 0.6 alpha (about 2.3:1): Keep the dim or drop it; 0.8 alpha is still under AA.
-- Round 1 [r1-states-12, r1-states-06, r1-states-14] New empty or error copy: Logs Loading/No lines, Settings "Couldn't load" captions, Status empty section after an AuthException: New user-facing text and states; copy is the user's call.
-- Round 1 [r1-a11y-12 (AssistOverlay voice.error follow-up)] r1-a11y-12 (AssistOverlay voice.error follow-up): I did not touch the voice.error Text inside the merging clickable Row in AssistOverlay, as the verdict said. Making it a live region would spread to the whole Row, and TalkBack would re-read the live clock every second. To announce it properly, the error needs its own non-merged node, which means restructuring that Row. This should go in POLISH.md as a follow-up.
-- Round 1 [r1-states-12-captions] r1-states-12-captions: Adding 'Loading…' and 'No lines.' captions to LogsContent (in LogsScreen.kt) for the loading and empty states would add new UI text and new states. That is a product/UX choice, so it was left out as the brief said and belongs in POLISH.md.
-- Round 2 [r2-r2-ui-12] Reasoning-pick sparkle/shimmer/rainbow colours on the Warm (light) theme: Changes the look of a designed motion effect in one theme. Design call.
-- Round 2 [r2-states2-14] Assistant sheet after rotation: drop the held screenshot, keep it distorted, or close the sheet: UX behaviour choice for the assist sheet.
-- Round 2 [r2-a11y-r2-07] Offline Status 'Last known' rows dimmed to 0.55 alpha (fails AA): The dimming is a deliberate stale cue. Parked with the r1-a11y-13 cron-row decision. Only removing the alpha clears AA.
-- Round 2 [r2-a11y-r2-08] Touch target 44dp vs Android's 48dp: Design-system token from the handoff. App-wide visual change, or a new touch token across many sites.
-- Round 2 [r2-states2-01] r2-states2-01: Follow-up only, the fix itself is done. If a new chat with queued offline messages also has openError set, OpenFailed still hides the outbox. The verdict says not to touch the ChatScreen condition, because that would remove Retry. Showing the outbox inside or under OpenFailed is a UI/product decision.
-- Round 3 [h:device-bg-card-hidden-in-voice-and-assist] Show the phone-access card in VoiceScreen and the assistant sheet: New UI placement in the voice and assist surfaces (compact card design): the user's design call.
-- Round 3 [h:concurrency-second-live-session-from-assist] Second live voice session from the assistant: refuse, fall back to chained voice, or take over?: Product behaviour choice for a billed live session.
-- Round 3 [mc:1-0-typed-commands-refused] Answer a bare /model locally and rewrite /compact and /fork on 1.0?: Changes what typed slash commands do.
-- Round 3 [pr:F3] pr:F3: Out of scope per the brief. The awaited approval.respond/clarify.respond (reading the gateway's refusal instead of a fire-and-forget g<n> id) is still not done, so a server-side refusal (permission_denied when this socket is not subscribed, invalid_params) stays invisible.
-- Round 3 [attachments-staged-file-expired] attachments-staged-file-expired: Follow-up raised by the verifier for TC-1. Staged paths now survive a reconnect. If Hermes housekeeping deletes the cached file (MEDIA_CACHE_MAX_AGE_HOURS) before the send, prompt.submit is refused with invalid_params and the failed bubble's retry fails the same way every time. Fixing it means mapping that error in ChatViewModel/ChatAttachments to 'attach again', which is outside FG1's files.
-- Round 3 [prompt-unknown-until-resume] prompt-unknown-until-resume: Behaviour change to note. After a reconnect, a notification Approve for a session that no chat view model re-resumes now returns NotSent and the notification is reposted, instead of silently pretending it was sent. It stays unanswerable from the notification until that chat is opened (resumed). Resuming the session automatically before answering would be a larger, product-level change.
-- Round 3 [LER-4] LER-4: Partly fixed. A message.complete that has no `status` and has outcome cancelled or steered is now ignored: it does not end the turn and does not start a queued turn, but the replay watermark still moves. This matches the shape of every Hermes 1.0 `_settle_cancelled` call. The running turn's own interrupted end sends outcome=cancelled with status=interrupted, so it still ends the turn. Not done: checking for a foreign admission_id. That needs the running turn's admission id kept in ChatState (taken from message.start), and Frame.Event does not carry the envelope admission_id. Both files are outside this group. Also not done: settling a local queued echo that is bound to a cancelled admission, because echoes have no admission ids.
-- Round 3 [h:transcript-gateway-reconnect-drops-rows] h:transcript-gateway-reconnect-drops-rows: Only the queued-echo part is fixed. Two other losses on a 1.0 reconnect remain. (1) The partial streaming reply and running tool rows are dropped by the truncated rebuild. (2) Completed SideNotes and Subagent rows are not carried. The proper fix is to send replay_epoch / replay_from so a reconnect gets a real replay. That is a transport change outside ChatReducer, or a larger rebuild redesign.
-- Round 3 [TC-2/sor:F5] TC-2/sor:F5: The fix is client-side only: rebuild carries local echoes. Reading the resume snapshot's `pending` list instead (the fixSketch's 1.0 path, which would also restore queued messages sent from other clients) needs GatewayModels/ChatSync changes outside this group.
-- Round 3 [h:device-bg-grants-survive-signout] h:device-bg-grants-survive-signout: Deferred as the brief says: the group came to 155 changed lines (98 main code, 57 test) without it. A working version is written and was dropped before the final park. It adds DeviceController.signedOut(), which resets grants to DeviceGrants() (that also clears session grants), persists enabled and always as empty, sets the state to DeviceUiState() and clears waiting and claimedAt under the lock. AppContainer.signedOut() calls devices.signedOut(). It comes with a test, signingOutClearsTheSwitchesAndEveryGrant. Together that is about 8 main-code lines and 26 test lines. It is in /tmp/claude-999/s/008403729921/scratchpad/FG5-device-leases.full.patch, which is the full group patch (186 lines), not the sign-out piece on its own. Because AppContainer.signedOut() runs after the credentials are cleared, it cannot tell the old server to drop the registration. Rotating device_id and token, or tying grants to a server and profile, would be a product decision.
-- Round 3 [sm-w12] sm-w12: Not done, as the brief says: the full DeviceQueue state machine is a 'large' unit that needs advisor sign-off. This group only adds per-request claim times inside DeviceController.
-- Round 3 [h:data-loss-3] h:data-loss-3: The brief asks edit() to stash both the draft text and the attachments. Only the text is stashed. Ready images and PDF pages are already queued on the server for the next turn (on 1.0 they sit in CanonicalWire's staged list). Stashing them would not stop them going out with the edit, and their chips would then come back in the composer even though the server had already used the images. File chips could be stashed safely, but stashing only those would be inconsistent. So composer chips stay visible during the edit and go out with it, as they did before; edit() never dropped them, so they are not lost. Doing it properly means detaching the queued images and uploading them again, or refusing Edit while the composer holds chips. That is a product decision.
-- Round 3 [WS-5] WS-5: Only the decline set was extended. The second part of the brief, staying silent for window-owned methods on the canonical (Hermes 1.0) wire, was not done. On 1.0 the first frame settles the request, so even a 4404 still cancels a Desktop theme picker or tour in a shared session. Making the phone silent needs two things: (a) a canonical-wire signal in the router, and (b) a product trade-off. For (a), the only one today is RpcTransport.stopKeepsQueue, which means something else; a proper flag would touch ConnectionManager or RpcTransport, which this agent does not own. For (b), when the phone is the only client, a silent request blocks the agent until its deadline, and the router cannot see whether a Desktop is attached.
-- Round 4 [AUTH-4] Support Hermes behind a reverse-proxy sub-path, or reject non-root server URLs?: Either new feature scope or a new refusal; the user's call.
-- Round 4 [h:silent-failure-failed-turn-no-background-notice] Notify 'Hermes couldn't finish' for a failed turn in the background?: NotificationCoordinator says on purpose that failed turns are not notified; changing that is a product choice.
-- Round 4 [sm-b21, sm-b24, sm-b25, sm-b36] Live-voice and connection-card behaviours that synth marks as user decisions: Voice answering a waiting card, Listening shown after a stop phrase, focus loss while connecting, the settled connection card's text.
-- Round 4 [TC-4] TC-4: Part of TC-4 is not covered. If GatewayClient's outer timeout fires during the submit that follows a committed rewind, the caller still gets a plain IOException, not RewoundThenFailed. That timeout is set by withTimeoutOrNull in GatewayClient.request, which this group does not own, and it fires before the inner send timeout. That case still restores the old transcript. The desktop client's exact retry with the same mutate request_id is also not done; it would mean keeping rewind ids per session and target.
-- Round 4 [h:network-replay-epoch] h:network-replay-epoch: Partly covered. Its fix sketch prefers the gateway's own reconnect order (events.since first, then resume, so the server's catch_up runs) and taking the epoch from event envelopes. Both mean changing ChatReconnector, JsonRpc and Frame.Event, which this group does not own. Also, replayed frames are not passed through CanonicalWire.inbound: an approval.request or approval.settled inside a replay is not turned into a server request. The resume's prompt list still covers open prompts.
-- Round 4 [WS-4] WS-4: Only the prompt.submit part of WS-4 is fixed. The session.create part (one request_id per open attempt) cannot be done without editing CanonicalWire, because CanonicalWire.create always overwrites request_id with newId(). The brief forbids editing CanonicalWire.
-- Round 4 [h:network-ambiguous-send] h:network-ambiguous-send: The retry is now deduplicated on Hermes 1.0. The rest of the fix sketch is not done: treating a drop after the frame was sent as an unknown outcome, then checking history for the submission_id after resume and dropping the duplicate 'Not sent' copy. That is a larger change to the reconnect and restore path.
-- Round 4 [h:voice-circle-marked-sent-but-dropped] h:voice-circle-marked-sent-but-dropped: Only the phone-voice path is fixed. The live-voice path is not: before session.started, LiveVoiceController.ask returns false and onStarted never flushes the waiting question. AssistActivity also marks ScreenAsk Sent before the VM accepts the part. Both need edits in LiveVoiceController.kt or AssistActivity.kt, which this group does not own.
-- Round 4 [sor:F4] sor:F4: Not done (out of this group's scope or needs ChatViewModel/RpcException): the open() half of F4 (a failed first open with a saved transcript gets no retry), keeping error.data reason/field in RpcException, and treating a permission_denied 'resume required' refusal from prompt.submit as a trigger for sync.reconnect(). There is also a product choice: retries are bounded (5 retries over about 31 s) and then fall back to the old Idle plus toast. A session that keeps refusing still ends unsubscribed after that point; retrying forever would instead show the chat offline indefinitely, for example for a deleted session.
-- Round 4 [WS-6] WS-6: I did only the log part of WS-6, as the brief asked. The rest of the fix sketch is not done: showing the last close reason in ConnectionState/HermesState, and treating an HTTP 403 upgrade refusal or a 4513 close as a slower or terminal state with a message the user sees. That changes the state model and what the user sees, so it is a product decision.
-- Round 4 [sm-b63-recording-stretch] sm-b63-recording-stretch: The fix stops a language change from dropping the utterance while server STT is transcribing (the case in the brief and the reproduction). The verifier also found that in server mode, restartListening during the recording stretch, before Transcribing, still cancels the run and loses the sentence. The restart is pointless there because server STT ignores the language. Fixing that needs a SpeechInput flag such as 'usesLanguage' in Speech.kt and ServerSpeechInput.kt, which this group does not own. Recommend a small follow-up in a group that owns those files, or folding it into sm-w28 (LanguageChanged as a no-op for language-agnostic inputs).
-- Round 5 [h:voice-circle-turn-bypasses-controller] h:voice-circle-turn-bypasses-controller: ChatViewModel cannot reach the phone VoiceController. ChatVoice keeps it private (`controller`) and has no pass-through, so a VoiceController hook (for example `claimTurn(): Boolean`, which marks the circled turn as awaited with turnSeen and returns and clears interruptedSinceLastSend) could not be called from sendScreenPart. The fix needs a one-line pass-through in ChatVoice.kt (`fun claimTurn() = controller?.claimTurn() ?: false`), which is not an owned file. It also needs about 12 lines in VoiceController, about 3 in sendScreenPart (pass `interrupted = voice.claimTurn()` to both startTurn calls) and a test. That is about 40 lines in total, so it fits a small fix group that owns ChatVoice.kt, VoiceController.kt and ChatViewModel.kt. Adding only the VoiceController half would leave unused code, so nothing was changed for this finding.
+- Text colours below AA: AA values adopted, including the light accent #6556C7 and white on accent (`f4e7ae1`, `fdfd463`).
+- Selected rows: full-strength ink1 text (`efed6a1`).
+- Dimmed paused cron and stale Status rows: no dimming, an ink2 "Paused" or "Last known · N min ago" label instead (`8b63476`).
+- 44dp vs 48dp touch targets: the 44dp look stays, with 48dp of touch room (`f9417da` and the group commits).
+- Cold-start theme flash: fixed (`bc2111a`).
+- Widget at small sizes: lower rows hidden (`f3f10cd`).
+- Sparkle colours: retuned for the light theme only (`f4e7ae1`).
+- Empty and error copy for Logs, Settings and Status: your copy (`efed6a1`, `6c0443f`, `8b63476`).
+- Assistant sheet after rotation: the picture is dropped, with "The screen changed. Long-press again to circle." (`6af925f`).
+- Phone-access card in voice and the assistant sheet: a compact card (`6af925f`).
+- Second live session from the assistant: takes over (`379b455`).
+- Live voice while a card waits: queues behind the card (`379b455`).
+- Audio focus lost while connecting: "Live voice stopped: another app is using audio" (`379b455`).
+- After a stop phrase: "Ending…" (`379b455`).
+- Bare /model, /compact, /fork on Hermes 1.0: handled by the app (`61c56c2`).
+- Edit with composer chips: no change, as decided.
+- Failed turn in the background: "Hermes couldn't finish" (`f7c6da8`).
+- Outbox hidden under an open error: shown under it (`6af925f`).
+- Settled connection card: "Connected: <name>", "Skipped" or "Expired" (`0edbbf6`).
+- Reverse-proxy sub-path addresses: supported (`0c9a62c`).
+- Socket refused (403 or 4513): "Hermes refused the connection" and slower retries (round 8).
+- Sign-out: tells the old Hermes that phone access is off first, keeps the device id (`27764ad`).
 
-- Round 6 [sm-b61] Settings sections: tell "couldn't load" apart from "empty". This needs new copy and states, which is your call.
-- Round 6 [h:device-bg-grants-survive-signout] Sign-out now clears the phone-access switches and grants (`1948f52`), but keeps the device id and token. Should it rotate them, or unregister the phone from the old server? Sign-out also does not tell the old Hermes that phone access is off, because the credentials are already gone by then.
+The technical follow-ups from the same list were done too: the voice.error live region, the TC-4 rewind timeout, LER-4's foreign admission, replayed prompts through CanonicalWire, sor:F4's bounded open retry, the ambiguous-send duplicate, the expired staged file, `claimTurn`, `usesLanguage` for server speech, and finished side notes kept over a rebuild. WS-5 stays as it is: the phone keeps declining Desktop-only requests.
 
-## What the next round would have looked at
+Still open, with no decision needed: `pr:F3` (wait for Hermes's reply to approval and clarify answers), `prompt-unknown-until-resume`, reading the 1.0 resume snapshot's `pending` list, `sor:F7`, and the remaining state-machine conversions.
 
-- Round 6 left: `sor:F7` (resume with omit_messages and read the transcript separately); `sm-b11`, `sm-b43`, `sm-b44` (assistant model applied versus attempted, conditional rename rollback, loss in the open's tail; these belong to sm-w08/sm-w26); `sm-b50`, `sm-b51`, `sm-b52` (ChatReducer fallback flag, restored status, failed echo turnStart; sm-w15); `sm-b03`, `sm-b49` (staged screen picture after a failed submit, dead `Input.Send` branch; sm-w04/sm-w03). Where the selection frame lands after a rotation (`sm-b10`) waits on the r2-states2-14 decision; only the crash was fixed.
-- 17 state-machine conversions still pending in `docs/state-machines.md`: `sm-w03`, `sm-w04`, `sm-w07`, `sm-w08`, `sm-w15`, `sm-w17` to `sm-w22`, `sm-w24` to `sm-w29`. `sm-w05` and `sm-w06` were done in round 6.
-- A fresh audit of all seven lanes on the new code (rounds 3-6 did not audit), then low-severity findings, then tests for code still without them.
-- A phone smoke test of 0.19.0, which also covers the 0.18.0 device assistant that was never run on a phone.
+## What the next round would look at
+
+- Round 8 left: the 1.0 resume snapshot's `pending` list (rest of T9), `sor:F7`, `sm-b11` and `sm-b44` (sm-w08/sm-w26), `sm-b03` (sm-w04), `pr:F3`.
+- State-machine conversions still pending in `docs/state-machines.md` (`sm-w15` was done in round 8).
+- A fresh audit of all seven lanes on the new code (rounds 3-8 did not audit).
+- A phone smoke test, which also covers the 0.18.0 device assistant that was never run on a phone.
 
 ## Dropped by the verifiers
 
