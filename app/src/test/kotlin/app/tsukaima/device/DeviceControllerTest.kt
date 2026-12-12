@@ -43,6 +43,8 @@ class DeviceControllerTest {
     private class Api : DeviceApi {
         val registrations = mutableListOf<JsonObject>()
         val queue = ArrayDeque<JsonObject>()
+        /** Whole claims, taken before [queue]: one claim can hand out several requests, as the plugin does (up to 4). */
+        val batches = ArrayDeque<List<JsonObject>>()
         val completed = mutableListOf<Triple<String, String, JsonObject>>()
         var claims = 0
         var failRegister: Exception? = null
@@ -57,7 +59,7 @@ class DeviceControllerTest {
         override suspend fun claim(deviceId: String, token: String): List<JsonObject> {
             claims++
             failClaim?.let { throw it }
-            return listOfNotNull(queue.removeFirstOrNull())
+            return batches.removeFirstOrNull() ?: listOfNotNull(queue.removeFirstOrNull())
         }
         override suspend fun complete(deviceId: String, token: String, requestId: String, lease: String, result: JsonObject) {
             completed += Triple(requestId, lease, result)
@@ -290,6 +292,64 @@ class DeviceControllerTest {
         runCurrent()
         assertEquals("Hermes stopped waiting for the phone", rig.toasts.last())
         assertTrue(rig.api.completed.isEmpty())
+    }
+
+    @Test
+    fun aLateAnswersReclaimGivesTheOtherWaitingRequestsTheirNewLeases() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health), always = setOf("health.write:weight"))))
+        // One claim hands out a card (r1) and a write the user always allows (r2) behind it.
+        rig.api.batches += listOf(request("r1", "health.summary", steps, lease = "a".repeat(32)), request("r2", "health.log", weight, lease = "b".repeat(32)))
+        rig.controller.start()
+        runCurrent()
+        assertEquals("r1", rig.controller.state.value.prompt!!.request.id)
+        // Answered 40 s later: both leases lapsed, and the re-claim hands both out anew.
+        rig.now += 40_000
+        rig.api.batches += listOf(request("r1", "health.summary", steps, lease = "c".repeat(32)), request("r2", "health.log", weight, lease = "d".repeat(32)))
+        rig.controller.answer(DeviceChoice.Once)
+        runCurrent()
+        assertEquals(listOf("r1" to "c".repeat(32), "r2" to "d".repeat(32)), rig.api.completed.map { it.first to it.second })
+        assertEquals(1, rig.health.logged)
+        assertTrue(rig.toasts.isEmpty())
+    }
+
+    @Test
+    fun aWriteHermesGaveUpOnDoesNotRunAndItsCardMakesWayForNewRequests() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
+        rig.api.queue += request("r1", "health.log", weight)
+        rig.controller.start()
+        runCurrent()
+        // Past expires_at (1_796_780_254.5) with the lease lapsed: tapping Allow writes nothing and posts nothing.
+        rig.now = 1_796_780_260_000L
+        val claims = rig.api.claims
+        rig.controller.answer(DeviceChoice.Once)
+        runCurrent()
+        assertEquals(0, rig.health.logged)
+        assertTrue(rig.api.completed.isEmpty())
+        assertEquals(claims, rig.api.claims)
+        assertEquals("Hermes stopped waiting for the phone", rig.toasts.last())
+
+        // A card left open past the deadline and the last lease goes by itself, and the next request is claimed.
+        rig.api.queue += request("r2", "health.log", weight, expires = 1_796_780_600.0)
+        advanceTimeBy(20_000)
+        assertEquals("r2", rig.controller.state.value.prompt!!.request.id)
+        rig.now = 1_796_780_640_000L
+        rig.api.queue += request("r3", "health.summary", steps, expires = 1_796_780_900.0)
+        advanceTimeBy(25_000)
+        assertEquals("r3", rig.controller.state.value.prompt!!.request.id)
+        assertEquals(0, rig.health.logged)
+    }
+
+    @Test
+    fun aServerOrProfileChangeRegistersAgainOnlyWithPhoneAccessOn() = runTest {
+        val on = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
+        on.controller.registerAgain()
+        runCurrent()
+        assertEquals(listOf("health.read", "health.write"), on.api.registrations.single()["grants"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        val off = Rig(this)
+        off.controller.registerAgain()
+        runCurrent()
+        assertTrue(off.api.registrations.isEmpty())
     }
 
     @Test

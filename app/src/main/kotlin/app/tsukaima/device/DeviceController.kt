@@ -66,8 +66,11 @@ data class DeviceUiState(
  * Requests are claimed only while [active] says the app is in front and connected: a card needs someone to see it.
  * [poke] (the agent just started a `mobile_*` tool) makes the next claim immediate and the following ones quick.
  *
- * A claim's lease lasts 35 s, the request itself five minutes. An answer that comes later than the lease is posted
- * under a fresh one: the request is claimed again once the old lease lapsed.
+ * A claim's lease lasts 35 s, the request itself five minutes. Each request's lease is timed from its own claim; a
+ * claim that hands out a request already waiting replaces that copy's lease. Nothing runs under a lease that may have
+ * lapsed: the request is claimed again first (once the old lease lapsed, the plugin hands it out anew), and one Hermes
+ * gave up on is not run at all, or the phone would write what the agent was told expired. The answer is posted under
+ * a fresh lease the same way when running it took long.
  */
 class DeviceController(
     private val api: DeviceApi,
@@ -92,16 +95,18 @@ class DeviceController(
 
     private val lock = Mutex()
     private val waiting = ArrayDeque<DeviceRequest>()
-    private var claimedAt = 0L
+    /** When each request's current lease was handed out, by request id (guarded by [lock]). */
+    private val claimedAt = HashMap<String, Long>()
     private var quickUntil = 0L
     private var loop: Job? = null
 
-    /** Starts claiming requests (idempotent); call once the app is signed in. */
+    /** Starts claiming requests (idempotent); call once the app is signed in and its settings are loaded. */
     fun start() {
         if (loop != null) return
         loop = scope.launch {
             if (saved.enabled.isNotEmpty()) logging("register") { register() }
             while (true) {
+                if (_state.value.prompt != null) logging("expire") { dropExpiredPrompt() }
                 if (saved.enabled.isNotEmpty() && active() && _state.value.prompt == null) logging("claim") { claim() }
                 delay(if (clock() < quickUntil) quickPollMs else idlePollMs)
             }
@@ -170,6 +175,15 @@ class DeviceController(
     /** Registers again with what the phone shares now (the user may have changed a permission). */
     suspend fun register() = register(saved.enabled)
 
+    /**
+     * The server or profile changed: every profile pairs its own devices, so the phone registers with that one too,
+     * or each claim gets a 403 while Settings still shows the switches on. Nothing happens with phone access off.
+     */
+    fun registerAgain() {
+        if (saved.enabled.isEmpty()) return
+        scope.launch { logging("register") { register() } }
+    }
+
     private suspend fun register(enabled: Set<Capability>) {
         val shared = handlers.filter { it.capability in enabled }.associate { it.capability to runCatching { it.shared() }.getOrDefault(Shared()) }
         api.register(saved.deviceId, registration(shared.values))
@@ -195,14 +209,14 @@ class DeviceController(
         scope.launch {
             lock.withLock {
                 if (choice == DeviceChoice.Deny) {
-                    finish(prompt.request, failed("The user declined this request on the phone."))
+                    finish(prompt.request) { failed("The user declined this request on the phone.") }
                 } else {
                     grants = grants.with(choice, prompt.keys)
                     if (choice == DeviceChoice.Always) {
                         persist(saved.copy(always = grants.always))
                         _state.update { it.copy(always = grants.always) }
                     }
-                    finish(prompt.request, run(prompt.request))
+                    finish(prompt.request) { run(prompt.request) }
                 }
                 next()
             }
@@ -213,9 +227,29 @@ class DeviceController(
         if (_state.value.prompt != null) return@withLock
         val claimed = api.claim(saved.deviceId, saved.token).mapNotNull(DeviceRequest::parse)
         if (claimed.isEmpty()) return@withLock
-        claimedAt = clock()
         quickUntil = clock() + QUICK_WINDOW_MS
-        waiting.addAll(claimed.filter { new -> waiting.none { it.id == new.id } })
+        queue(claimed)
+        next()
+    }
+
+    /** Queues freshly claimed requests; one already waiting keeps its place and takes the new lease. Called with [lock] held. */
+    private fun queue(claimed: List<DeviceRequest>) {
+        claimed.forEach { fresh ->
+            claimedAt[fresh.id] = clock()
+            val at = waiting.indexOfFirst { it.id == fresh.id }
+            if (at >= 0) waiting[at] = fresh else waiting.add(fresh)
+        }
+    }
+
+    /**
+     * The open card's request expired on Hermes (its deadline and any lease are past): the card goes, so it neither
+     * runs late nor holds back every newer request.
+     */
+    private suspend fun dropExpiredPrompt() = lock.withLock {
+        val open = _state.value.prompt ?: return@withLock
+        if (clock() / 1000.0 < open.request.expiresAt + LEASE_MS / 1000.0) return@withLock
+        _state.update { if (it.prompt === open) it.copy(prompt = null) else it }
+        claimedAt.remove(open.request.id)
         next()
     }
 
@@ -228,14 +262,14 @@ class DeviceController(
             } catch (c: CancellationException) {
                 throw c
             } catch (e: DeviceRefusal) {
-                finish(request, failed(e.message ?: "refused"))
+                finish(request) { failed(e.message ?: "refused") }
                 continue
             } catch (e: Exception) {
-                finish(request, failed("the phone could not read the request: ${e::class.java.simpleName}"))
+                finish(request) { failed("the phone could not read the request: ${e::class.java.simpleName}") }
                 continue
             }
             if (grants.cover(prompt.keys)) {
-                finish(request, run(request))
+                finish(request) { run(request) }
                 continue
             }
             _state.update { it.copy(prompt = prompt) }
@@ -269,29 +303,40 @@ class DeviceController(
     }
 
     /**
-     * Posts [result] for [request]. Past the lease (the user took their time) the request is claimed again first:
-     * the plugin hands it out anew once the old lease lapsed, until the request expires.
+     * Works out [result] for [request] and posts it, each step under a lease still trusted: past it (the user took
+     * their time, or running took long) the request is claimed again first. A request Hermes gave up on is not run.
      */
-    private suspend fun finish(request: DeviceRequest, result: JsonObject) {
+    private suspend fun finish(request: DeviceRequest, result: suspend () -> JsonObject) {
         try {
-            var lease = request.lease
-            if (clock() - claimedAt > LEASE_SAFE_MS) {
-                lease = reclaim(request) ?: return toast("Hermes stopped waiting for the phone")
-            }
-            api.complete(saved.deviceId, saved.token, request.id, lease, result)
+            val held = leased(request) ?: return toast("Hermes stopped waiting for the phone")
+            val answer = result()
+            val current = leased(held) ?: return toast("Hermes stopped waiting for the phone")
+            api.complete(saved.deviceId, saved.token, current.id, current.lease, answer)
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
             toast("Couldn’t send the phone’s answer to Hermes")
+        } finally {
+            claimedAt.remove(request.id)
         }
     }
 
-    private suspend fun reclaim(request: DeviceRequest): String? {
+    /**
+     * [request] under a lease still trusted: as it is while its own claim is recent, else claimed again. Null once its
+     * deadline passed too, as Hermes then expires it rather than hand it out again.
+     */
+    private suspend fun leased(request: DeviceRequest): DeviceRequest? = when {
+        clock() - (claimedAt[request.id] ?: 0L) <= LEASE_SAFE_MS -> request
+        clock() / 1000.0 >= request.expiresAt -> null
+        else -> reclaim(request)
+    }
+
+    private suspend fun reclaim(request: DeviceRequest): DeviceRequest? {
         while (clock() / 1000.0 < request.expiresAt + LEASE_MS / 1000.0) {
             val again = api.claim(saved.deviceId, saved.token).mapNotNull(DeviceRequest::parse)
-            claimedAt = clock()
-            again.filter { it.id != request.id && waiting.none { w -> w.id == it.id } }.forEach(waiting::add)
-            again.firstOrNull { it.id == request.id }?.let { return it.lease }
+            // The others the claim handed out take their new leases; the ones it did not keep theirs.
+            queue(again.filter { it.id != request.id })
+            again.firstOrNull { it.id == request.id }?.let { fresh -> claimedAt[fresh.id] = clock(); return fresh }
             delay(quickPollMs)
         }
         return null

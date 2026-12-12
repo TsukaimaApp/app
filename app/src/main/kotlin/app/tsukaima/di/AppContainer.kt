@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -441,7 +442,15 @@ class AppContainer(context: Context) {
                 if (event.type == "tool.start" && (event.payload["name"] as? JsonPrimitive)?.contentOrNull?.startsWith("mobile_") == true) devices.poke()
             }
         }
-        devices.start()
+        // Phone access starts once signed-in settings are loaded (registering before would go to no server) and
+        // registers again whenever the server or profile changes, as every profile pairs its own devices.
+        appScope.launch {
+            var started = false
+            settings.filterNotNull().filter { it.onboarded && it.serverUrl.isNotBlank() }.map { it.serverUrl to it.profile }
+                .distinctUntilChanged().collect {
+                    if (started) devices.registerAgain() else { devices.start(); started = true }
+                }
+        }
     }
 
     /**
