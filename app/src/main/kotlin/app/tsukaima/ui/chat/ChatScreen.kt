@@ -642,6 +642,7 @@ private fun ChatColumn(
             turnLive = state.chat.queuesSends,
             onStop = actions.onStop,
             onMore = { actions.onMenu(ChatMenu.Send) },
+            hasSendItems = sendItems(state, actions).isNotEmpty(),
             onVoice = actions.onVoice,
             focusRequester = composerFocus,
             editCaption = state.editCaption,

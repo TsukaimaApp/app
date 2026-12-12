@@ -101,6 +101,11 @@ data class ChatUiState(
     val pendingEdit: Long? = null,
     /** The message being edited was sent with attachments, which the edit does not include. */
     val editDropsAttachments: Boolean = false,
+    /**
+     * What the composer held when the edit began ([pendingEdit]): put back when the edit is cancelled or sent, so
+     * an Edit never costs the user a typed draft. Null outside edit mode.
+     */
+    val draftBeforeEdit: String? = null,
     /** Voice mode's state; non-null while the voice screen is open. */
     val voice: VoiceState? = null,
     /** The voice language setting (BCP-47 tag), mirrored from settings; null = system default. */

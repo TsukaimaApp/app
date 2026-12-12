@@ -70,6 +70,15 @@ object Attachments {
     /** Hermes `_PDF_ATTACH_MAX_PAGES`: `pdf.attach` renders at most this many pages per call. */
     const val PDF_MAX_PAGES = 25
 
+    /**
+     * Hermes 1.0 `_ATTACHMENT_LIMIT`: `prompt.submit` refuses a message with more images than this
+     * (`invalid_params`, which says nothing about the count), so the composer takes no more. Every image chip
+     * counts, uploading or failed too (a retry would make it one), and so does a screen picture put back in the
+     * composer by a failed send. PDFs do not: on 1.0 they go into the workspace as files.
+     */
+    const val MAX_IMAGES = 10
+    const val TOO_MANY_IMAGES = "At most $MAX_IMAGES images per message"
+
     fun tooLarge(size: Long?): Boolean = size != null && size > MAX_BYTES
 
     /** "820 B", "12 KB", "1.4 MB" (decimal units, like the 12 MB cap). */
@@ -178,8 +187,13 @@ internal class ChatAttachments(
      */
     private val uploads = Mutex()
 
+    /**
+     * Uploads [files] (picked, shared or captured) one by one. Images past [Attachments.MAX_IMAGES] in the composer
+     * are not attached: they are released, with one toast for the lot.
+     */
     fun attach(files: List<PickedFile>) {
         scope.launch {
+            var tooMany = false
             for (file in files) {
                 val info = try {
                     withContext(io) { file.describe() }
@@ -195,12 +209,21 @@ internal class ChatAttachments(
                     onReleased(file)
                     continue
                 }
+                val kind = Attachments.kindFor(info.mime, info.name)
+                if (kind == AttachmentKind.Image &&
+                    state.value.attachments.count { it.kind == AttachmentKind.Image } >= Attachments.MAX_IMAGES
+                ) {
+                    tooMany = true
+                    onReleased(file)
+                    continue
+                }
                 val id = "att-${++counter}"
                 sources[id] = file to info
-                val chip = PendingAttachment(id, info.name, Attachments.kindFor(info.mime, info.name), info.size ?: 0, AttachmentStatus.Uploading)
+                val chip = PendingAttachment(id, info.name, kind, info.size ?: 0, AttachmentStatus.Uploading)
                 state.update { it.copy(attachments = it.attachments + chip) }
                 upload(id)
             }
+            if (tooMany) backend.toast(Attachments.TOO_MANY_IMAGES)
         }
     }
 

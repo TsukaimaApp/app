@@ -18,8 +18,12 @@ import app.tsukaima.domain.chat.ChatReducer
  * undone if the server refuses it ([failed]).
  *
  * Edit restores only the message's text: attachments it was sent with are not put back in the composer (the
- * caption says so). Regenerate replays what was submitted ([ChatItem.UserMessage.promptText]), so `@file:` refs
- * ride along; a send that queued images is not offered, since the server consumed them.
+ * caption says so). The text typed before the Edit is kept aside ([ChatUiState.draftBeforeEdit]) and comes back
+ * when the edit is cancelled or sent. Chips already in the composer stay there and go with the edit: queued images
+ * sit on the server for the next turn, so they could not be held back from it anyway.
+ *
+ * Regenerate replays what was submitted ([ChatItem.UserMessage.promptText]), so `@file:` refs ride along; a send
+ * that queued images is not offered, since the server consumed them.
  *
  * [forgetFailed] drops the Retry state of failed bubbles a successful rewind removed; [reload] replaces the
  * transcript with the stored history (after a cut the server applied but could not follow with the new turn).
@@ -35,19 +39,34 @@ internal class ChatEdits(
     private val reload: suspend (live: String) -> Unit,
     private val nextLocalId: () -> String,
 ) {
-    /** "Edit" on user message [id]: its text goes into the composer and the next send replaces it. */
+    /**
+     * "Edit" on user message [id]: its text goes into the composer and the next send replaces it. What was typed
+     * before is kept aside (a second Edit keeps the draft from before the first).
+     */
     fun edit(id: String) {
         state.update { it.copy(messageMenu = null) }
         val item = state.value.chat.items.firstOrNull { it.id == id } as? ChatItem.UserMessage ?: return
         val row = item.rowId?.takeIf { !item.failed } ?: return
-        state.update { it.copy(input = item.text, pendingEdit = row, editDropsAttachments = item.attachments.isNotEmpty()) }
+        state.update {
+            it.copy(
+                input = item.text, pendingEdit = row, editDropsAttachments = item.attachments.isNotEmpty(),
+                draftBeforeEdit = if (it.pendingEdit != null) it.draftBeforeEdit else it.input,
+            )
+        }
     }
 
-    /** A tap on the "Editing" caption: leaves edit mode and clears the composer. */
-    fun cancel() = state.update { if (it.pendingEdit == null) it else it.copy(input = "", pendingEdit = null, editDropsAttachments = false) }
+    /** A tap on the "Editing" caption: leaves edit mode and puts back what the composer held before the edit. */
+    fun cancel() = state.update {
+        if (it.pendingEdit == null) it else it.copy(input = it.draftBeforeEdit.orEmpty(), pendingEdit = null, editDropsAttachments = false, draftBeforeEdit = null)
+    }
 
-    /** A new live session: an edit of the old session's row can no longer be sent, so the text stays as a draft. */
-    fun onLiveChanged() = state.update { if (it.pendingEdit == null) it else it.copy(pendingEdit = null, editDropsAttachments = false) }
+    /**
+     * A new live session: an edit of the old session's row can no longer be sent, so the text stays as a draft
+     * (under the one from before the edit).
+     */
+    fun onLiveChanged() = state.update {
+        if (it.pendingEdit == null) it else it.copy(input = withDraft(it.draftBeforeEdit, it.input), pendingEdit = null, editDropsAttachments = false, draftBeforeEdit = null)
+    }
 
     /** Send while editing row [row]: [text] and the composer's ready attachments replace that message. */
     fun send(live: String, text: String, row: Long) {
@@ -81,7 +100,11 @@ internal class ChatEdits(
                 cut, text, localId, flair, shownAttachments,
                 promptText = promptText, imagesSent = sent.any { a -> a.queued }, now = WallClock.now(),
             )
-            if (fromComposer) it.copy(chat = chat, input = "", pendingEdit = null, editDropsAttachments = false) else it.copy(chat = chat)
+            if (fromComposer) {
+                it.copy(chat = chat, input = it.draftBeforeEdit.orEmpty(), pendingEdit = null, editDropsAttachments = false, draftBeforeEdit = null)
+            } else {
+                it.copy(chat = chat)
+            }
         }
         val droppedFailed = before.chat.items
             .filter { it is ChatItem.UserMessage && it.failed && state.value.chat.items.none { kept -> kept.id == it.id } }
@@ -104,7 +127,8 @@ internal class ChatEdits(
      * A refused rewind. Storage failures (5070–5072) come after the server archived the cut rows, so the history is
      * reloaded; anything else changed nothing there, so the transcript snapshot comes back, with what arrived during
      * the request ([afterRefusal]; unless a rebuild from history replaced it meanwhile). An edit keeps its text and
-     * attachments in the composer, and its row unless the row is gone (4018).
+     * attachments in the composer, and its row unless the row is gone (4018). The draft the rewind put back (and
+     * anything typed since) goes aside again, or above the text when edit mode ends.
      */
     private suspend fun failed(
         e: Exception, live: String, localId: String, before: ChatUiState, text: String, sent: List<PendingAttachment>,
@@ -121,9 +145,10 @@ internal class ChatEdits(
             if (!fromComposer) return@update restored
             val keepRow = !archived && !gone
             restored.copy(
-                input = s.input.ifEmpty { text },
+                input = if (keepRow) text else withDraft(s.input, text),
                 pendingEdit = row.takeIf { keepRow },
                 editDropsAttachments = before.editDropsAttachments && keepRow,
+                draftBeforeEdit = s.input.takeIf { keepRow },
             )
         }
         if (fromComposer) {
@@ -153,6 +178,12 @@ internal class ChatEdits(
 
         /** `prompt.submit`: session storage failed after the cut was written (disk full, write error, unavailable). */
         private val STORAGE_FAILURES = 5070..5072
+
+        /** [text] left in the composer when edit mode ends, after the [draft] from before the edit (if any). */
+        fun withDraft(draft: String?, text: String): String {
+            val kept = draft?.takeIf { it.isNotBlank() } ?: return text
+            return if (text.isBlank()) kept else kept + "\n\n" + text
+        }
 
         /**
          * The transcript after a refused rewind: the pre-rewind snapshot [before], each item in the version [now] holds

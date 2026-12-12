@@ -78,7 +78,7 @@ class ChatAttachmentsTest {
            "count":$pages,"text":"[User attached PDF: report.pdf ($pages page(s))]"}""",
     )
 
-    private class Harness(scope: TestScope, live: String) {
+    private class Harness(scope: TestScope, live: String, onReleased: (PickedFile) -> Unit = {}) {
         val transport = Transport()
         val toasts = mutableListOf<String>()
         val state = MutableStateFlow(ChatUiState())
@@ -86,8 +86,44 @@ class ChatAttachmentsTest {
             if (m.name == "toast") toasts += args[0] as String else error("unexpected ChatBackend.${m.name}")
         } as ChatBackend
         val dispatcher = StandardTestDispatcher(scope.testScheduler)
-        val attachments = ChatAttachments(GatewaySession(transport), backend, scope, dispatcher, state) { live }
+        val attachments = ChatAttachments(GatewaySession(transport), backend, scope, dispatcher, state, onReleased) { live }
         val chips get() = state.value.attachments
+    }
+
+    private val imageAttached = """{"attached":true,"path":"/h/images/upload_1.png","count":1,"width":1,"height":1}"""
+
+    @Test
+    fun theComposerTakesAtMostTenImagesAndSaysSo() = runTest {
+        val released = mutableListOf<PickedFile>()
+        val h = Harness(this, live) { released += it }
+        h.transport.results["image.attach_bytes"] = obj(imageAttached)
+        h.transport.results["file.attach"] = obj("""{"attached":true,"name":"notes.txt","path":"/w/notes.txt","ref_text":"@file:notes.txt"}""")
+
+        val shots = (1..12).map { File("shot$it.png", "image/png", byteArrayOf(1)) }
+        h.attachments.attach(shots + File("notes.txt", "text/plain", byteArrayOf(2)))
+        advanceUntilIdle()
+
+        assertEquals((1..10).map { "shot$it.png" } + "notes.txt", h.chips.map { it.name })
+        assertTrue(h.chips.all { it.status == AttachmentStatus.Ready })
+        assertEquals(10, h.transport.count("image.attach_bytes"))
+        assertEquals(listOf("shot11.png", "shot12.png"), released.map { (it as File).name })
+        assertEquals(listOf(Attachments.TOO_MANY_IMAGES), h.toasts)
+    }
+
+    @Test
+    fun aScreenPictureInTheComposerCountsAsOneOfTheTenButAPdfDoesNot() = runTest {
+        val h = Harness(this, live)
+        h.transport.results["image.attach_bytes"] = obj(imageAttached)
+        h.transport.results["pdf.attach"] = pdfResult(2)
+        // A failed send put its screen picture back in the composer, next to eight picked images.
+        val screen = PendingAttachment("screen-1", "screen.jpg", AttachmentKind.Image, 9, AttachmentStatus.Ready, serverPath = "/h/images/s.jpg", liveSessionId = live)
+        h.state.value = ChatUiState(attachments = listOf(screen) + (1..8).map { PendingAttachment("p$it", "p$it.png", AttachmentKind.Image, 9, AttachmentStatus.Ready) })
+
+        h.attachments.attach(listOf(File("a.png", "image/png", byteArrayOf(1)), pdf, File("b.png", "image/png", byteArrayOf(1))))
+        advanceUntilIdle()
+
+        assertEquals(listOf("a.png", "report.pdf"), h.chips.drop(9).map { it.name })
+        assertEquals(listOf(Attachments.TOO_MANY_IMAGES), h.toasts)
     }
 
     @Test

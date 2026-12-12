@@ -22,4 +22,14 @@ class ComposerActionTest {
         assertEquals(ComposerAction.Send, composerAction("fixed", false, true, false, true, turnLive = true, editing = true))
     }
     @Test fun disabledIsSend() = assertEquals(ComposerAction.Send, composerAction("", false, false, false, true))
+    @Test fun aChipThatCannotBeSentYetOffersNoMoreDuringATurn() {
+        // Only an uploading (or failed) chip, no text: the ways to send are empty, so More would open nothing.
+        assertEquals(ComposerAction.Stop, composerAction("", true, true, true, true, hasSendItems = false))
+        assertEquals(ComposerAction.Send, composerAction("", true, true, false, true, turnLive = true, hasSendItems = false))
+    }
+    @Test fun moreFollowsTheWaysToSend() {
+        assertEquals(ComposerAction.StopAndMore, composerAction("", true, true, true, true, hasSendItems = true))
+        assertEquals(ComposerAction.More, composerAction("", true, true, false, true, turnLive = true, hasSendItems = true))
+        assertEquals(ComposerAction.Stop, composerAction("hi", false, true, true, true, hasSendItems = false))
+    }
 }

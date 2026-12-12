@@ -68,9 +68,11 @@ enum class ComposerAction { Voice, Send, Stop, StopAndMore, More }
  * Pure choice for the trailing slot. During the agent's turn there is no plain Send, because a message can go four
  * ways then (steer the turn, queue behind it, a side question, a background task) and the user picks one:
  * while a turn is [running] on an [enabled] composer, [ComposerAction.Stop], plus More
- * ([ComposerAction.StopAndMore]) once there is something to send (text or attachments); while a send would
- * otherwise queue ([turnLive]: the turn paused on an approval, question or prompt, or between turns while a queued
- * message still waits — the chat's `queuesSends`) a message to send gets [ComposerAction.More] alone.
+ * ([ComposerAction.StopAndMore]) once that menu has an entry ([hasSendItems]: the caller's ways to send are not
+ * empty; text or attachments by default); while a send would otherwise queue ([turnLive]: the turn paused on an
+ * approval, question or prompt, or between turns while a queued message still waits — the chat's `queuesSends`) a
+ * message to send gets [ComposerAction.More] alone. A More with an empty menu would open nothing, so a chip still
+ * uploading (or failed) with no text is no reason for it.
  * [ComposerAction.Voice] when it is enabled, voice is [voiceAvailable] and there is nothing to send; otherwise
  * [ComposerAction.Send]. While [editing] a sent message there is no menu (an edit waits for the turn to end): Stop
  * alone while it runs, else the plain Send.
@@ -83,9 +85,10 @@ fun composerAction(
     voiceAvailable: Boolean,
     turnLive: Boolean = running,
     editing: Boolean = false,
+    hasSendItems: Boolean = value.isNotBlank() || hasAttachments,
 ): ComposerAction = when {
-    running && enabled -> if ((value.isBlank() && !hasAttachments) || editing) ComposerAction.Stop else ComposerAction.StopAndMore
-    turnLive && enabled && !editing && (value.isNotBlank() || hasAttachments) -> ComposerAction.More
+    running && enabled -> if (!hasSendItems || editing) ComposerAction.Stop else ComposerAction.StopAndMore
+    turnLive && enabled && !editing && hasSendItems -> ComposerAction.More
     enabled && voiceAvailable && value.isBlank() && !hasAttachments -> ComposerAction.Voice
     else -> ComposerAction.Send
 }
@@ -97,8 +100,9 @@ fun composerAction(
  * [running] a turn, send becomes a danger-filled Stop ([onStop]) in the same 44dp slot; typed text adds More
  * beside it ([onMore] opens the ways to send during the turn: steer, queue, side question, background task). A
  * hardware Enter then queues the message behind the turn ([onSend]). While a send would queue ([turnLive]) but
- * nothing runs (waiting on the user, or a queued message waits between turns), a message to send shows More alone. When [onVoice] is set and there is nothing to send, send
- * becomes an accent mic that calls it (see [composerAction]). [focusRequester], when set, is attached to the text
+ * nothing runs (waiting on the user, or a queued message waits between turns), a message to send shows More alone.
+ * [hasSendItems] says whether [onMore]'s menu would have an entry (More is not shown otherwise). When [onVoice] is
+ * set and there is nothing to send, send becomes an accent mic that calls it (see [composerAction]). [focusRequester], when set, is attached to the text
  * field (leaving voice mode for the keyboard focuses it). While a sent message is edited, [editCaption] ("Editing —
  * tap to cancel") sits above the field; a tap on it calls [onCancelEdit].
  */
@@ -119,6 +123,7 @@ fun Composer(
     turnLive: Boolean = running,
     onStop: () -> Unit = {},
     onMore: () -> Unit = {},
+    hasSendItems: Boolean = value.isNotBlank() || attachments.isNotEmpty(),
     disabledPlaceholder: String = "Hermes is unreachable",
     onVoice: (() -> Unit)? = null,
     focusRequester: FocusRequester? = null,
@@ -193,7 +198,7 @@ fun Composer(
                     }
                 },
             )
-            when (composerAction(value, attachments.isNotEmpty(), enabled, running, voiceAvailable = onVoice != null, turnLive = turnLive, editing = editCaption != null)) {
+            when (composerAction(value, attachments.isNotEmpty(), enabled, running, voiceAvailable = onVoice != null, turnLive = turnLive, editing = editCaption != null, hasSendItems = hasSendItems)) {
                 ComposerAction.Stop ->
                     IconButton44(IconName.Stop, "Stop", onClick = onStop, filled = true, tone = Tone.Danger)
                 ComposerAction.StopAndMore -> {
