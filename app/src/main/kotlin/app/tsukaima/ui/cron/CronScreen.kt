@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -21,7 +22,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
@@ -45,7 +45,13 @@ import app.tsukaima.ui.theme.TsukaimaType
 import app.tsukaima.ui.theme.tsukaima
 import java.time.Instant
 
-/** Cron job list. [onEdit] receives a job to edit, or null for a new one; the caller navigates to the editor. */
+/**
+ * Cron job list. [onEdit] receives a job to edit, or null for a new one; the caller navigates to the editor.
+ *
+ * A paused job keeps full contrast (D3: dimming it fell under AA) and says "Paused" in ink2 where the next run
+ * would be. The 44dp buttons take 48dp of room ([minimumInteractiveComponentSize], D4): Android's touch minimum,
+ * same look.
+ */
 @Composable
 fun CronScreen(vm: CronViewModel, onBack: () -> Unit, onEdit: (CronJobDto?) -> Unit) {
     val state by vm.state.collectAsStateWithLifecycle()
@@ -87,10 +93,10 @@ internal fun CronContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton44(IconName.ArrowBack, "Back", onBack)
+            IconButton44(IconName.ArrowBack, "Back", onBack, Modifier.minimumInteractiveComponentSize())
             Text("Cron", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.weight(1f))
-            SecondaryButton("New job", onNew, icon = IconName.Add, size = ButtonSize.Sm)
+            SecondaryButton("New job", onNew, Modifier.minimumInteractiveComponentSize(), icon = IconName.Add, size = ButtonSize.Sm)
         }
         Column(
             Modifier
@@ -107,12 +113,15 @@ internal fun CronContent(
                     subtitle = CronHuman.subtitle(job.expr),
                     leading = if (paused) IconName.PauseCircle else IconName.Schedule,
                     trailing = {
-                        val meta = if (paused) "paused" else CronHuman.nextRunLabel(job.nextRunAt, now)
-                        if (meta.isNotEmpty()) Text(meta, style = TsukaimaType.caption, color = colors.ink3)
+                        if (paused) {
+                            Text("Paused", style = TsukaimaType.caption, color = colors.ink2)
+                        } else {
+                            val meta = CronHuman.nextRunLabel(job.nextRunAt, now)
+                            if (meta.isNotEmpty()) Text(meta, style = TsukaimaType.caption, color = colors.ink3)
+                        }
                     },
                     onClick = { menuId = job.id },
                     onLongClick = { menuId = job.id },
-                    modifier = Modifier.alpha(if (paused) 0.6f else 1f),
                 )
             }
             if (state.jobs.isEmpty() && state.loadFailed) {
@@ -126,6 +135,7 @@ internal fun CronContent(
                     SecondaryButton(
                         if (state.loading) "Retrying…" else "Retry",
                         onRetry,
+                        Modifier.minimumInteractiveComponentSize(),
                         icon = IconName.Refresh,
                         size = ButtonSize.Sm,
                         enabled = !state.loading,

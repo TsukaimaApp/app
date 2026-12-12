@@ -58,6 +58,7 @@ class StatusViewModelTest {
     private class FakeSource(initial: HermesState) : StatusSource {
         override val hermes = MutableStateFlow(initial)
         override val changes = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+        override val signInExpired = MutableStateFlow(false)
         var statusCalls = 0
         var flipOnCall = Int.MAX_VALUE
         var flipTo: StatusDto? = null
@@ -176,12 +177,57 @@ class StatusViewModelTest {
         val src = FakeSource(HermesState(reachable = false, status = running(), lastSeenAt = now - 14 * 60_000L))
         val vm = vm(src, now)
         advanceUntilIdle()
-        assertEquals("LAST KNOWN STATUS · 14 MIN AGO", vm.lastKnownLabel())
+        assertEquals("Last known · 14 min ago", vm.lastKnownLabel())
 
         src.hermes.value = HermesState(reachable = false, status = running(), lastSeenAt = null)
         advanceUntilIdle()
-        assertEquals("LAST KNOWN STATUS", vm.lastKnownLabel())
+        assertEquals("Last known", vm.lastKnownLabel())
         assertNull(vm.state.value.confirm)
+    }
+
+    @Test
+    fun `an expired sign-in shows until it is renewed, and the renewal reloads the screen once`() = runTest {
+        // D8: the Status section says "Sign in again to see status." while this holds.
+        val src = FakeSource(HermesState(status = running(), lastSeenAt = 0L)).apply { stats = this@StatusViewModelTest.stats }
+        val vm = vm(src)
+        advanceUntilIdle()
+        assertFalse(vm.state.value.signInExpired)
+        val calls = src.statusCalls
+
+        src.signInExpired.value = true
+        advanceUntilIdle()
+        assertTrue(vm.state.value.signInExpired)
+        assertEquals("the expiry itself reloads nothing", calls, src.statusCalls)
+        assertEquals("the facts are kept for after the renewal", 5, vm.state.value.facts().size)
+
+        src.signInExpired.value = false
+        advanceUntilIdle()
+        assertFalse(vm.state.value.signInExpired)
+        assertEquals("what was refused loads again", calls + 1, src.statusCalls)
+        assertFalse(vm.state.value.refreshing)
+    }
+
+    @Test
+    fun `a sign-in renewed while a refresh is in flight loads once more when it ends`() = runTest {
+        val src = FakeSource(HermesState(status = running(), lastSeenAt = 0L))
+        src.signInExpired.value = true
+        val vm = vm(src)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.signInExpired)
+        val calls = src.statusCalls
+
+        val gate = CompletableDeferred<Unit>()
+        src.gate = gate
+        vm.refresh()
+        runCurrent()
+        src.signInExpired.value = false
+        runCurrent()
+        assertEquals("not a second refresh in parallel", calls + 1, src.statusCalls)
+        src.gate = null
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("one more pass after the one in flight", calls + 2, src.statusCalls)
+        assertFalse(vm.state.value.refreshing)
     }
 
     @Test

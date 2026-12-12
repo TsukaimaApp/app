@@ -42,6 +42,12 @@ interface StatusSource {
 
     /** One tick per gateway `platforms.changed`. */
     val changes: Flow<Unit> get() = emptyFlow()
+
+    /**
+     * Whether Hermes refused the stored sign-in (an `AuthException`, [ConnectionManager.authRequired]) and it has not
+     * been renewed yet. While it holds, the Status section says to sign in again instead of showing old values (D8).
+     */
+    val signInExpired: Flow<Boolean> get() = emptyFlow()
     suspend fun refreshNow()
     suspend fun systemStats(): Result<SystemStatsDto>
     suspend fun sessions(limit: Int): Result<List<SessionDto>>
@@ -68,6 +74,7 @@ class HermesStatusSource(
 ) : StatusSource {
     override val hermes get() = connection.hermes
     override val serverUrl get() = configuredUrl()
+    override val signInExpired get() = connection.authRequired
     override suspend fun refreshNow() = connection.refreshNow()
     override suspend fun systemStats() = repo.systemStats()
     override suspend fun sessions(limit: Int) = repo.sessions(limit)
@@ -95,6 +102,8 @@ data class StatusUiState(
     val confirm: Confirm? = null,
     /** The configured server URL, for the offline caption. */
     val serverUrl: String = "",
+    /** Hermes refused the stored sign-in ([StatusSource.signInExpired]): "Sign in again to see status." */
+    val signInExpired: Boolean = false,
 ) {
     val offline: Boolean get() = !hermes.reachable
 
@@ -118,7 +127,10 @@ data class StatusUiState(
     /** First pending pairing request, if any (the card shows one at a time). */
     val pendingPairing: PairingEntry? get() = pairing?.pending?.firstNotNullOfOrNull(::pairingEntry)
 
-    /** The five Status rows; empty until the first poll. Offline shows the first three at 55 % opacity. */
+    /**
+     * The five Status rows; empty until the first poll. Offline shows the first three at full contrast under a
+     * [lastKnownLabel] (D3: no dimming, the label says they are stale).
+     */
     fun facts(): List<Fact> {
         val status = hermes.status ?: return emptyList()
         val platforms = status.gatewayPlatforms.keys.map { it.replaceFirstChar(Char::titlecase) }
@@ -142,10 +154,10 @@ data class StatusUiState(
         )
     }
 
-    /** "LAST KNOWN STATUS · 14 MIN AGO" ([now] is wall-clock millis, like [HermesState.lastSeenAt]). */
+    /** "Last known · 14 min ago" ([now] is wall-clock millis, like [HermesState.lastSeenAt]); "Last known" if never seen. */
     fun lastKnownLabel(now: Long): String {
-        val seen = hermes.lastSeenAt ?: return "LAST KNOWN STATUS"
-        return "LAST KNOWN STATUS · ${((now - seen) / 60_000L).coerceAtLeast(0)} MIN AGO"
+        val seen = hermes.lastSeenAt ?: return "Last known"
+        return "Last known · ${((now - seen) / 60_000L).coerceAtLeast(0)} min ago"
     }
 }
 
@@ -165,7 +177,8 @@ private fun memoryTitle(memory: JsonObject?): String {
  * Status home. Gateway actions call the API, then poll [StatusSource.refreshNow] every [pollMs] (up to
  * [maxPolls] times, 10 s by default) until the gateway reaches the expected state ([GatewayOp]); `busy` covers the
  * whole thing. A `platforms.changed` ([StatusSource.changes]) re-runs [refresh], debounced by [changeDebounceMs],
- * while the screen is [setVisible]; one that lands while a refresh is in flight runs it once more when it ends.
+ * while the screen is [setVisible]; one that lands while a refresh is in flight runs it once more when it ends. A
+ * renewed sign-in ([StatusSource.signInExpired] back to false) reloads the same way.
  */
 @OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class StatusViewModel(
@@ -197,6 +210,14 @@ class StatusViewModel(
         viewModelScope.launch {
             visible.flatMapLatest { shown -> if (shown) source.changes.debounce(changeDebounceMs) else emptyFlow() }
                 .collect { platformsChanged() }
+        }
+        viewModelScope.launch {
+            source.signInExpired.collect { expired ->
+                val was = _state.value.signInExpired
+                _state.update { it.copy(signInExpired = expired) }
+                // Signed in again: stats, the last session and pairing were refused until now, so they load again.
+                if (was && !expired) platformsChanged()
+            }
         }
         refresh()
     }

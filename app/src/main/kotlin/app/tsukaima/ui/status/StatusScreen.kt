@@ -16,12 +16,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
@@ -57,6 +57,7 @@ import app.tsukaima.ui.components.Tone
 import app.tsukaima.ui.components.TsukaimaIcon
 import app.tsukaima.ui.components.TsukaimaRow
 import app.tsukaima.ui.settings.PairingEntry
+import app.tsukaima.ui.theme.Dimens
 import app.tsukaima.ui.theme.TsukaimaTheme
 import app.tsukaima.ui.theme.TsukaimaType
 import app.tsukaima.ui.theme.tsukaima
@@ -71,7 +72,11 @@ class StatusActions(
     val onOpenCached: (String) -> Unit = {},
 )
 
-/** Home: gateway state, gateway controls, pending pairing, and shortcuts into Chat and Cron. */
+/**
+ * Home: gateway state, gateway controls, pending pairing, and shortcuts into Chat and Cron.
+ *
+ * The 44dp buttons take 48dp of room ([minimumInteractiveComponentSize], D4): Android's touch minimum, same look.
+ */
 @Composable
 fun StatusScreen(
     vm: StatusViewModel,
@@ -141,7 +146,7 @@ internal fun StatusContent(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            if (showMenu) IconButton44(IconName.Menu, "Conversations", actions.onMenu)
+            if (showMenu) IconButton44(IconName.Menu, "Conversations", actions.onMenu, Modifier.minimumInteractiveComponentSize())
             Row(
                 Modifier.padding(start = if (showMenu) 2.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -156,7 +161,7 @@ internal fun StatusContent(
                 Text("Tsukaima", style = TsukaimaType.wordmark.copy(fontSize = 20.sp, lineHeight = 26.sp), color = colors.ink1)
             }
             Spacer(Modifier.weight(1f))
-            IconButton44(IconName.Settings, "Settings", actions.onSettings)
+            IconButton44(IconName.Settings, "Settings", actions.onSettings, Modifier.minimumInteractiveComponentSize())
         }
         StatusLine(agentStatus)
         if (state.offline) {
@@ -207,21 +212,32 @@ private fun OnlineBody(
                 .padding(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            PrimaryButton("New chat", actions.onNewChat, Modifier.weight(1f), icon = IconName.Add)
-            SecondaryButton("Cron", actions.onCron, Modifier.weight(1f), icon = IconName.Schedule)
+            PrimaryButton("New chat", actions.onNewChat, Modifier.weight(1f).minimumInteractiveComponentSize(), icon = IconName.Add)
+            SecondaryButton("Cron", actions.onCron, Modifier.weight(1f).minimumInteractiveComponentSize(), icon = IconName.Schedule)
         }
         if (session != null) ContinueRow(session, "Continue last session") { actions.onContinue(session.id) }
         if (pending != null) {
             PairingCard(pending.platform, pending.who, pending.userId, onApprove = { onApprove(pending) })
         }
         SectionLabel("Status")
+        // D8: Hermes refused the stored sign-in. Old rows would read as current, and the gateway calls would be
+        // refused too: say what to do instead of the rows and the gateway buttons.
+        val expired = state.signInExpired
+        if (expired) {
+            Text(
+                "Sign in again to see status.",
+                style = TsukaimaType.caption,
+                color = MaterialTheme.tsukaima.ink2,
+                modifier = Modifier.padding(horizontal = Dimens.gutter),
+            )
+        }
         // The first poll has not answered yet: placeholder rows instead of an empty section.
-        if (state.hermes.status == null && state.refreshing) {
+        if (!expired && state.hermes.status == null && state.refreshing) {
             SkeletonBlock(Modifier.padding(horizontal = 16.dp).fillMaxWidth(0.7f).height(14.dp))
             SkeletonBlock(Modifier.padding(horizontal = 16.dp).fillMaxWidth(0.5f).height(14.dp))
         }
-        state.facts().forEach { FactRow(it) }
-        if (state.hermes.status != null) {
+        if (!expired) state.facts().forEach { FactRow(it) }
+        if (!expired && state.hermes.status != null) {
             FlowRow(
                 Modifier
                     .fillMaxWidth()
@@ -229,11 +245,12 @@ private fun OnlineBody(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                val touch = Modifier.minimumInteractiveComponentSize()
                 if (state.running) {
-                    SecondaryButton("Restart gateway", onAskRestart, icon = IconName.RestartAlt, enabled = !state.busy)
-                    GhostButton("Stop", onAskStop, tone = Tone.Danger, enabled = !state.busy)
+                    SecondaryButton("Restart gateway", onAskRestart, touch, icon = IconName.RestartAlt, enabled = !state.busy)
+                    GhostButton("Stop", onAskStop, touch, tone = Tone.Danger, enabled = !state.busy)
                 } else {
-                    PrimaryButton("Start gateway", onStart, icon = IconName.PlayArrow, enabled = !state.busy)
+                    PrimaryButton("Start gateway", onStart, touch, icon = IconName.PlayArrow, enabled = !state.busy)
                 }
             }
         }
@@ -262,16 +279,24 @@ private fun OfflineBody(state: StatusUiState, lastKnownLabel: String, actions: S
                     modifier = Modifier.padding(top = 6.dp, bottom = 16.dp),
                 )
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PrimaryButton(if (state.refreshing) "Retrying…" else "Retry", onRetry, icon = IconName.Refresh, enabled = !state.refreshing)
-                    GhostButton("Settings", actions.onSettings)
+                    val touch = Modifier.minimumInteractiveComponentSize()
+                    PrimaryButton(if (state.refreshing) "Retrying…" else "Retry", onRetry, touch, icon = IconName.Refresh, enabled = !state.refreshing)
+                    GhostButton("Settings", actions.onSettings, touch)
                 }
             }
         }
         if (session != null) ContinueRow(session, "Open cached copy") { actions.onOpenCached(session.id) }
-        // Without a status ever seen (offline at a cold start) there is nothing to show under the heading.
+        // Without a status ever seen (offline at a cold start) there is nothing to show under the heading. The stale
+        // rows keep full contrast (D3: dimming them fell under AA); the ink2 label under the heading says they are old.
         if (state.hermes.status != null) Column {
-            SectionLabel(lastKnownLabel)
-            Column(Modifier.alpha(0.55f)) { state.facts().take(3).forEach { FactRow(it) } }
+            SectionLabel("Status")
+            Text(
+                lastKnownLabel,
+                style = TsukaimaType.caption,
+                color = colors.ink2,
+                modifier = Modifier.padding(start = Dimens.gutter, end = Dimens.gutter, bottom = 4.dp),
+            )
+            state.facts().take(3).forEach { FactRow(it) }
         }
     }
 }
@@ -327,7 +352,7 @@ private val offline = online(pairing = null).let { it.copy(hermes = it.hermes.co
 
 @Composable
 private fun Preview(dark: Boolean, state: StatusUiState) = TsukaimaTheme(darkTheme = dark) {
-    StatusContent(state, "LAST KNOWN STATUS · 14 MIN AGO", showMenu = true, actions = StatusActions())
+    StatusContent(state, "Last known · 14 min ago", showMenu = true, actions = StatusActions())
 }
 
 @Preview(name = "Status online light", heightDp = 900)
