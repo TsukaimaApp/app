@@ -12,7 +12,7 @@ import org.junit.Test
  * Baseline rules of [ChatReducer] that a fix for the Hermes 1.0 reducer findings (string `tool.complete` results,
  * cancelled or steered `message.complete` frames, rows a reconnect rebuild drops, duplicate row ids) must keep:
  *
- * - a rebuild carries the rows the history never holds (pending side notes, notices, the todo card, command notes);
+ * - a rebuild carries the rows the history never holds (side notes, pending or finished, notices, the todo card, command notes);
  * - a `tool.complete` whose `result` is a JSON object (the shape Hermes 0.23 sends) is Done, Failed or, for a
  *   terminal command stopped with exit 130 and the interrupt marker, Interrupted;
  * - a normal `message.complete` (legacy, legacy without a status, and the 1.0 shape of the running turn's own

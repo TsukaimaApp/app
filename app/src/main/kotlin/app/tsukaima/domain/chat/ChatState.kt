@@ -381,6 +381,13 @@ data class ChatState(
     /** With [stopRequested]: this server runs the queued messages after a Stop instead of dropping them. */
     val stopKeepsQueue: Boolean = false,
     /**
+     * Hermes 1.0: the running turn's `admission_id`, from its `message.start` (the envelope's, else the payload's),
+     * until the turn ends; null on the old wire, between turns, and after a rebuild or a new live id (the turn may
+     * have changed unseen). A `message.complete` with outcome `cancelled` or `steered` for another admission settles a
+     * queued row, not this turn.
+     */
+    val turnAdmission: String? = null,
+    /**
      * The highest todo revision applied for the live session, kept after a clear so a lower-revision replay (or a
      * stale resume seed) is ignored; -1 before any. A new live session has its own counter and resets it.
      */

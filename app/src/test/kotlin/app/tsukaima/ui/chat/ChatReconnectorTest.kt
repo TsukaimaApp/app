@@ -19,7 +19,10 @@ import app.tsukaima.data.gateway.RpcTransport
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatState
+import app.tsukaima.domain.chat.SideKind
+import app.tsukaima.domain.chat.SubagentStatus
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.lang.reflect.Proxy
@@ -249,6 +252,22 @@ class ChatReconnectorTest {
         settle()
         assertEquals(AgentStatus.Idle, h.chat.status)
         assertTrue(h.backend.turnEnds.isEmpty())
+    }
+
+    @Test
+    fun aTruncatedReplayRebuildKeepsFinishedSideRowsAndForgetsTheRunningTurnsAdmission() = runTest {
+        val answer = ChatItem.SideNote("side-t-1", SideKind.Question, "what time is it?", "Noon.", pending = false)
+        val child = ChatItem.Subagent("sub-1", "read the logs", SubagentStatus.Done, summary = "nothing odd")
+        val h = Harness(this, streaming().let { it.copy(items = it.items + answer + child, turnAdmission = "a-own") })
+        h.resumeAnswers(resumed(LIVE, running = true))
+        // Hermes 1.0 answers every events.since with a truncation: the transcript is rebuilt from the snapshot.
+        h.replayAnswers(obj("""{"events":[],"latest_seq":9,"truncated":true}"""))
+        h.sync.onLost()
+        h.sync.reconnect()
+        settle()
+        assertTrue(answer in h.chat.items)
+        assertTrue(child in h.chat.items)
+        assertNull("the turn may have changed among the lost events", h.chat.turnAdmission)
     }
 
     /** Runs every pending step, pauses included: [advanceUntilIdle] ignores the reconnector's background-scope work. */

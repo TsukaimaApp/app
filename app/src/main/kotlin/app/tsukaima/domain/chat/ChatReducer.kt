@@ -147,8 +147,10 @@ object ChatReducer {
      * A transcript rebuilt from the stored history ([history], with what the caller added to it) in place of [before]:
      * every row that was on screen keeps its id, so the list keeps its scroll anchor and each row its open state.
      * Tool rows already share their key ([fromHistory]); a user or assistant message takes the id its row had in
-     * [before] (matched by the persisted row id, or, for the message directly above a tool row, by that tool row). With [carry], rows the history never holds — pending side notes, server notices,
-     * command outputs, the todo checklist and running subagents — are kept where they were: after the nearest row above them that survived, else last.
+     * [before] (matched by the persisted row id, or, for the message directly above a tool row, by that tool row). With [carry], rows the history never holds — side notes, server notices,
+     * command outputs, the todo checklist and subagents — are kept where they were: after the nearest row above them that survived, else last.
+     * A finished side answer or subagent row is kept too: no history read or later event brings it back (Hermes writes
+     * `/btw` answers to no history, and a child's events are not replayed).
      * User echoes the history does not hold yet (queued, an unread steer, a send with no row) are kept too, last.
      */
     fun rebuild(history: List<ChatItem>, before: List<ChatItem>, carry: Boolean = true): List<ChatItem> {
@@ -186,9 +188,9 @@ object ChatReducer {
         val lastKept = before.indexOfLast { it.id in kept }
         var anchor: String? = null
         for (item in before) {
-            // A running child: the history never holds its row and its events may not come again (sw:2).
-            val carried = item is ChatItem.SideNote && item.pending || item is ChatItem.Notice || item is ChatItem.Todos ||
-                item is ChatItem.CommandNote || item is ChatItem.Subagent && item.status == SubagentStatus.Running
+            // A child's row, running or ended: the history never holds it and its events may not come again (sw:2).
+            val carried = item is ChatItem.SideNote || item is ChatItem.Notice || item is ChatItem.Todos ||
+                item is ChatItem.CommandNote || item is ChatItem.Subagent
             when {
                 items.any { it.id == item.id } -> anchor = item.id
                 carried -> {
@@ -397,13 +399,14 @@ object ChatReducer {
      * `session.events.since(lastSeq)` replay stays a true delta. The local id counter is never reset: the transcript
      * (and the ids its rows had) outlives the bind, so a counter from 0 would mint `a-l1` again beside the kept one,
      * a duplicate list key. A null [storedId] keeps the known one. A new live id
-     * also drops a pending Stop ([ChatState.stopRequested]): the stopped turn's end will never come from it. The same
+     * also drops a pending Stop ([ChatState.stopRequested]): the stopped turn's end will never come from it; and the
+     * running turn's admission ([ChatState.turnAdmission]). The same
      * live id after a drop reopens the reply the drop cut ([reopenCutReply]).
      */
     fun onSessionBound(state: ChatState, liveId: String, storedId: String?): ChatState {
         val ids = state.copy(liveSessionId = liveId, storedSessionId = storedId ?: state.storedSessionId)
         return if (state.liveSessionId == liveId) reopenCutReply(ids)
-        else ids.copy(lastSeq = NO_SEQ, stopRequested = false, todoRevision = -1, compacting = false, fallback = false)
+        else ids.copy(lastSeq = NO_SEQ, stopRequested = false, todoRevision = -1, compacting = false, fallback = false, turnAdmission = null)
     }
 
     /**
@@ -449,13 +452,13 @@ object ChatReducer {
         val bound = state.liveSessionId != null && ev.sessionId == state.liveSessionId
         if (bound && ev.seq != null && ev.seq <= state.lastSeq) return state
         val seen = if (bound && ev.seq != null) state.copy(lastSeq = ev.seq) else state
-        if (ev.type == "message.complete" && settlesQueuedAdmission(ev.payload)) return seen
+        if (ev.type == "message.complete" && settlesQueuedAdmission(seen, ev)) return seen
         val started = if (seen.queuedTurnNext && ev.type in QUEUED_TURN_STARTS) startQueuedTurn(seen) else seen
         // A compaction the server refused or gave up sends no done line; the turn's next output is its end.
         val s = if (started.compacting && ev.type in TURN_OUTPUT) started.copy(compacting = false) else started
         val p = ev.payload
         return afterTurnEnd(ev.type, p, when (ev.type) {
-            "message.start" -> onMessageStart(s, ev.seq, flair)
+            "message.start" -> onMessageStart(s, ev.seq, flair).copy(turnAdmission = ev.admissionId ?: p.string("admission_id"))
             // A blank delta is the server clearing its spinner (after tool.generating, after the first reply
             // chunk): it never replaces Running or Replying, only re-flairs a Thinking status.
             "thinking.delta" ->
@@ -552,11 +555,18 @@ object ChatReducer {
      * A Hermes 1.0 `message.complete` that settles a queued admission, not the running turn: another client cancelled
      * or edited a queued message, or it was steered into a turn (`_settle_cancelled`: `{text: "", admission_id,
      * outcome: cancelled | steered}`, never a `status`). The running turn's own end always has a `status` (an
-     * interrupted one reads `outcome: cancelled, status: interrupted`), and Hermes 0.23 sends no `outcome`. It ends
-     * nothing here and starts no queued turn.
+     * interrupted one reads `outcome: cancelled, status: interrupted`), and Hermes 0.23 sends no `outcome`. A cancelled
+     * or steered end with a `status` is still a queued row's when its `admission_id` (the payload's, else the
+     * envelope's) is not the running turn's ([ChatState.turnAdmission]); with either unknown, the `status` decides. It
+     * ends nothing here and starts no queued turn.
      */
-    private fun settlesQueuedAdmission(p: JsonObject): Boolean =
-        "status" !in p && p.string("outcome") in QUEUED_SETTLEMENTS
+    private fun settlesQueuedAdmission(s: ChatState, ev: Frame.Event): Boolean {
+        val p = ev.payload
+        if (p.string("outcome") !in QUEUED_SETTLEMENTS) return false
+        if ("status" !in p) return true
+        val admission = p.string("admission_id") ?: ev.admissionId
+        return admission != null && s.turnAdmission != null && admission != s.turnAdmission
+    }
 
     /**
      * Queued sends (`prompt.submit {queued: true}`) run one per turn after the live one: when a turn ends with echoes
@@ -592,7 +602,10 @@ object ChatReducer {
         val unread = settled.filter { it is ChatItem.UserMessage && it.steerWaiting }
         val items = if (unread.isEmpty()) settled
         else settled - unread.toSet() + unread.map { (it as ChatItem.UserMessage).copy(steer = false, steerWaiting = false, queued = true) }
-        return s.copy(items = items, stopRequested = false, stopKeepsQueue = false, compacting = false, queuedTurnNext = items.any { it is ChatItem.UserMessage && it.queued })
+        return s.copy(
+            items = items, stopRequested = false, stopKeepsQueue = false, compacting = false, turnAdmission = null,
+            queuedTurnNext = items.any { it is ChatItem.UserMessage && it.queued },
+        )
     }
 
     /**

@@ -5,6 +5,7 @@ import kotlinx.serialization.json.jsonObject
 import app.tsukaima.data.api.HermesJson
 import app.tsukaima.data.gateway.Frame
 import app.tsukaima.data.gateway.HistoryResult
+import app.tsukaima.data.gateway.JsonRpc
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertFalse
@@ -2154,6 +2155,89 @@ class ChatReducerTest {
             ev("message.complete", """{"text":"","admission_id":"a-own","outcome":"cancelled","status":"interrupted"}""", 2),
         )
         assertEquals(AgentStatus.Idle, s.status)
+    }
+
+    /** An event whose Hermes 1.0 envelope names its admission. */
+    private fun admitted(type: String, payload: String, seq: Long, admission: String) =
+        Frame.Event(type, sid, seq, obj(payload), admissionId = admission)
+
+    @Test
+    fun theEnvelopeAdmissionOfADecodedMessageStartIsTheRunningTurnsUntilItEnds() {
+        val start = JsonRpc.decodeFrames(
+            """{"jsonrpc":"2.0","method":"event","params":{"authority_epoch":3,"execution_generation":1,"admission_id":"a-own","type":"message.start","session_id":"$sid","payload":{"turn_id":"t-1"},"seq":1}}""",
+        ).single()
+        val running = ChatReducer.onSubmitted(live, "first", "u-1", flair).feed(start)
+        assertEquals("a-own", running.turnAdmission)
+
+        val ended = running.feed(ev("message.complete", """{"text":"done","admission_id":"a-own","outcome":"completed","status":"complete"}""", 2))
+        assertNull(ended.turnAdmission)
+        assertEquals(AgentStatus.Idle, ended.status)
+    }
+
+    @Test
+    fun aCancelledOrSteeredEndWithAStatusForAnotherAdmissionDoesNotEndTheRunningTurn() {
+        val running = ChatReducer.onSubmitted(live, "first", "u-1", flair).feed(
+            admitted("message.start", """{"turn_id":"t-1"}""", 1, "a-own"),
+            ev("message.delta", """{"text":"working"}""", 2),
+        )
+        val queued = ChatReducer.onSubmitted(running, "second", "u-2", flair, queued = true)
+        val foreign = listOf(
+            // The queued row's admission in the payload, or only in the envelope.
+            ev("message.complete", """{"text":"","admission_id":"q-1","outcome":"cancelled","status":"interrupted"}""", 3),
+            admitted("message.complete", """{"text":"","outcome":"steered","status":"complete"}""", 3, "q-1"),
+        )
+        for (end in foreign) {
+            val s = queued.feed(end)
+            assertEquals(end.toString(), AgentStatus.Replying, s.status)
+            assertTrue((s.items.single { it.id == "a-1" } as ChatItem.AssistantMessage).streaming)
+            assertTrue((s.items.single { it.id == "u-2" } as ChatItem.UserMessage).queued)
+            assertEquals("a-own", s.turnAdmission)
+            assertEquals("the watermark still moves", 3L, s.lastSeq)
+        }
+
+        val own = queued.feed(admitted("message.complete", """{"text":"","outcome":"cancelled","status":"interrupted"}""", 3, "a-own"))
+        assertEquals(AgentStatus.Idle, own.status)
+    }
+
+    @Test
+    fun withTheRunningTurnsAdmissionUnknownACancelledEndWithAStatusEndsTheTurn() {
+        val s = ChatReducer.onSubmitted(live, "sleep 60", "u-1", flair).feed(
+            ev("message.start", seq = 1),
+            ev("message.complete", """{"text":"","admission_id":"q-1","outcome":"cancelled","status":"interrupted"}""", 2),
+        )
+        assertEquals(AgentStatus.Idle, s.status)
+    }
+
+    @Test
+    fun aNewLiveIdForgetsTheRunningTurnsAdmissionAndTheSameOneKeepsIt() {
+        val running = live.feed(admitted("message.start", "{}", 1, "a-own"))
+        assertEquals("a-own", ChatReducer.onSessionBound(running, sid, null).turnAdmission)
+        assertNull(ChatReducer.onSessionBound(running, "other", null).turnAdmission)
+    }
+
+    // ---- a rebuild keeps rows the history never holds -----------------------------------------------
+
+    @Test
+    fun aRebuildKeepsFinishedSideAnswersAndEndedSubagentRowsWhereTheySat() {
+        val history = listOf(
+            ChatItem.UserMessage("h-1", "first", rowId = 1),
+            ChatItem.AssistantMessage("h-2", "reply", streaming = false, reasoning = null, rowId = 2),
+        )
+        val before = listOf(
+            ChatItem.UserMessage("u-1", "first", rowId = 1),
+            ChatItem.SideNote("side-t-1", SideKind.Question, "what time is it?", "Noon.", pending = false),
+            ChatItem.Subagent("sub-1", "read the logs", SubagentStatus.Done, summary = "nothing odd"),
+            ChatItem.Subagent("sub-2", "fetch the page", SubagentStatus.Failed),
+            ChatItem.AssistantMessage("a-3", "reply", streaming = false, reasoning = null, rowId = 2),
+            ChatItem.SideNote("side-t-2", SideKind.Background, null, "Backup done.", pending = false),
+        )
+
+        val rebuilt = ChatReducer.rebuild(history, before)
+
+        assertEquals(listOf("u-1", "side-t-1", "sub-1", "sub-2", "a-3", "side-t-2"), rebuilt.map { it.id })
+        assertEquals(before.subList(1, 4), rebuilt.subList(1, 4))
+        assertEquals(before[5], rebuilt[5])
+        assertEquals(listOf("u-1", "a-3"), ChatReducer.rebuild(history, before, carry = false).map { it.id })
     }
 
     // ---- a rebuild keeps user echoes the history does not hold yet ------------------------------

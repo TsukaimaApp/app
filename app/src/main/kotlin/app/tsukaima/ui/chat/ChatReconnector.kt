@@ -131,7 +131,8 @@ internal class ChatReconnector(
                 // The ring lost events we never saw: trust the stored history instead of a replay with holes. A
                 // pending Stop stays only while the session still runs: a lost turn end will never clear it. The
                 // watermark is the snapshot's own (Hermes 1.0), not the later stream head the replay reports: the
-                // live events held meanwhile past the snapshot must still apply.
+                // live events held meanwhile past the snapshot must still apply. The running turn's admission is
+                // forgotten: the turn may have ended and another started among the lost events.
                 val beforeTruncated = chat.items
                 onRebuilding()
                 setChat {
@@ -139,6 +140,7 @@ internal class ChatReconnector(
                         items = ChatReducer.rebuild(ChatSync.transcript(r), it.items),
                         lastSeq = r.lastSequence ?: replay.latestSeq ?: it.lastSeq,
                         stopRequested = it.stopRequested && r.running,
+                        turnAdmission = null,
                     )
                 }
                 onRebuilt(beforeTruncated, !sameLive)
@@ -195,8 +197,8 @@ internal class ChatReconnector(
 
     /**
      * Binds a resume result; [rebuild] replaces the transcript with its history plus, while a turn runs, the reply
-     * it has streamed so far ([ChatSync.transcript]); rows keep their ids and the rows history never holds (pending
-     * side notes, notices, the todo checklist) their places ([ChatReducer.rebuild]); live deltas then append to that
+     * it has streamed so far ([ChatSync.transcript]); rows keep their ids and the rows history never holds (side
+     * notes, subagent rows, notices, the todo checklist) their places ([ChatReducer.rebuild]); live deltas then append to that
      * bubble. The result's `todo_state` then seeds (or replaces) the checklist.
      *
      * Hermes 1.0 names the seq its snapshot covers ([SessionResumed.lastSequence]). A rebuilt transcript is that

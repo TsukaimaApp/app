@@ -35,7 +35,7 @@ import java.lang.reflect.Proxy
  *   one, a known row keeps what its events told and takes the roster's counts; the live id the chat was built with is
  *   not a bind; a server without the method, a reply with no roster, or a roster of a session the chat left meanwhile
  *   change nothing, quietly;
- * - a rebuild from the stored history keeps a running child's row (the history never holds it) and drops ended ones;
+ * - a rebuild from the stored history keeps the child rows (the history never holds them), running and ended (T9);
  * - Stop or a message on a page whose row is gone says the child is no longer running;
  * - a finished child opened offline shows its row's own lines, not "Loading…", and is read once when Hermes is back.
  *
@@ -203,11 +203,11 @@ class ChatSubagentsRosterTest {
     }
 
     @Test
-    fun aRebuildKeepsARunningChildsRowAndDropsAnEndedOne() {
+    fun aRebuildKeepsRunningAndEndedChildRows() {
         val running = child()
         val ended = ChatItem.Subagent("sub-sa-2", "done already", SubagentStatus.Done, summary = "ok", subagentId = "sa-2")
 
-        assertEquals(listOf(running), ChatReducer.rebuild(emptyList(), listOf(ended, running)))
+        assertEquals(listOf(ended, running), ChatReducer.rebuild(emptyList(), listOf(ended, running)))
     }
 
     @Test
