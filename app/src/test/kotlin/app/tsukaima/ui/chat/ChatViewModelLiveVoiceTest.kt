@@ -326,7 +326,7 @@ class ChatViewModelLiveVoiceTest {
         val b = backend()
         val vm = liveVoice(b)
 
-        vm.sendScreenPart(shot, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(shot), interruptRunning = false)
         runCurrent() // not advanceUntilIdle: the live session's meter ticks forever
 
         val bubble = vm.state.value.chat.items.last() as ChatItem.UserMessage
@@ -347,11 +347,23 @@ class ChatViewModelLiveVoiceTest {
     }
 
     @Test
+    fun inLiveVoiceTheCircledPartReportsItsUploadOnceTheVoiceHandsItOver() = liveTest {
+        val b = backend()
+        val vm = liveVoice(b)
+        val reported = mutableListOf<Boolean>()
+
+        vm.sendScreenPart(ScreenPicture(shot) { reported += it }, interruptRunning = false)
+        runCurrent() // not advanceUntilIdle: the live session's meter ticks forever
+
+        assertEquals(listOf(true), reported)
+    }
+
+    @Test
     fun inLiveVoiceAnOfferedScreenTellsTheVoiceThatHermesSeesIt() = liveTest {
         val b = backend()
         val vm = liveVoice(b)
 
-        vm.offerScreen { shot }
+        vm.offerScreen { ScreenPicture(shot) }
         runCurrent()
 
         val t = b.liveTransports.single()

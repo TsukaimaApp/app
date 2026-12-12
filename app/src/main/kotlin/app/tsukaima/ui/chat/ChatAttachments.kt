@@ -53,6 +53,14 @@ interface PickedFile {
     fun open(): InputStream
 }
 
+/**
+ * A picture of the screen from the assistant sheet ([ChatViewModel.sendScreenPart], [ChatViewModel.offerScreen]) and
+ * where its delivery is reported. [reported] gets true once Hermes accepted the upload (`image.attach_bytes` attached
+ * it), false when the upload failed or a circled part gave up waiting for the chat's live session. It is called at
+ * most once, on the view model's dispatcher, and never for a part a newer frame replaced before it went.
+ */
+class ScreenPicture(val image: PickedFile, val reported: (delivered: Boolean) -> Unit = {})
+
 /** Pure rules for attachments. */
 object Attachments {
     /**

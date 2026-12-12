@@ -54,6 +54,7 @@ import androidx.compose.ui.layout.ContentScale
 import app.tsukaima.domain.assist.AssistSheetPolicy
 import app.tsukaima.domain.assist.Frame
 import app.tsukaima.domain.assist.ScreenAskState
+import app.tsukaima.domain.assist.circledFrame
 import app.tsukaima.ui.components.SecondaryButton
 import app.tsukaima.ui.components.Tone
 import app.tsukaima.domain.chat.AgentStatus
@@ -125,13 +126,15 @@ fun AssistOverlay(
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         // With a picture to circle the sheet stays low, so there is screen left to draw on.
-        val selecting = shot != null && (screen == ScreenAskState.Held || (screen is ScreenAskState.Sent && screen.part))
+        // A failed upload leaves the picture to circle again, as when it was only held.
+        val held = screen == ScreenAskState.Held || screen is ScreenAskState.Failed
+        val selecting = shot != null && (held || screen.circledFrame != null)
         val maxSheet = maxHeight * if (selecting) 0.5f else 0.85f
         if (shot != null && selecting) {
             ScreenLayer(
                 shot = shot,
-                frame = (screen as? ScreenAskState.Sent)?.frame,
-                held = screen == ScreenAskState.Held,
+                frame = screen.circledFrame,
+                held = held,
                 selectable = true,
                 onFrame = onFrame,
                 onDismiss = onDismiss,

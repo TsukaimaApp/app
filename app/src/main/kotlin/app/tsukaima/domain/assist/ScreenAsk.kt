@@ -1,8 +1,6 @@
 package app.tsukaima.domain.assist
 
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import app.tsukaima.domain.Step
 
 /** What the assistant sheet is doing with the picture of the screen. */
 sealed interface ScreenAskState {
@@ -12,11 +10,47 @@ sealed interface ScreenAskState {
     /** The picture is held on the phone; nothing has been sent. */
     data object Held : ScreenAskState
 
-    /** It went to Hermes: the circled [frame] ([part]) or the whole screen. */
+    /**
+     * Handed to the chat to go to Hermes, the circled [frame] ([part]) or the whole screen; Hermes has not accepted it
+     * yet. [attempt] is the holder's number for this try, which its outcome must carry.
+     */
+    data class Sending(val part: Boolean, val frame: Frame?, val attempt: Int) : ScreenAskState
+
+    /** Hermes accepted it (the upload went through): the circled [frame] ([part]) or the whole screen. */
     data class Sent(val part: Boolean, val frame: Frame?) : ScreenAskState
+
+    /** Its upload failed; the picture is still held, and a circle or a spoken turn sends it again. */
+    data class Failed(val part: Boolean, val frame: Frame?) : ScreenAskState
 
     /** The picture shows nothing (the app under the sheet does not allow screenshots); it is never sent. */
     data object Unreadable : ScreenAskState
+}
+
+/** The frame of the circled part while it is being sent, once it was, or after it failed; null otherwise. */
+val ScreenAskState.circledFrame: Frame?
+    get() = when (this) {
+        is ScreenAskState.Sending -> frame.takeIf { part }
+        is ScreenAskState.Sent -> frame.takeIf { part }
+        is ScreenAskState.Failed -> frame.takeIf { part }
+        ScreenAskState.None, ScreenAskState.Held, ScreenAskState.Unreadable -> null
+    }
+
+/** What happened to the picture. [attempt] numbers each try; the holder issues them and never reuses one. */
+sealed interface ScreenAskEvent {
+    /** The user finished a circle, or moved a corner of the frame. */
+    data class Circled(val frame: Frame, val attempt: Int) : ScreenAskEvent
+
+    /** A spoken turn is being sent (a final utterance, or the live voice's request to Hermes). */
+    data class Spoke(val attempt: Int) : ScreenAskEvent
+
+    /** Hermes accepted the picture of try [attempt] (`image.attach_bytes` attached it). */
+    data class Delivered(val attempt: Int) : ScreenAskEvent
+
+    /** The picture of try [attempt] did not reach Hermes (the upload failed, or the chat never got a live session). */
+    data class DeliveryFailed(val attempt: Int) : ScreenAskEvent
+
+    /** The sheet closed: the picture is gone. */
+    data object Closed : ScreenAskEvent
 }
 
 /** What the sheet must do next with the picture. */
@@ -31,55 +65,68 @@ sealed interface ScreenAskEffect {
 /**
  * The rule for when the picture of the screen leaves the phone: never on the gesture alone. A finished circle sends
  * that part; a spoken turn sent without a circle takes the whole screen with it; after that the picture has gone
- * and only a corrected frame sends again. A blank picture and a closed sheet send nothing.
+ * and only a corrected frame sends again. It counts as sent only once Hermes accepted the upload; a failed upload
+ * leaves the picture held, so the same frame, another one or a spoken turn sends it again. A blank picture and a
+ * closed sheet send nothing.
  *
  * State machine: ScreenAsk (docs/state-machines.md#screenask)
  *
- * Decider form: past-tense methods return the [ScreenAskEffect] to run, null when the event is refused. Conversion to
- * a pure `next(state, event)` is pending (sm-w06). Rows (start rows come from the constructor; `f`, `g` are frames):
+ * Rows (`f`, `g` are frames; `n`, `m` attempts, `m != n`; Failed(·) is Failed(part, f) or Failed(whole)):
  *
  *     (start) --captured = false--> None
  *     (start) --captured, blank--> Unreadable
  *     (start) --captured, not blank--> Held
- *     Held --circled(f)--> Sent(part, f) [SendPart(f, interruptRunning = false)]
- *     Sent(part, f) --circled(g), g != f--> Sent(part, g) [SendPart(g, interruptRunning = true)]
- *     Held --spoke--> Sent(whole) [AttachWhole]
- *     any --closed--> None
- *     Refused: circled(f) in Sent(part, f); circled in Sent(whole); spoke in Sent;
- *       circled and spoke in None and Unreadable.
- *     Threading: unguarded; its holder (AssistScreen in assist/AssistActivity.kt) calls it on the main thread.
+ *     Held --Circled(f, n)--> Sending(part, f, n) [SendPart(f, interruptRunning = false)]
+ *     Held --Spoke(n)--> Sending(whole, n) [AttachWhole]
+ *     Sending(part, f, n) --Circled(g, m), g != f--> Sending(part, g, m) [SendPart(g, interruptRunning = true)]
+ *     Sending(part, f, n) --Delivered(n)--> Sent(part, f)
+ *     Sending(part, f, n) --DeliveryFailed(n)--> Failed(part, f)
+ *     Sending(whole, n) --Delivered(n)--> Sent(whole)
+ *     Sending(whole, n) --DeliveryFailed(n)--> Failed(whole)
+ *     Sent(part, f) --Circled(g, m), g != f--> Sending(part, g, m) [SendPart(g, interruptRunning = true)]
+ *     Failed(·) --Circled(g, m), any g--> Sending(part, g, m) [SendPart(g, interruptRunning = true)]
+ *     Failed(·) --Spoke(m)--> Sending(whole, m) [AttachWhole]
+ *     any --Closed--> None
+ *     Refused: Circled(f) in Sending(part, f) and Sent(part, f); Circled and Spoke in Sending(whole) and Sent(whole);
+ *       Spoke in Sending(part) and Sent(part); Circled and Spoke in None and Unreadable; Delivered and
+ *       DeliveryFailed with another attempt than Sending's (a stale try), and in every other state.
+ *     Threading: pure; its holder (AssistScreen in assist/AssistActivity.kt) dispatches on the main thread.
  *
- * Pinned by ScreenAskTableTest.
+ * Circled from Failed interrupts too: the failed try's turn was still submitted, without its picture, and may be
+ * running; the flag does nothing when no turn is live. Pinned by ScreenAskTableTest.
  */
-class ScreenAsk(captured: Boolean, blank: Boolean) {
-    private val _state = MutableStateFlow<ScreenAskState>(
-        when {
-            !captured -> ScreenAskState.None
-            blank -> ScreenAskState.Unreadable
-            else -> ScreenAskState.Held
-        },
-    )
-    val state: StateFlow<ScreenAskState> = _state.asStateFlow()
-
-    /** The user finished a circle, or moved a corner of the frame. */
-    fun circled(frame: Frame): ScreenAskEffect? {
-        val now = _state.value
-        val corrects = now is ScreenAskState.Sent && now.part
-        if (now != ScreenAskState.Held && !corrects) return null
-        if (now is ScreenAskState.Sent && now.frame == frame) return null
-        _state.value = ScreenAskState.Sent(part = true, frame = frame)
-        return ScreenAskEffect.SendPart(frame, interruptRunning = corrects)
+object ScreenAsk {
+    /** The state for a new gesture's picture: [captured] (one arrived), and whether it is [blank]. */
+    fun start(captured: Boolean, blank: Boolean): ScreenAskState = when {
+        !captured -> ScreenAskState.None
+        blank -> ScreenAskState.Unreadable
+        else -> ScreenAskState.Held
     }
 
-    /** A spoken turn is being sent (a final utterance, or the live voice's request to Hermes). */
-    fun spoke(): ScreenAskEffect? {
-        if (_state.value != ScreenAskState.Held) return null
-        _state.value = ScreenAskState.Sent(part = false, frame = null)
-        return ScreenAskEffect.AttachWhole
+    fun next(state: ScreenAskState, event: ScreenAskEvent): Step<ScreenAskState, ScreenAskEffect> = when (event) {
+        is ScreenAskEvent.Circled -> when {
+            state == ScreenAskState.Held -> sendPart(event, interruptRunning = false)
+            state is ScreenAskState.Failed -> sendPart(event, interruptRunning = true)
+            state is ScreenAskState.Sending && state.part && state.frame != event.frame -> sendPart(event, interruptRunning = true)
+            state is ScreenAskState.Sent && state.part && state.frame != event.frame -> sendPart(event, interruptRunning = true)
+            else -> Step(state)
+        }
+        is ScreenAskEvent.Spoke ->
+            if (state == ScreenAskState.Held || state is ScreenAskState.Failed) {
+                Step(ScreenAskState.Sending(part = false, frame = null, attempt = event.attempt), listOf(ScreenAskEffect.AttachWhole))
+            } else {
+                Step(state)
+            }
+        is ScreenAskEvent.Delivered ->
+            if (state is ScreenAskState.Sending && state.attempt == event.attempt) Step(ScreenAskState.Sent(state.part, state.frame)) else Step(state)
+        is ScreenAskEvent.DeliveryFailed ->
+            if (state is ScreenAskState.Sending && state.attempt == event.attempt) Step(ScreenAskState.Failed(state.part, state.frame)) else Step(state)
+        ScreenAskEvent.Closed -> Step(ScreenAskState.None)
     }
 
-    /** The sheet closed: the picture is gone. */
-    fun closed() {
-        _state.value = ScreenAskState.None
-    }
+    private fun sendPart(event: ScreenAskEvent.Circled, interruptRunning: Boolean): Step<ScreenAskState, ScreenAskEffect> =
+        Step(
+            ScreenAskState.Sending(part = true, frame = event.frame, attempt = event.attempt),
+            listOf(ScreenAskEffect.SendPart(event.frame, interruptRunning)),
+        )
 }

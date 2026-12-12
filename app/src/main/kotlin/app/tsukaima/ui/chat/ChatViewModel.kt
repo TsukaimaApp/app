@@ -647,8 +647,8 @@ class ChatViewModel(
 
     // ---- the assistant sheet's picture of the screen ----------------------------------------------
 
-    private var screenSource: (() -> PickedFile?)? = null
-    private var screenPart: PickedFile? = null
+    private var screenSource: (() -> ScreenPicture?)? = null
+    private var screenPart: ScreenPicture? = null
 
     /** The circled part not yet sent: waiting for the turn it stopped to end, or for the chat's live session. */
     private var screenPartJob: Job? = null
@@ -657,8 +657,9 @@ class ChatViewModel(
      * The assistant sheet: where the whole screen comes from when the user speaks without circling. [source] is asked
      * only when a spoken turn is actually sent ([sendText] with `voice`, or a live delegation), so a word the
      * recogniser merely overheard sends nothing; it hands the picture over once. Null, or [closeVoice], forgets it.
+     * The picture's upload is reported to it ([ScreenPicture.reported]).
      */
-    fun offerScreen(source: (() -> PickedFile?)?) {
+    fun offerScreen(source: (() -> ScreenPicture?)?) {
         screenSource = source
         voice.liveNote = if (source != null) SCREEN_NOTE else null
     }
@@ -672,13 +673,16 @@ class ChatViewModel(
      * A part circled before the chat has its live session (the sheet shows the screen at once, the session follows)
      * waits for it. One part waits at a time ([screenPartJob]): a newer frame replaces it, so a frame the user
      * corrected is never answered.
+     *
+     * Delivered means Hermes accepted the upload ([uploadScreen] returned its attachment); that is reported to
+     * [picture], as is a part that gave up waiting for the live session. A part a newer frame replaced reports nothing.
      */
-    fun sendScreenPart(image: PickedFile, interruptRunning: Boolean) {
+    fun sendScreenPart(picture: ScreenPicture, interruptRunning: Boolean) {
         screenPartJob?.cancel()
         if (voice.liveOpen) {
             // The app asks Hermes itself ([sendLive] takes the picture): the voice model cannot read it and may not
             // hand over. Before the session is up the picture waits for the voice's first request instead.
-            screenPart = image
+            screenPart = picture
             voice.askLive(SCREEN_PART_PROMPT, SCREEN_ASK_NOTE)
             return
         }
@@ -687,20 +691,20 @@ class ChatViewModel(
         val live = chat.liveSessionId
         val stop = interruptRunning && _state.value.status.turnLive
         if (live != null && !stop) {
-            return startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
+            return startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = picture)
         }
         if (live == null) _state.update { it.copy(assistNote = STILL_CONNECTING) }
         if (stop && !chat.stopRequested) interrupt() // an earlier correction may have stopped it already
         screenPartJob = launch {
-            val bound = live ?: liveSession() ?: return@launch
+            val bound = live ?: liveSession() ?: return@launch picture.reported(false)
             if (live == null) _state.update { if (it.assistNote == STILL_CONNECTING) it.copy(assistNote = null) else it }
             if (stop) withTimeoutOrNull(SCREEN_INTERRUPT_MS) { _state.first { !it.status.turnLive } }
-            startTurn(bound, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
+            startTurn(bound, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = picture)
         }
     }
 
     /** The picture for the spoken turn starting now: a circled part waiting for the live voice, else the whole screen. */
-    private fun takeScreen(): PickedFile? = screenPart.also { screenPart = null } ?: screenSource?.invoke()
+    private fun takeScreen(): ScreenPicture? = screenPart.also { screenPart = null } ?: screenSource?.invoke()
 
     /** Queues [image] on [live] for the turn about to be submitted; null (with a note on the sheet) when it fails. */
     private suspend fun uploadScreen(live: String, image: PickedFile): PendingAttachment? =
@@ -746,7 +750,7 @@ class ChatViewModel(
     private fun startTurn(
         live: String, text: String, sent: List<PendingAttachment>, fromComposer: Boolean,
         voice: Boolean = false, interrupted: Boolean = false, surface: String? = null, voiceContext: String? = null,
-        prompt: String? = null, screen: PickedFile? = null,
+        prompt: String? = null, screen: ScreenPicture? = null,
     ) {
         val localId = "u-l${++userCounter}"
         pruneQueuedSends()
@@ -767,7 +771,9 @@ class ChatViewModel(
             // The user circled or spoke: the picture and its turn go together even if the sheet closes meanwhile.
             // A picture left queued without its turn would ride along with whatever is asked next in this chat.
             withContext(NonCancellable) {
-                val all = sent + listOfNotNull(uploadScreen(live, screen))
+                val upload = uploadScreen(live, screen.image)
+                screen.reported(upload != null)
+                val all = sent + listOfNotNull(upload)
                 submit(live, localId, text, all, request.copy(attachments = all), queued)
             }
         }

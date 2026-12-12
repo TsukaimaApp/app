@@ -44,4 +44,13 @@ class AssistSheetPolicyTest {
         assertEquals("Sent to Hermes: the whole screen", AssistSheetPolicy.sentLabel(ScreenAskState.Sent(false, null)))
         assertEquals(null, AssistSheetPolicy.sentLabel(ScreenAskState.Held))
     }
+
+    @Test
+    fun noChipWhileThePictureIsStillOnItsWayOrAfterItsUploadFailed() {
+        val f = Frame(0f, 0f, 1f, 1f)
+        assertEquals(null, AssistSheetPolicy.sentLabel(ScreenAskState.Sending(part = true, frame = f, attempt = 1)))
+        assertEquals(null, AssistSheetPolicy.sentLabel(ScreenAskState.Sending(part = false, frame = null, attempt = 1)))
+        assertEquals(null, AssistSheetPolicy.sentLabel(ScreenAskState.Failed(part = true, frame = f)))
+        assertEquals(null, AssistSheetPolicy.sentLabel(ScreenAskState.Failed(part = false, frame = null)))
+    }
 }

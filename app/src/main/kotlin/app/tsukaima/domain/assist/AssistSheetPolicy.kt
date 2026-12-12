@@ -35,7 +35,10 @@ object AssistSheetPolicy {
         return Crop(x, y, max(1, right - x), max(1, bottom - y))
     }
 
-    /** The chip under the sheet's handle once the picture has gone; null before that. */
+    /**
+     * The chip under the sheet's handle once Hermes accepted the picture; null before that, while it uploads, and
+     * after its upload failed (the sheet's note says so then).
+     */
     fun sentLabel(state: ScreenAskState): String? = when {
         state is ScreenAskState.Sent && state.part -> "Sent to Hermes: the part you circled"
         state is ScreenAskState.Sent -> "Sent to Hermes: the whole screen"

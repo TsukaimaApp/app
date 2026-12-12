@@ -1,92 +1,132 @@
 package app.tsukaima.domain.assist
 
 import app.tsukaima.domain.Row
-import app.tsukaima.domain.Step
 import app.tsukaima.domain.assertCovers
 import app.tsukaima.domain.assertTable
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
-/**
- * Pins the transition table in [ScreenAsk]'s KDoc. ScreenAsk is still a stateful decider (sm-w06 converts it to
- * `next(state, event)`), so [next] drives a fresh instance into the row's state through its public events first.
- */
+/** Pins the transition table in [ScreenAsk]'s KDoc, row by row, over every state and event pair. */
 class ScreenAskTableTest {
     private val f = Frame(10f, 20f, 200f, 300f)
     private val g = Frame(10f, 20f, 240f, 300f)
 
-    private sealed interface Ev {
-        data class Circled(val frame: Frame) : Ev
-        data object Spoke : Ev
-        data object Closed : Ev
-    }
+    // Attempts: the try in flight is 2, an older (stale) one 1, the next one the holder issues 3.
+    private val stale = 1
+    private val current = 2
+    private val fresh = 3
 
-    private val held = ScreenAskState.Held
     private val none = ScreenAskState.None
+    private val held = ScreenAskState.Held
     private val unreadable = ScreenAskState.Unreadable
-    private val part = ScreenAskState.Sent(part = true, frame = f)
-    private val corrected = ScreenAskState.Sent(part = true, frame = g)
-    private val whole = ScreenAskState.Sent(part = false, frame = null)
+    private val sendingPart = ScreenAskState.Sending(part = true, frame = f, attempt = current)
+    private val sendingWhole = ScreenAskState.Sending(part = false, frame = null, attempt = current)
+    private val sentPart = ScreenAskState.Sent(part = true, frame = f)
+    private val sentWhole = ScreenAskState.Sent(part = false, frame = null)
+    private val failedPart = ScreenAskState.Failed(part = true, frame = f)
+    private val failedWhole = ScreenAskState.Failed(part = false, frame = null)
 
-    private fun reach(s: ScreenAskState): ScreenAsk = when (s) {
-        ScreenAskState.None -> ScreenAsk(captured = false, blank = false)
-        ScreenAskState.Unreadable -> ScreenAsk(captured = true, blank = true)
-        ScreenAskState.Held -> ScreenAsk(captured = true, blank = false)
-        is ScreenAskState.Sent -> ScreenAsk(captured = true, blank = false).also {
-            if (s.part) it.circled(checkNotNull(s.frame)) else it.spoke()
-        }
-    }
+    private fun circled(frame: Frame, attempt: Int = fresh) = ScreenAskEvent.Circled(frame, attempt)
+    private val spoke = ScreenAskEvent.Spoke(fresh)
+    private fun delivered(attempt: Int) = ScreenAskEvent.Delivered(attempt)
+    private fun deliveryFailed(attempt: Int) = ScreenAskEvent.DeliveryFailed(attempt)
+    private val closed = ScreenAskEvent.Closed
 
-    private fun next(s: ScreenAskState, e: Ev): Step<ScreenAskState, ScreenAskEffect> {
-        val ask = reach(s)
-        check(ask.state.value == s) { "could not reach $s" }
-        val effect = when (e) {
-            is Ev.Circled -> ask.circled(e.frame)
-            Ev.Spoke -> ask.spoke()
-            Ev.Closed -> {
-                ask.closed()
-                null
-            }
-        }
-        return Step(ask.state.value, listOfNotNull(effect))
-    }
+    private fun sendingPart(frame: Frame) = ScreenAskState.Sending(part = true, frame = frame, attempt = fresh)
+    private val sendingWholeFresh = ScreenAskState.Sending(part = false, frame = null, attempt = fresh)
+    private fun sendPart(frame: Frame, interrupt: Boolean) = listOf(ScreenAskEffect.SendPart(frame, interruptRunning = interrupt))
+    private val attachWhole = listOf(ScreenAskEffect.AttachWhole)
 
-    /** Exhaustive, so a new state does not compile until it has rows; a part sent and the whole sent differ. */
+    /** Exhaustive, so a new state does not compile until it has rows; a part and the whole screen differ. */
     private fun kind(s: ScreenAskState): String = when (s) {
         ScreenAskState.None -> "None"
         ScreenAskState.Held -> "Held"
+        is ScreenAskState.Sending -> if (s.part) "Sending(part)" else "Sending(whole)"
         is ScreenAskState.Sent -> if (s.part) "Sent(part)" else "Sent(whole)"
+        is ScreenAskState.Failed -> if (s.part) "Failed(part)" else "Failed(whole)"
         ScreenAskState.Unreadable -> "Unreadable"
     }
 
-    private val rows: List<Row<ScreenAskState, Ev, ScreenAskEffect>> = listOf(
-        Row(held, Ev.Circled(f), part, listOf(ScreenAskEffect.SendPart(f, interruptRunning = false))),
-        Row(held, Ev.Spoke, whole, listOf(ScreenAskEffect.AttachWhole)),
-        Row(held, Ev.Closed, none),
-        Row(part, Ev.Circled(g), corrected, listOf(ScreenAskEffect.SendPart(g, interruptRunning = true))),
-        Row(part, Ev.Circled(f), part),
-        Row(part, Ev.Spoke, part),
-        Row(part, Ev.Closed, none),
-        Row(whole, Ev.Circled(f), whole),
-        Row(whole, Ev.Spoke, whole),
-        Row(whole, Ev.Closed, none),
-        Row(none, Ev.Circled(f), none),
-        Row(none, Ev.Spoke, none),
-        Row(none, Ev.Closed, none),
-        Row(unreadable, Ev.Circled(f), unreadable),
-        Row(unreadable, Ev.Spoke, unreadable),
-        Row(unreadable, Ev.Closed, none),
+    private val rows: List<Row<ScreenAskState, ScreenAskEvent, ScreenAskEffect>> = listOf(
+        Row(held, circled(f), sendingPart(f), sendPart(f, interrupt = false)),
+        Row(held, spoke, sendingWholeFresh, attachWhole),
+        Row(held, delivered(current), held),
+        Row(held, deliveryFailed(current), held),
+        Row(held, closed, none),
+
+        Row(sendingPart, circled(g), sendingPart(g), sendPart(g, interrupt = true)),
+        Row(sendingPart, circled(f), sendingPart),
+        Row(sendingPart, spoke, sendingPart),
+        Row(sendingPart, delivered(current), sentPart),
+        Row(sendingPart, deliveryFailed(current), failedPart),
+        Row(sendingPart, delivered(stale), sendingPart),
+        Row(sendingPart, deliveryFailed(stale), sendingPart),
+        Row(sendingPart, closed, none),
+
+        Row(sendingWhole, circled(f), sendingWhole),
+        Row(sendingWhole, spoke, sendingWhole),
+        Row(sendingWhole, delivered(current), sentWhole),
+        Row(sendingWhole, deliveryFailed(current), failedWhole),
+        Row(sendingWhole, delivered(stale), sendingWhole),
+        Row(sendingWhole, deliveryFailed(stale), sendingWhole),
+        Row(sendingWhole, closed, none),
+
+        Row(sentPart, circled(g), sendingPart(g), sendPart(g, interrupt = true)),
+        Row(sentPart, circled(f), sentPart),
+        Row(sentPart, spoke, sentPart),
+        Row(sentPart, delivered(current), sentPart),
+        Row(sentPart, deliveryFailed(current), sentPart),
+        Row(sentPart, closed, none),
+
+        Row(sentWhole, circled(f), sentWhole),
+        Row(sentWhole, spoke, sentWhole),
+        Row(sentWhole, delivered(current), sentWhole),
+        Row(sentWhole, deliveryFailed(current), sentWhole),
+        Row(sentWhole, closed, none),
+
+        Row(failedPart, circled(f), sendingPart(f), sendPart(f, interrupt = true)),
+        Row(failedPart, circled(g), sendingPart(g), sendPart(g, interrupt = true)),
+        Row(failedPart, spoke, sendingWholeFresh, attachWhole),
+        Row(failedPart, delivered(current), failedPart),
+        Row(failedPart, deliveryFailed(current), failedPart),
+        Row(failedPart, closed, none),
+
+        Row(failedWhole, circled(f), sendingPart(f), sendPart(f, interrupt = true)),
+        Row(failedWhole, spoke, sendingWholeFresh, attachWhole),
+        Row(failedWhole, delivered(current), failedWhole),
+        Row(failedWhole, deliveryFailed(current), failedWhole),
+        Row(failedWhole, closed, none),
+
+        Row(none, circled(f), none),
+        Row(none, spoke, none),
+        Row(none, delivered(current), none),
+        Row(none, deliveryFailed(current), none),
+        Row(none, closed, none),
+
+        Row(unreadable, circled(f), unreadable),
+        Row(unreadable, spoke, unreadable),
+        Row(unreadable, delivered(current), unreadable),
+        Row(unreadable, deliveryFailed(current), unreadable),
+        Row(unreadable, closed, none),
     )
 
     @Test
+    fun theStartRowsFollowWhatWasCaptured() {
+        assertEquals(none, ScreenAsk.start(captured = false, blank = false))
+        assertEquals(unreadable, ScreenAsk.start(captured = true, blank = true))
+        assertEquals(held, ScreenAsk.start(captured = true, blank = false))
+    }
+
+    @Test
     fun everyTransitionAndRefusalInTheKDocTableHolds() {
-        assertTable(::next, rows)
+        assertTable(ScreenAsk::next, rows)
     }
 
     @Test
     fun theTableListsEveryStateAndEventPair() {
         assertCovers(
-            states = listOf(none, held, part, whole, unreadable),
-            events = listOf(Ev.Circled(f), Ev.Spoke, Ev.Closed),
+            states = listOf(none, held, sendingPart, sendingWhole, sentPart, sentWhole, failedPart, failedWhole, unreadable),
+            events = listOf(circled(f), spoke, delivered(current), deliveryFailed(current), closed),
             rows = rows,
             stateKind = ::kind,
             eventKind = { it::class },

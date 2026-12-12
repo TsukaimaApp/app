@@ -2061,8 +2061,8 @@ class ChatViewModelTest {
     }
 
     /** The sheet's whole-screen source: hands the picture over once, as `AssistScreen.whole` does. */
-    private fun oneShot(file: PickedFile): () -> PickedFile? {
-        var left: PickedFile? = file
+    private fun oneShot(file: PickedFile, reported: (Boolean) -> Unit = {}): () -> ScreenPicture? {
+        var left: ScreenPicture? = ScreenPicture(file, reported)
         return { left.also { left = null } }
     }
 
@@ -2072,7 +2072,7 @@ class ChatViewModelTest {
         val vm = vm(b)
         advanceUntilIdle()
 
-        vm.sendScreenPart(png, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(png), interruptRunning = false)
         // The bubble is in at once, so the voice sees a running turn while the picture uploads.
         val bubble = vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single()
         assertEquals("Look at this part of my screen.", bubble.text)
@@ -2155,7 +2155,7 @@ class ChatViewModelTest {
         }
         val vm = vm(b)
         advanceUntilIdle()
-        vm.sendScreenPart(png, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(png), interruptRunning = false)
         advanceUntilIdle()
         vm.closeVoice() // the sheet closes while the picture uploads
         gate.complete(Unit)
@@ -2170,7 +2170,7 @@ class ChatViewModelTest {
         b.transport.crashing += "image.attach_bytes"
         val vm = vm(b)
         advanceUntilIdle()
-        vm.sendScreenPart(png, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(png), interruptRunning = false)
         advanceUntilIdle()
         assertEquals("Couldn’t send the picture of the screen", vm.state.value.assistNote)
         assertTrue("prompt.submit" in b.transport.methods())
@@ -2187,7 +2187,7 @@ class ChatViewModelTest {
         advanceUntilIdle()
         assertNull(vm.state.value.chat.liveSessionId)
 
-        vm.sendScreenPart(png, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(png), interruptRunning = false)
         runCurrent() // not advanceUntilIdle: virtual time would run out the 30 s wait for the session
         assertEquals("Still connecting to Hermes", vm.state.value.assistNote)
         assertFalse("prompt.submit" in b.transport.methods())
@@ -2209,7 +2209,7 @@ class ChatViewModelTest {
         }
         val vm = vm(b)
         runCurrent()
-        vm.sendScreenPart(png, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(png), interruptRunning = false)
         advanceTimeBy(31_000) // the part's wait for the session runs out
         runCurrent()
         assertEquals("Still connecting to Hermes", vm.state.value.assistNote)
@@ -2226,12 +2226,12 @@ class ChatViewModelTest {
         b.transport.crashing += "image.attach_bytes"
         val vm = vm(b)
         advanceUntilIdle()
-        vm.sendScreenPart(png, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(png), interruptRunning = false)
         advanceUntilIdle()
         assertEquals("Couldn’t send the picture of the screen", vm.state.value.assistNote)
 
         b.transport.crashing -= "image.attach_bytes"
-        vm.sendScreenPart(png, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(png), interruptRunning = false)
         advanceUntilIdle()
         assertNull(vm.state.value.assistNote)
     }
@@ -2244,15 +2244,15 @@ class ChatViewModelTest {
         }
         val vm = vm(b)
         advanceUntilIdle()
-        vm.sendScreenPart(png, interruptRunning = false)
+        vm.sendScreenPart(ScreenPicture(png), interruptRunning = false)
         b.events.emit(ev("message.start", 1))
         advanceUntilIdle()
 
         val second = FakeFile("two.png", "image/png", byteArrayOf(2, 2))
         val third = FakeFile("three.png", "image/png", byteArrayOf(3, 3, 3))
-        vm.sendScreenPart(second, interruptRunning = true)
+        vm.sendScreenPart(ScreenPicture(second), interruptRunning = true)
         runCurrent() // not advanceUntilIdle: virtual time would run out the wait for the stopped turn
-        vm.sendScreenPart(third, interruptRunning = true)
+        vm.sendScreenPart(ScreenPicture(third), interruptRunning = true)
         runCurrent()
         b.events.emit(ev("message.complete", 2, """{"text":"","status":"interrupted"}"""))
         advanceUntilIdle()
@@ -2265,6 +2265,82 @@ class ChatViewModelTest {
             java.util.Base64.getEncoder().encodeToString(third.bytes),
             b.transport.last("image.attach_bytes")["content_base64"]!!.jsonPrimitive.content,
         )
+    }
+
+    @Test
+    fun aPictureThatCannotBeUploadedReportsItsDeliveryFailed() = runTest(dispatcher) {
+        val b = backend()
+        b.transport.crashing += "image.attach_bytes"
+        val vm = vm(b)
+        advanceUntilIdle()
+        val reported = mutableListOf<Boolean>()
+        vm.sendScreenPart(ScreenPicture(png) { reported += it }, interruptRunning = false)
+        advanceUntilIdle()
+        assertEquals(listOf(false), reported)
+    }
+
+    @Test
+    fun aPictureHermesAcceptedReportsItDelivered() = runTest(dispatcher) {
+        val b = backend().apply { cannedAttach() }
+        val vm = vm(b)
+        advanceUntilIdle()
+        val reported = mutableListOf<Boolean>()
+        vm.sendScreenPart(ScreenPicture(png) { reported += it }, interruptRunning = false)
+        advanceUntilIdle()
+        assertEquals(listOf(true), reported)
+    }
+
+    @Test
+    fun theWholeScreenTakenWithASpokenTurnReportsItsUpload() = runTest(dispatcher) {
+        val b = backend()
+        b.transport.crashing += "image.attach_bytes"
+        val vm = vm(b)
+        advanceUntilIdle()
+        val reported = mutableListOf<Boolean>()
+        vm.offerScreen(oneShot(png) { reported += it })
+        assertTrue(vm.sendText("what is this", voice = true))
+        advanceUntilIdle()
+        assertEquals(listOf(false), reported)
+    }
+
+    @Test
+    fun aPartThatGaveUpWaitingForTheSessionReportsItsDeliveryFailed() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val b = backend().apply {
+            cannedAttach()
+            transport.gateNext["session.create"] = gate
+        }
+        val vm = vm(b)
+        runCurrent()
+        val reported = mutableListOf<Boolean>()
+        vm.sendScreenPart(ScreenPicture(png) { reported += it }, interruptRunning = false)
+        runCurrent()
+        assertTrue("nothing yet while it waits", reported.isEmpty())
+        advanceTimeBy(31_000) // the part's wait for the session runs out
+        runCurrent()
+        assertEquals(listOf(false), reported)
+    }
+
+    @Test
+    fun aWaitingPartReplacedByANewerFrameReportsNothing() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val b = backend().apply {
+            cannedAttach()
+            transport.gateNext["session.create"] = gate
+        }
+        val vm = vm(b)
+        runCurrent()
+        val first = mutableListOf<Boolean>()
+        val second = mutableListOf<Boolean>()
+        vm.sendScreenPart(ScreenPicture(png) { first += it }, interruptRunning = false)
+        runCurrent()
+        vm.sendScreenPart(ScreenPicture(png) { second += it }, interruptRunning = true)
+        runCurrent()
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue("the replaced part never went", first.isEmpty())
+        assertEquals(listOf(true), second)
     }
 
     @Test

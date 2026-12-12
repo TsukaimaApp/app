@@ -41,15 +41,18 @@ import androidx.compose.ui.graphics.asImageBitmap
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import app.tsukaima.domain.assist.AssistSheetPolicy
 import app.tsukaima.domain.assist.Frame
 import app.tsukaima.domain.assist.ScreenAsk
 import app.tsukaima.domain.assist.ScreenAskEffect
+import app.tsukaima.domain.assist.ScreenAskEvent
 import app.tsukaima.domain.assist.ScreenAskState
 import app.tsukaima.domain.assist.ScreenShot
 import app.tsukaima.domain.chat.awaitsUser
 import app.tsukaima.ui.chat.FileInfo
 import app.tsukaima.ui.chat.PickedFile
+import app.tsukaima.ui.chat.ScreenPicture
 import app.tsukaima.MainActivity
 import app.tsukaima.TsukaimaApp
 import app.tsukaima.data.prefs.Settings
@@ -299,8 +302,9 @@ class AssistActivity : ComponentActivity() {
         val shot by screen.shot.collectAsStateWithLifecycle()
         val thumbnail by screen.thumbnail.collectAsStateWithLifecycle()
         val asking by screen.state.collectAsStateWithLifecycle()
-        // Speaking without a circle sends the whole screen with what is said: taken when that turn is sent.
-        val held = asking == ScreenAskState.Held
+        // Speaking without a circle sends the whole screen with what is said: taken when that turn is sent. After a
+        // failed upload too, so the next spoken turn tries again.
+        val held = asking == ScreenAskState.Held || asking is ScreenAskState.Failed
         LaunchedEffect(held) { vm.offerScreen(if (held) screen::whole else null) }
         // Keep the screen on while the sheet listens, thinks or speaks; a resting sheet lets it sleep.
         val awake = voice.phase != VoicePhase.Idle
@@ -344,13 +348,17 @@ class AssistActivity : ComponentActivity() {
 
 /**
  * The picture of the screen for one sheet: held in memory as a software copy, cropped and encoded only when the
- * user circles a part or speaks ([ScreenAsk] decides), and recycled when the sheet closes.
+ * user circles a part or speaks ([ScreenAsk] decides), and recycled when the sheet closes. The holder of [ScreenAsk]:
+ * one [state] and one [dispatch]; every picture handed to the chat reports its upload back as [ScreenAskEvent.Delivered]
+ * or [ScreenAskEvent.DeliveryFailed] under its own attempt number. Main thread only; fields unguarded.
  */
 class AssistScreen : ViewModel() {
     private var bitmap: Bitmap? = null
-    private var ask = ScreenAsk(captured = false, blank = false)
     private val _state = MutableStateFlow<ScreenAskState>(ScreenAskState.None)
     val state: StateFlow<ScreenAskState> = _state.asStateFlow()
+
+    /** The last attempt number issued; never reset, so an outcome from before a [hold] or [close] stays stale. */
+    private var attempts = 0
     private val _shot = MutableStateFlow<ImageBitmap?>(null)
     val shot: StateFlow<ImageBitmap?> = _shot.asStateFlow()
     private val _thumbnail = MutableStateFlow<ImageBitmap?>(null)
@@ -372,37 +380,57 @@ class AssistScreen : ViewModel() {
         bitmap = copy
         val blank = copy != null &&
             ScreenShot.isBlank(ScreenShot.samplePoints(copy.width, copy.height).map { (x, y) -> copy[x, y] }.toIntArray())
-        ask = ScreenAsk(captured = copy != null, blank = blank)
         _shot.value = copy?.takeUnless { blank }?.asImageBitmap()
         _thumbnail.value = null
-        _state.value = ask.state.value
+        _state.value = ScreenAsk.start(captured = copy != null, blank = blank)
     }
 
     /** A finished circle or a corrected frame, measured on a layer of [layerW] × [layerH]: the part to send, if any. */
-    fun circled(frame: Frame, layerW: Float, layerH: Float): Pair<PickedFile, Boolean>? {
+    fun circled(frame: Frame, layerW: Float, layerH: Float): Pair<ScreenPicture, Boolean>? {
         val source = bitmap ?: return null
-        val effect = ask.circled(frame) as? ScreenAskEffect.SendPart ?: return null
-        _state.value = ask.state.value
-        val crop = AssistSheetPolicy.crop(effect.frame, layerW, layerH, source.width, source.height)
-        val part = Bitmap.createBitmap(source, crop.x, crop.y, crop.width, crop.height)
-        _thumbnail.value = part.asImageBitmap()
-        return jpeg(part) to effect.interruptRunning
+        val attempt = ++attempts
+        for (effect in dispatch(ScreenAskEvent.Circled(frame, attempt))) when (effect) {
+            is ScreenAskEffect.SendPart -> {
+                val crop = AssistSheetPolicy.crop(effect.frame, layerW, layerH, source.width, source.height)
+                val part = Bitmap.createBitmap(source, crop.x, crop.y, crop.width, crop.height)
+                _thumbnail.value = part.asImageBitmap()
+                return ScreenPicture(jpeg(part), outcome(attempt)) to effect.interruptRunning
+            }
+            ScreenAskEffect.AttachWhole -> Unit // a circle never asks for it
+        }
+        return null
     }
 
     /** A spoken turn is being sent: the whole screen to go with it, unless a part already went. */
-    fun whole(): PickedFile? {
+    fun whole(): ScreenPicture? {
         val source = bitmap ?: return null
-        if (ask.spoke() != ScreenAskEffect.AttachWhole) return null
-        _state.value = ask.state.value
-        _thumbnail.value = source.asImageBitmap()
-        return jpeg(source)
+        val attempt = ++attempts
+        for (effect in dispatch(ScreenAskEvent.Spoke(attempt))) when (effect) {
+            ScreenAskEffect.AttachWhole -> {
+                _thumbnail.value = source.asImageBitmap()
+                return ScreenPicture(jpeg(source), outcome(attempt))
+            }
+            is ScreenAskEffect.SendPart -> Unit // a spoken turn never asks for it
+        }
+        return null
     }
 
     /** The sheet is closing: nothing more is sent and the picture is freed. */
     fun close() {
-        ask.closed()
-        _state.value = ask.state.value
+        dispatch(ScreenAskEvent.Closed)
         release()
+    }
+
+    /** Where the chat reports the upload of try [attempt]; a stale one changes nothing ([ScreenAsk.next]). */
+    private fun outcome(attempt: Int): (Boolean) -> Unit = { delivered ->
+        dispatch(if (delivered) ScreenAskEvent.Delivered(attempt) else ScreenAskEvent.DeliveryFailed(attempt))
+    }
+
+    /** Computes [event]'s step, publishes its state, and returns its effects for the caller to run in order. */
+    private fun dispatch(event: ScreenAskEvent): List<ScreenAskEffect> {
+        var effects = emptyList<ScreenAskEffect>()
+        _state.update { now -> ScreenAsk.next(now, event).also { effects = it.effects }.state }
+        return effects
     }
 
     override fun onCleared() = release()

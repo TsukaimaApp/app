@@ -95,8 +95,7 @@ object Door {
 }
 ```
 
-[ScreenAsk](#screenask) is the closest machine in the app today, but it is in decider form (a class with
-past-tense methods returning an effect or null), not this shape; converting it is sm-w06.
+In the app, [ScreenAsk](#screenask), [LiveSession](#livesession) and [GatewayOp](#gatewayop) follow this shape.
 
 ## Catalogue
 
@@ -105,7 +104,7 @@ catalogued but its file has not been given the marker yet. The test reads this t
 
 | Machine | Anchor | File | Form | Marker |
 |---|---|---|---|---|
-| ScreenAsk | screenask | app/src/main/kotlin/app/tsukaima/domain/assist/ScreenAsk.kt | decider; conversion pending (sm-w06) | yes |
+| ScreenAsk | screenask | app/src/main/kotlin/app/tsukaima/domain/assist/ScreenAsk.kt | Step machine | yes |
 | ChatReducer | chatreducer | app/src/main/kotlin/app/tsukaima/domain/chat/ChatReducer.kt | reducer | pending |
 | NotificationCoordinator | notificationcoordinator | app/src/main/kotlin/app/tsukaima/notifications/NotificationCoordinator.kt | decision table / per-kind bookkeeping | yes |
 | GatewayClient | gatewayclient | app/src/main/kotlin/app/tsukaima/data/gateway/GatewayClient.kt | actor with sealed Input and epoch; publishes ConnectionState | pending |
@@ -119,12 +118,24 @@ catalogued but its file has not been given the marker yet. The test reads this t
 
 When the picture of the screen leaves the phone in the assistant sheet.
 
-- File: `domain/assist/ScreenAsk.kt`. Holder: `AssistScreen` in `assist/AssistActivity.kt`, which still mirrors
-  `ScreenAsk.state` into its own flow and rebuilds the machine on every `hold()`.
-- States: `None`, `Held`, `Sent(part, frame)`, `Unreadable`. Events (methods): `circled(frame)`, `spoke()`,
-  `closed()`. Effects: `SendPart(frame, interruptRunning)`, `AttachWhole`.
-- Form: decider. The transition table is in the class KDoc; conversion to `next(state, event)` is sm-w06.
-- Tests: `ScreenAskTest`, `ScreenAskTableTest`.
+- File: `domain/assist/ScreenAsk.kt`. Holder: `AssistScreen` in `assist/AssistActivity.kt`, one `MutableStateFlow`
+  and one `dispatch`; `hold()` publishes `ScreenAsk.start(captured, blank)`, the start entry, instead of rebuilding
+  anything.
+- States: `None`, `Held`, `Sending(part, frame, attempt)`, `Sent(part, frame)`, `Failed(part, frame)`,
+  `Unreadable`. Events: `Circled(frame, attempt)`, `Spoke(attempt)`, `Delivered(attempt)`,
+  `DeliveryFailed(attempt)`, `Closed`. Effects: `SendPart(frame, interruptRunning)`, `AttachWhole`.
+- Delivery: a picture counts as `Sent` only once Hermes accepted its upload (`ChatViewModel.uploadScreen` returned
+  its attachment). Each picture goes to the chat as a `ScreenPicture` whose callback reports the outcome on all three
+  routes (a circled part, a part handed over by the live voice, the whole screen with a spoken turn); a part that
+  gave up waiting for the live session reports a failure, one a newer frame replaced reports nothing. `Failed`
+  keeps the picture: a circle (the same frame included) or a spoken turn sends it again, and the sheet offers the
+  whole screen again (sm-b07). The holder issues the attempt numbers and never reuses one, so a late outcome of an
+  older try is refused: the generation guard.
+- Projections: `circledFrame` (the frame drawn while a part is sending, sent or failed); `AssistSheetPolicy.sentLabel`
+  shows the chip only in `Sent`.
+- Threading: pure; the holder dispatches on the main thread.
+- Tests: `ScreenAskTest`, `ScreenAskTableTest`, `AssistSheetPolicyTest`, the `ScreenPicture` tests in
+  `ChatViewModelTest` and `ChatViewModelLiveVoiceTest`.
 
 ### ChatReducer
 
@@ -267,7 +278,7 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 | sm-w03 | Gateway prompt lifecycle: no silent loss after a reconnect (CanonicalWire PromptBook + re-attach) | sm-b01 fixed in place |
 | sm-w04 | Explicit attachments on the 1.0 wire: drop CanonicalWire.staged | sm-b02 fixed in place |
 | sm-w05 | AssistSheet phase: explicit SheetPhase for AssistActivity | sm-b04, sm-b05 fixed in place |
-| sm-w06 | ScreenAsk as a pure reducer with delivery; VM ScreenHandoff and typed AssistNote | |
+| sm-w06 | VM ScreenHandoff and typed AssistNote | the ScreenAsk part landed (catalogue above) |
 | sm-w07 | Selection frames normalised to 0..1; no coerceIn crash after rotation | |
 | sm-w08 | Assistant model apply state (attempted vs applied) | |
 | sm-w12 | Device request queue with per-request leases (DeviceQueue) | sm-b14 fixed in place |
