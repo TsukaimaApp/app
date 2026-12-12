@@ -65,6 +65,18 @@ class ServerRequestRouterTest {
     }
 
     @Test
+    fun desktopOnlyThemeSetupAndDeviceRequestsDeclinedWithNotShownNotMethodNotFound() {
+        // A -32601 settles the request on 0.23 and cancels the Desktop's theme picker or setup card in a shared session.
+        val methods = listOf("theme.apply", "theme.pick", "setup_beat", "device.info", "device.screenshot")
+        for (method in methods) {
+            assertFalse(method, router.route(req("srq-$method", method)))
+        }
+        assertEquals(methods.map { "srq-$it" }, transport.errors.map { it.first })
+        assertTrue(transport.errors.all { it.second == ServerRequestRouter.NOT_SHOWN_CODE })
+        assertTrue(transport.results.isEmpty())
+    }
+
+    @Test
     fun maskedPromptsForwardedUnanswered() {
         // sudo / secret / vault unlock wait for the masked card in chat (v0.4.0; v0.3.x answered -32601).
         assertTrue(router.route(req("srq-u", "sudo", buildJsonObject { put("command", "sudo -v") })))

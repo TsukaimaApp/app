@@ -20,9 +20,11 @@ import app.tsukaima.domain.chat.ClarifyAnswers
  * Everything else is answered here at once:
  *
  * - `clarify` with no askable question: cancelled with `{}` (no `answers` = cancel all), as the TUI does.
- * - Window-owned bridges (`preview.*`, `terminal.read`, `window.read`, `tour`): declined with [NOT_SHOWN_CODE], the
- *   code by which a client says no window of it shows the session. A decline does not settle the request while
- *   another attached client (a desktop window) may still answer it.
+ * - Window-owned and Desktop-only bridges (`preview.*`, `theme.*`, `device.*`, `terminal.read`, `window.read`, `tour`,
+ *   `setup_beat`): declined with [NOT_SHOWN_CODE], the code by which a client says no window of it shows the session.
+ *   On Hermes 0.23 a decline does not settle the request while another attached client (a desktop window) may still
+ *   answer it; a [METHOD_NOT_FOUND] would win that race and cancel the Desktop's theme picker or onboarding card. On
+ *   Hermes 1.0 the first answer of any kind settles it (staying silent there is a separate, open trade-off).
  * - Anything else (unknown methods): a JSON-RPC "method not found" error.
  *
  * It also records requests the server withdrew (`request.cancel`, `approval.cancelled`) in [closed], shared
@@ -51,7 +53,7 @@ class ServerRequestRouter(
                 transport.respond(req.id, JsonObject(emptyMap()))
             }
             method in SECRET_METHODS -> return true
-            method.startsWith("preview.") || method in WINDOW_OWNED ->
+            WINDOW_OWNED_PREFIXES.any(method::startsWith) || method in WINDOW_OWNED ->
                 transport.respondError(req.id, NOT_SHOWN_CODE, NOT_SHOWN_MESSAGE)
             else -> transport.respondError(req.id, METHOD_NOT_FOUND, UNSUPPORTED_MESSAGE)
         }
@@ -81,7 +83,7 @@ class ServerRequestRouter(
         const val METHOD_NOT_FOUND = -32601
 
         const val UNSUPPORTED_MESSAGE = "not supported on mobile"
-        const val NOT_SHOWN_MESSAGE = "Tsukaima (mobile) cannot show previews, terminals, windows or tours"
+        const val NOT_SHOWN_MESSAGE = "Tsukaima (mobile) cannot show previews, terminals, windows, tours or Desktop-only cards"
 
         private const val APPROVAL = "approval"
         private const val CLARIFY = "clarify"
@@ -92,6 +94,7 @@ class ServerRequestRouter(
          * (`vault.save_login`'s value is a JSON string `{"identifier":…,"password":…}`).
          */
         val SECRET_METHODS = setOf("sudo", "secret", "vault.unlock_prompt", "vault.code", "vault.save_login")
-        private val WINDOW_OWNED = setOf("terminal.read", "window.read", "tour")
+        private val WINDOW_OWNED = setOf("terminal.read", "window.read", "tour", "setup_beat")
+        private val WINDOW_OWNED_PREFIXES = listOf("preview.", "theme.", "device.")
     }
 }
