@@ -18,6 +18,13 @@ import java.util.concurrent.ConcurrentHashMap
 /** `pdf.attach` on Hermes 1.0's gateway wire, which renders no PDF pages: attach the PDF as a file instead. */
 class PdfPagesUnavailable : IOException("PDF pages are not available on this Hermes")
 
+/**
+ * An edit or regenerate on Hermes 1.0's gateway wire whose `rewind` mutation committed but whose `prompt.submit`
+ * then failed ([cause]): the server already dropped the target row and every later one, and the new turn was not
+ * sent. Nothing can bring the cut rows back; the caller shows the cut and keeps the text for a plain send.
+ */
+class RewoundThenFailed(cause: IOException) : IOException(cause.message, cause)
+
 /** Sends one request on the socket: method, params, deadline in ms. */
 typealias RawSend = suspend (method: String, params: JsonObject, timeoutMs: Long) -> JsonObject
 
@@ -38,7 +45,10 @@ typealias RawSend = suspend (method: String, params: JsonObject, timeoutMs: Long
  * - Session edits are one revision-fenced call, `session.mutate {operation, payload, request_id,
  *   expected_revision[, expected_generation]}`: rename, archive, delete, model, workspace, branch, compress and
  *   rewind. The fences come from snapshots, `session.info` and `session.updated`, and are tracked here per session.
- * - An edit or regenerate is a `rewind` mutation followed by a plain `prompt.submit`.
+ * - An edit or regenerate is a `rewind` mutation followed by a plain `prompt.submit`; a submit that fails after the
+ *   rewind committed is a [RewoundThenFailed].
+ * - `session.events.since` names the stream epoch (`replay_epoch`) the watermark belongs to; without it the gateway
+ *   answers every replay with `snapshot_required`.
  * - Stop and steer name the running turn's `execution_generation`.
  * - Approval and clarify prompts are `approval.request` / `clarify.request` events answered with
  *   `approval.respond` / `clarify.respond {prompt_id, execution_generation}`; they are turned into the server
@@ -67,6 +77,20 @@ class CanonicalWire(
      * no profile to its launch profile, which does not hold a chat of another profile and refuses the answer.
      */
     private val profiles = ConcurrentHashMap<String, JsonElement>()
+
+    /**
+     * The stream epoch (`replay_epoch`) each session's latest create or resume named. Kept across sockets: a plain
+     * socket drop keeps the session's event ring and its epoch; a gateway restart or an evicted ring starts a new one.
+     */
+    private val epochs = ConcurrentHashMap<String, String>()
+
+    /**
+     * The epoch the next `session.events.since` of each session names: the one in effect before the first resume
+     * since the last replay, i.e. the epoch of the seqs the chat holds. The chat resumes first and asks for the replay
+     * after, so the resume's own epoch would be the wrong one when the stream restarted in between: that one has to
+     * answer `snapshot_required`, never replay a new stream from an old stream's seq. Taken by the replay.
+     */
+    private val replayEpochs = ConcurrentHashMap<String, String>()
 
     /** Prompt ids this client answered: their `*.settled` is not a withdrawal to show. */
     private val answered = ConcurrentHashMap.newKeySet<String>()
@@ -197,6 +221,10 @@ class CanonicalWire(
             // The gateway renders no PDF pages; the caller attaches the PDF as a file instead.
             "pdf.attach" -> throw PdfPagesUnavailable()
             "session.resume" -> resume(params, timeoutMs, send)
+            "session.events.since" -> {
+                val epoch = replayEpochs.remove(sid)
+                send(method, if (epoch == null || params["replay_epoch"] != null) params else JsonObject(params + ("replay_epoch" to JsonPrimitive(epoch))), timeoutMs)
+            }
             "prompt.submit" -> submit(sid, params, timeoutMs, send)
             "session.interrupt" -> interrupt(sid, params, timeoutMs, send)
             "session.steer" -> send(method, params.plus("execution_generation", generation(sid, params, send)), timeoutMs)
@@ -230,7 +258,7 @@ class CanonicalWire(
         }
         return send("session.create", request, timeoutMs).also { created ->
             adopt(created)
-            created.string("session_id")?.let { route(it, params) }
+            created.string("session_id")?.let { route(it, params); epoch(it, created) }
         }
     }
 
@@ -256,6 +284,7 @@ class CanonicalWire(
         adopt(snapshot)
         val sid = snapshot.string("session_id") ?: params.string("session_id").orEmpty()
         route(sid, params)
+        epoch(sid, snapshot)
         // The gateway's display rows (`text`, tool rows labelled, steers unwrapped) are what the old wire returned
         // as `messages`; its own `messages` are stored rows (`content`).
         val messages = snapshot["display_messages"] as? JsonArray ?: (snapshot["messages"] as? JsonArray)?.let(::storedRows)
@@ -290,7 +319,13 @@ class CanonicalWire(
             if (params.string("submission_id") == null && params.string("input_id") == null) put("submission_id", newId())
             if (images.isNotEmpty() && params["attachments"] == null) put("attachments", JsonArray(images))
         }
-        return send("prompt.submit", request, timeoutMs).also {
+        val receipt = try {
+            send("prompt.submit", request, timeoutMs)
+        } catch (e: IOException) {
+            // The cut is durable already: the caller must not show the rows it dropped as still there.
+            throw if (row != null) RewoundThenFailed(e) else e
+        }
+        return receipt.also {
             // Sent: only images uploaded while the call ran stay for the next message.
             staged.computeIfPresent(sid) { _, list -> (list - images.toSet()).ifEmpty { null } }
         }
@@ -450,6 +485,16 @@ class CanonicalWire(
         result.long("revision")?.let { raise(revisions, sid, it) }
         result.long("execution_generation")?.let { raise(generations, sid, it) }
         result.string("subscription_id")?.let { subscriptions[sid] = it }
+    }
+
+    /**
+     * Takes the stream epoch a create or resume [result] of [sid] names. The next replay names the epoch from before
+     * it ([replayEpochs]): the chat's seqs are older than this snapshot. A first open has no earlier one.
+     */
+    private fun epoch(sid: String, result: JsonObject) {
+        if (sid.isEmpty()) return
+        val epoch = result.string("replay_epoch") ?: return
+        replayEpochs.putIfAbsent(sid, epochs.put(sid, epoch) ?: epoch)
     }
 
     private fun raise(map: ConcurrentHashMap<String, Long>, key: String, value: Long) {

@@ -233,6 +233,89 @@ class CanonicalWireTest {
     }
 
     @Test
+    fun aSubmitThatFailsAfterTheRewindCommittedSaysTheCutStands() = runBlocking {
+        val w = wire()
+        w.inbound(event("session.info", """{"revision":8,"execution_generation":6}"""))
+        val dropped = GatewayClosedException()
+        val g = Gateway { method, params ->
+            when (method) {
+                "session.mutate" -> result("session.mutate", params.str("operation"))
+                "prompt.submit" -> throw dropped
+                else -> null
+            }
+        }
+        try {
+            w.request("prompt.submit", obj("""{"session_id":"$sid","text":"again","truncate_before_row_id":412}"""), 1000, g.send)
+            fail("expected RewoundThenFailed")
+        } catch (e: RewoundThenFailed) {
+            assertTrue(e.cause === dropped)
+        }
+        // A plain submit, or an edit whose rewind was refused, changed nothing: its failure is passed on as it is.
+        try {
+            w.request("prompt.submit", obj("""{"session_id":"$sid","text":"plain"}"""), 1000, g.send)
+            fail("expected the failure")
+        } catch (e: IOException) {
+            assertTrue(e === dropped)
+        }
+        val refused = RpcException(4001, "invalid_params")
+        try {
+            w.request("prompt.submit", obj("""{"session_id":"$sid","text":"again","truncate_before_row_id":412}"""), 1000, Gateway { _, _ -> throw refused }.send)
+            fail("expected the refusal")
+        } catch (e: IOException) {
+            assertTrue(e === refused)
+        }
+    }
+
+    @Test
+    fun aReplayNamesTheEpochOfTheSeqsTheChatHolds() = runBlocking {
+        val w = wire()
+        val snapshot = result("session.resume")
+        val epoch = snapshot.str("replay_epoch")!!
+        var current = snapshot
+        val g = Gateway { method, _ -> if (method == "session.resume") current else if (method == "session.events.since") result(method) else null }
+        val since = obj("""{"session_id":"$sid","last_seen":10}""")
+        w.request("session.resume", obj("""{"session_id":"$sid"}"""), 1000, g.send)
+        w.request("session.events.since", since, 1000, g.send)
+        assertEquals(epoch, g.params("session.events.since").str("replay_epoch"))
+        // A socket drop keeps the stream: the reconnect's resume names the same epoch, and the replay names it too.
+        w.onReady(obj("""{"session_authority":true}"""))
+        w.request("session.resume", obj("""{"session_id":"$sid"}"""), 1000, g.send)
+        w.request("session.events.since", since, 1000, g.send)
+        assertEquals(epoch, g.params("session.events.since").str("replay_epoch"))
+        // The gateway restarted meanwhile: the chat's seqs are the old stream's, so the replay names the old epoch
+        // (the gateway answers snapshot_required), never the new one; the replay after that names the new one.
+        current = JsonObject(snapshot + ("replay_epoch" to JsonPrimitive("restarted")))
+        w.request("session.resume", obj("""{"session_id":"$sid"}"""), 1000, g.send)
+        w.request("session.events.since", since, 1000, g.send)
+        assertEquals(epoch, g.params("session.events.since").str("replay_epoch"))
+        w.request("session.resume", obj("""{"session_id":"$sid"}"""), 1000, g.send)
+        w.request("session.events.since", since, 1000, g.send)
+        assertEquals("restarted", g.params("session.events.since").str("replay_epoch"))
+        // An epoch the caller names is kept.
+        w.request("session.events.since", obj("""{"session_id":"$sid","last_seen":10,"replay_epoch":"own"}"""), 1000, g.send)
+        assertEquals("own", g.params("session.events.since").str("replay_epoch"))
+    }
+
+    @Test
+    fun aNewChatsReplayNamesTheEpochItWasCreatedIn() = runBlocking {
+        val w = wire()
+        val g = Gateway { method, _ -> if (method == "session.create" || method == "session.events.since") result(method) else null }
+        w.request("session.create", obj("""{"source":"tsukaima"}"""), 1000, g.send)
+        w.request("session.events.since", obj("""{"session_id":"$sid","last_seen":0}"""), 1000, g.send)
+        assertEquals(result("session.create").str("replay_epoch"), g.params("session.events.since").str("replay_epoch"))
+    }
+
+    @Test
+    fun theOldWiresReplayIsSentUnchanged() = runBlocking {
+        val w = wire("""{"skin":{}}""")
+        val g = Gateway { method, _ -> if (method == "session.resume") obj("""{"session_id":"$sid","replay_epoch":"e"}""") else null }
+        w.request("session.resume", obj("""{"session_id":"$sid"}"""), 1000, g.send)
+        val since = obj("""{"session_id":"$sid","last_seen":10}""")
+        w.request("session.events.since", since, 1000, g.send)
+        assertEquals(since, g.params("session.events.since")) // the old wire refuses unknown keys
+    }
+
+    @Test
     fun stopAndSteerNameTheRunningTurn() = runBlocking {
         val w = wire()
         w.inbound(event("message.start", """{"turn_id":"t"}""", generation = 5))

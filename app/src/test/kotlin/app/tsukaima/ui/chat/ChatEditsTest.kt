@@ -9,14 +9,18 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import app.tsukaima.data.gateway.GatewayClosedException
 import app.tsukaima.data.gateway.GatewaySession
+import app.tsukaima.data.gateway.RewoundThenFailed
 import app.tsukaima.data.gateway.RpcException
 import app.tsukaima.data.gateway.RpcTransport
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.IOException
 import java.lang.reflect.Proxy
 
 /** Edit never costs the user the draft typed before it: it is kept aside and comes back on cancel and after the send. */
@@ -27,7 +31,7 @@ class ChatEditsTest {
 
     private class Transport : RpcTransport {
         val calls = mutableListOf<Pair<String, JsonObject>>()
-        var submitError: RpcException? = null
+        var submitError: IOException? = null
 
         override suspend fun request(method: String, params: JsonObject): JsonObject {
             calls += method to params
@@ -42,6 +46,7 @@ class ChatEditsTest {
     private inner class Harness(scope: TestScope) {
         val transport = Transport()
         val toasts = mutableListOf<String>()
+        val reloads = mutableListOf<String>()
         val state = MutableStateFlow(
             ChatUiState(
                 chat = ChatState(
@@ -61,7 +66,7 @@ class ChatEditsTest {
         private val attachments = ChatAttachments(session, backend, scope, StandardTestDispatcher(scope.testScheduler), state) { live }
         private var ids = 0
         val edits = ChatEdits(
-            session, backend, scope, state, attachments, flair = { "flair" }, forgetFailed = {}, reload = {},
+            session, backend, scope, state, attachments, flair = { "flair" }, forgetFailed = {}, reload = { reloads += it },
             nextLocalId = { "u-l${++ids}" },
         )
         val s get() = state.value
@@ -132,6 +137,40 @@ class ChatEditsTest {
         assertEquals("$draft\n\nand the init system?", h.s.input)
         assertNull(h.s.pendingEdit)
         assertNull(h.s.draftBeforeEdit)
+    }
+
+    @Test
+    fun anEditWhoseCutStoodButWhoseSendFailedKeepsTheCutAndTheText() = runTest {
+        val h = Harness(this)
+        // Hermes 1.0: the rewind committed, then the socket dropped before the submit was answered.
+        h.transport.submitError = RewoundThenFailed(GatewayClosedException())
+        h.edits.edit("u3")
+
+        h.edits.send(live, "and the init system?", 3)
+        advanceUntilIdle()
+
+        // The server dropped row 3 and everything after it: it does not come back, and no unsent bubble stays.
+        assertEquals(listOf("u1"), h.s.chat.items.map { it.id })
+        assertEquals(listOf(live), h.reloads)
+        // The text is a plain new message now: there is no row left to edit.
+        assertEquals("$draft\n\nand the init system?", h.s.input)
+        assertNull(h.s.pendingEdit)
+        assertNull(h.s.draftBeforeEdit)
+        assertTrue(h.toasts.single().contains("gone"))
+    }
+
+    @Test
+    fun aRegenerateWhoseCutStoodButWhoseSendFailedPutsTheMessageInTheComposer() = runTest {
+        val h = Harness(this)
+        h.state.value = h.s.copy(chat = h.s.chat.copy(items = h.s.chat.items + ChatItem.AssistantMessage("a4", "Debian", streaming = false, reasoning = null, rowId = 4)))
+        h.transport.submitError = RewoundThenFailed(GatewayClosedException())
+
+        h.edits.regenerate("a4")
+        advanceUntilIdle()
+
+        assertEquals(listOf("u1"), h.s.chat.items.map { it.id })
+        assertEquals(listOf(live), h.reloads)
+        assertEquals("$draft\n\nand the distro?", h.s.input)
     }
 
     @Test

@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import app.tsukaima.data.gateway.GatewaySession
+import app.tsukaima.data.gateway.RewoundThenFailed
 import app.tsukaima.data.gateway.RpcException
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
@@ -129,11 +130,16 @@ internal class ChatEdits(
      * the request ([afterRefusal]; unless a rebuild from history replaced it meanwhile). An edit keeps its text and
      * attachments in the composer, and its row unless the row is gone (4018). The draft the rewind put back (and
      * anything typed since) goes aside again, or above the text when edit mode ends.
+     *
+     * Hermes 1.0 cuts with its own call before the submit ([RewoundThenFailed]): the cut stands and the target row is
+     * gone with it, so the cut transcript stays (without the unsent bubble), the history is reloaded, and the text
+     * goes into the composer as a plain new message, a regenerated one too.
      */
     private suspend fun failed(
         e: Exception, live: String, localId: String, before: ChatUiState, text: String, sent: List<PendingAttachment>,
         row: Long, fromComposer: Boolean,
     ) {
+        if (e is RewoundThenFailed) return cutThenFailed(e, live, localId, text, sent, fromComposer)
         val code = (e as? RpcException)?.code
         val archived = code in STORAGE_FAILURES
         val gone = code == TARGET_GONE
@@ -165,6 +171,24 @@ internal class ChatEdits(
                 else -> "$what: ${e.message ?: "gateway error"}"
             },
         )
+    }
+
+    /** [failed] after a cut the server kept ([RewoundThenFailed]): nothing to restore, the text is not lost. */
+    private suspend fun cutThenFailed(
+        e: RewoundThenFailed, live: String, localId: String, text: String, sent: List<PendingAttachment>, fromComposer: Boolean,
+    ) {
+        state.update { s ->
+            val status = if (s.chat.status == AgentStatus.Offline) AgentStatus.Offline else AgentStatus.Idle
+            val cut = s.copy(chat = s.chat.copy(items = s.chat.items.filter { it.id != localId }, status = status), input = withDraft(s.input, text))
+            if (fromComposer) cut.copy(pendingEdit = null, editDropsAttachments = false, draftBeforeEdit = null) else cut
+        }
+        if (fromComposer) {
+            attachments.restore(sent)
+            attachments.onLiveSession(live)
+        }
+        reload(live)
+        val what = if (fromComposer) "Couldn’t send the edited message" else "Couldn’t regenerate the reply"
+        backend.toast("$what: ${e.message ?: "gateway error"}. The later turns are gone; the text is in the composer")
     }
 
     companion object {
