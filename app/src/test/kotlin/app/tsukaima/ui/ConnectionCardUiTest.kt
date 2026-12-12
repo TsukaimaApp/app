@@ -1,5 +1,8 @@
 package app.tsukaima.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -37,7 +40,7 @@ class ConnectionCardUiTest : ComposeUiTest() {
         compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.EditableText].text
 
     @Test
-    fun typedEnvIsClearedAfterConnect() {
+    fun typedEnvSurvivesConnectSoAFailedSendNeedsNoRetyping() {
         val answers = mutableListOf<ConnectionAnswer>()
         setThemed { ConnectionCard(card(install), onAnswer = { answers += it }, onOpen = {}, onSkipAll = {}, onContinue = {}) }
 
@@ -48,9 +51,28 @@ class ConnectionCardUiTest : ComposeUiTest() {
         compose.waitForIdle()
 
         assertEquals(mapOf("ROOT" to "/srv/data"), answers.single().targets.single().env)
-        // Sent: the value is gone from the card at once (the row stays open until the server's frame moves it).
+        // No frame moved the row (the send failed, say): the value is still there to send again.
+        assertEquals("/srv/data", fieldText())
+        compose.onNodeWithText("Connect").assertIsEnabled()
+    }
+
+    @Test
+    fun typedEnvIsDroppedOnceAFrameMovesTheRowPastItsEnvStep() {
+        val both = install.copy(name = "notion", state = "initiated", connectUrl = "https://auth.example.test/notion")
+        var item by mutableStateOf(card(both, seq = 1))
+        setThemed { ConnectionCard(item, onAnswer = {}, onOpen = {}, onSkipAll = {}, onContinue = {}) }
+
+        compose.onNode(hasSetTextAction()).performTextInput("/srv")
+        compose.onNodeWithText("Connect").performClick()
+        // A newer frame after the env went out: only the browser leg is left, and the typed value is dropped.
+        item = card(both, seq = 2, envSentAt = mapOf("notion" to 1))
+        compose.waitForIdle()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+
+        // Should the row come back to its env step, the field starts over from its default.
+        item = card(both, seq = 3)
+        compose.waitForIdle()
         assertEquals("", fieldText())
-        compose.onNodeWithText("Connect").assertIsNotEnabled()
     }
 
     @Test

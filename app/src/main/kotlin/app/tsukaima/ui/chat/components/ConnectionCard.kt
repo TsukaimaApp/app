@@ -10,6 +10,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.produceState
@@ -52,8 +53,10 @@ import app.tsukaima.ui.theme.tsukaima
  *
  * While an answer is in flight ([answering]) every button is off and Connect reads "Connecting…"; at or past the
  * deadline every button is off. Rows move only with the server's frames; once settled the card collapses to one
- * line. Field values live only in this composition (`remember`, never the saved-state bundle) and are dropped as
- * soon as Connect sends them. Agent-reachable text is revealed through [CommandText.reveal].
+ * line. Field values live only in this composition (`remember`, never the saved-state bundle; secret ones masked).
+ * They outlive Connect, so a send that failed (the row is still open) needs no retyping, and are dropped once the
+ * row leaves its env step (resolved, or only the browser leg left) or the card leaves the composition. Agent-reachable
+ * text is revealed through [CommandText.reveal].
  */
 @Composable
 fun ConnectionCard(
@@ -132,8 +135,11 @@ private fun TargetRow(
         listOfNotNull(target.description, target.detail, target.instructions).map { CommandText.reveal(it).text }
     }
     // What the user typed, keyed by card and target: it survives the operation's update frames (a field not typed
-    // in shows its default, also one a later frame brought), never the saved state.
+    // in shows its default, also one a later frame brought), never the saved state. Kept through Connect (a failed
+    // send leaves the row open to retry); dropped once a frame moves the row past its env step.
     val typed = remember(cardId, target.name) { mutableStateMapOf<String, String>() }
+    val pastEnv = target.resolved || inBrowser
+    LaunchedEffect(typed, pastEnv) { if (pastEnv) typed.clear() }
     fun value(field: ConnectionEnvField) = typed[field.name] ?: field.default
     Column(modifier.fillMaxWidth()) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -162,16 +168,12 @@ private fun TargetRow(
                 {
                     when {
                         linkOnly -> onOpen(target.name)
-                        target.requiredEnv.isNotEmpty() -> {
-                            onAnswer(
-                                ConnectionAnswers.approve(
-                                    target.name,
-                                    target.requiredEnv.filter { it.required || value(it).isNotBlank() }.associate { it.name to value(it) },
-                                ),
-                            )
-                            // Sent: the typed values leave the composition at once.
-                            typed.clear()
-                        }
+                        target.requiredEnv.isNotEmpty() -> onAnswer(
+                            ConnectionAnswers.approve(
+                                target.name,
+                                target.requiredEnv.filter { it.required || value(it).isNotBlank() }.associate { it.name to value(it) },
+                            ),
+                        )
                         else -> onAnswer(ConnectionAnswers.approve(target.name))
                     }
                 },

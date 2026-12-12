@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.ClipEntry
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import app.tsukaima.ui.components.IconName
@@ -56,7 +57,7 @@ fun CodeBlock(
     val colors = MaterialTheme.tsukaima
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
-    // Taps since the label last reset: each tap is a new key, so a re-tap restarts the full 1.5 s.
+    // Copies since the label last reset: each one is a new key, so a re-tap restarts the full 1.5 s.
     var copies by remember { mutableIntStateOf(0) }
     val copied = copies > 0
     LaunchedEffect(copies) {
@@ -66,8 +67,18 @@ fun CodeBlock(
         }
     }
     val copy: () -> Unit = {
-        scope.launch { clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", code))) }
-        copies++
+        scope.launch {
+            // A clip past the binder limit (~1 MB, a long log tail) makes setPrimaryClip throw: no crash then, and
+            // "Copied" only once the write went through.
+            try {
+                clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("code", code)))
+                copies++
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: RuntimeException) {
+                // Not copied: the action keeps reading "Copy".
+            }
+        }
     }
     // Long lines scroll sideways until Wrap is tapped; the choice is this block's.
     var wrap by rememberSaveable { mutableStateOf(false) }
