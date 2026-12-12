@@ -26,6 +26,8 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.withFrameNanos
@@ -101,7 +103,7 @@ internal fun LogsContent(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton44(IconName.ArrowBack, "Back", onBack)
-            Text("Logs", style = TsukaimaType.title, color = colors.ink1)
+            Text("Logs", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.semantics { heading() })
         }
         // Wraps on a narrow screen or a large font instead of clipping the level chips.
         FlowRow(

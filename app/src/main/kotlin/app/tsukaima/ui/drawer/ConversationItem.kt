@@ -63,7 +63,9 @@ fun ConversationItem(
                 .defaultMinSize(minHeight = 44.dp)
                 .clip(shape)
                 .then(if (selected) Modifier.background(colors.accentSelected) else Modifier.pressWash(source, shape))
-                .semantics { this.selected = selected }
+                // Only a selected row carries the property: `selected = false` on a Role.Button node is read
+                // as "Not selected" on every action row (same as the Chip fix).
+                .then(if (selected) Modifier.semantics { this.selected = true } else Modifier)
                 .combinedClickable(
                     interactionSource = source,
                     indication = null,

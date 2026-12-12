@@ -20,6 +20,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -81,7 +83,7 @@ internal fun CronEditContent(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton44(IconName.Close, "Cancel", onClose)
-            Text(if (state.isNew) "New job" else "Edit job", style = TsukaimaType.title, color = colors.ink1)
+            Text(if (state.isNew) "New job" else "Edit job", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.weight(1f))
             PrimaryButton("Save", onSave, size = ButtonSize.Sm, enabled = state.canSave)
         }

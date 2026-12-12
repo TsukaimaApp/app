@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -16,10 +17,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -34,6 +38,7 @@ import app.tsukaima.ui.components.IconName
 import app.tsukaima.ui.components.MenuItem
 import app.tsukaima.ui.components.MenuSheet
 import app.tsukaima.ui.components.SecondaryButton
+import app.tsukaima.ui.components.SkeletonBlock
 import app.tsukaima.ui.components.TsukaimaRow
 import app.tsukaima.ui.theme.TsukaimaTheme
 import app.tsukaima.ui.theme.TsukaimaType
@@ -70,8 +75,10 @@ internal fun CronContent(
     onRetry: () -> Unit = {},
 ) {
     val colors = MaterialTheme.tsukaima
-    var menuJob by remember { mutableStateOf<CronJobDto?>(null) }
-    var askDelete by remember { mutableStateOf<CronJobDto?>(null) }
+    // Ids, not DTOs, so the menu and the Delete confirmation survive rotation and fold/unfold; they are resolved
+    // against the current list, and a job gone after a refresh simply closes them.
+    var menuId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     val now = remember(state.jobs) { Instant.now() }
 
     Column(Modifier.fillMaxSize().background(colors.surfacePage)) {
@@ -81,7 +88,7 @@ internal fun CronContent(
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             IconButton44(IconName.ArrowBack, "Back", onBack)
-            Text("Cron", style = TsukaimaType.title, color = colors.ink1)
+            Text("Cron", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.semantics { heading() })
             Spacer(Modifier.weight(1f))
             SecondaryButton("New job", onNew, icon = IconName.Add, size = ButtonSize.Sm)
         }
@@ -103,8 +110,8 @@ internal fun CronContent(
                         val meta = if (paused) "paused" else CronHuman.nextRunLabel(job.nextRunAt, now)
                         if (meta.isNotEmpty()) Text(meta, style = TsukaimaType.caption, color = colors.ink3)
                     },
-                    onClick = { menuJob = job },
-                    onLongClick = { menuJob = job },
+                    onClick = { menuId = job.id },
+                    onLongClick = { menuId = job.id },
                     modifier = Modifier.alpha(if (paused) 0.6f else 1f),
                 )
             }
@@ -124,6 +131,10 @@ internal fun CronContent(
                         enabled = !state.loading,
                     )
                 }
+            } else if (state.jobs.isEmpty() && state.loading) {
+                // First load still running: placeholder rows, so it does not read as an empty list.
+                SkeletonBlock(Modifier.padding(horizontal = 12.dp).fillMaxWidth(0.7f).height(14.dp))
+                SkeletonBlock(Modifier.padding(horizontal = 12.dp).fillMaxWidth(0.5f).height(14.dp))
             } else if (state.jobs.isEmpty() && !state.loading) {
                 Text(
                     "No cron jobs yet. Tap New job to add one.",
@@ -141,10 +152,10 @@ internal fun CronContent(
         }
     }
 
-    val picked = menuJob
+    val picked = state.jobs.firstOrNull { it.id == menuId }
     MenuSheet(
         visible = picked != null,
-        onDismiss = { menuJob = null },
+        onDismiss = { menuId = null },
         items = if (picked == null) {
             emptyList()
         } else {
@@ -156,17 +167,17 @@ internal fun CronContent(
                     MenuItem("Pause", IconName.PauseCircle, onClick = { onPause(picked.id) })
                 },
                 MenuItem("Edit", IconName.Edit, onClick = { onEdit(picked) }),
-                MenuItem("Delete", IconName.Delete, danger = true, onClick = { askDelete = picked }),
+                MenuItem("Delete", IconName.Delete, danger = true, onClick = { deleteId = picked.id }),
             )
         },
     )
-    askDelete?.let { job ->
+    state.jobs.firstOrNull { it.id == deleteId }?.let { job ->
         ConfirmDialog(
             title = "Delete this job?",
             body = "“${job.title}” stops running and can’t be restored.",
             confirmText = "Delete",
-            onConfirm = { onDelete(job.id); askDelete = null },
-            onDismiss = { askDelete = null },
+            onConfirm = { onDelete(job.id); deleteId = null },
+            onDismiss = { deleteId = null },
             danger = true,
         )
     }

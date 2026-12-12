@@ -37,6 +37,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -179,6 +180,7 @@ fun SessionsDrawer(
                             meta = state.cronCount.toString(),
                             icon = if (state.showCron) IconName.ExpandMore else IconName.ChevronRight,
                             onClick = { onShowCron(!state.showCron) },
+                            modifier = Modifier.semantics { stateDescription = if (state.showCron) "Expanded" else "Collapsed" },
                         )
                     }
                     if (state.showCron) {

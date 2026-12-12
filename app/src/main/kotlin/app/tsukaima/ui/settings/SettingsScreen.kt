@@ -349,7 +349,7 @@ fun SettingsContent(
             ) {
                 val inPage = page != null && !twoPane
                 IconButton44(IconName.ArrowBack, if (inPage) "Back to Settings" else "Back", if (inPage) ({ pageName = null }) else actions.onBack)
-                Text(if (inPage) page?.title.orEmpty() else "Settings", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.weight(1f))
+                Text(if (inPage) page?.title.orEmpty() else "Settings", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.weight(1f).semantics { heading() })
                 if (wide) {
                     IconButton44(IconName.VerticalSplit, if (twoPane) "Show one column" else "Show the list beside the page", onClick = { paneChoice = !twoPane })
                 }
@@ -485,7 +485,7 @@ private fun AssistModelSheet(visible: Boolean, state: SettingsUiState, actions: 
                 .verticalScroll(rememberScrollState())
                 .padding(start = 20.dp, end = 20.dp, bottom = 18.dp),
         ) {
-            Text("Assistant model", style = TsukaimaType.title, color = colors.ink1)
+            Text("Assistant model", style = TsukaimaType.title, color = colors.ink1, modifier = Modifier.semantics { heading() })
             Text(ASSIST_MODEL_NOTE, style = TsukaimaType.caption, color = colors.ink2, modifier = Modifier.padding(top = 4.dp, bottom = 8.dp))
             TsukaimaRow(
                 title = SAME_AS_NEW_CHATS,
@@ -561,7 +561,7 @@ private fun SettingsHub(state: SettingsUiState, selected: SettingsPage?, onOpen:
                     onClick = { onOpen(page) },
                     modifier = Modifier
                         .background(if (page == selected) colors.accentSelected else Color.Transparent, TsukaimaShapes.row)
-                        .semantics { this.selected = page == selected },
+                        .then(if (page == selected) Modifier.semantics { this.selected = true } else Modifier),
                 )
             }
         }
@@ -637,6 +637,7 @@ private fun SettingsPageBody(
                     TsukaimaRow(
                         title = if (state.signingOut) "Signing out…" else "Sign out",
                         subtitle = "Forget the password and disconnect from this Hermes",
+                        subtitleMaxLines = 4,
                         leading = IconName.Logout,
                         danger = true,
                         onClick = { if (!state.signingOut) actions.onAskSignOut(true) },
@@ -728,6 +729,7 @@ private fun SettingsPageBody(
                 TsukaimaRow(
                     title = "Voice processing",
                     subtitle = if (onHermes) SERVER_PROCESSING_NOTE else PHONE_PROCESSING,
+                    subtitleMaxLines = 4,
                     leading = IconName.GraphicEq,
                     trailing = { Chevron() },
                     onClick = {
@@ -764,6 +766,7 @@ private fun SettingsPageBody(
                 TsukaimaRow(
                     title = "Use as device assistant",
                     subtitle = if (state.assistantRoleHeld) "Tsukaima is your assistant" else "Long-press home or swipe from a corner to ask Hermes",
+                    subtitleMaxLines = 4,
                     leading = IconName.Mic,
                     trailing = { Chevron() },
                     onClick = actions.onAssistant,
@@ -780,6 +783,7 @@ private fun SettingsPageBody(
                 TsukaimaRow(
                     title = "Read the screen",
                     subtitle = READ_SCREEN_NOTE,
+                    subtitleMaxLines = 4,
                     leading = IconName.Visibility,
                     trailing = { TsukaimaSwitch(state.readScreen, actions.onReadScreen) },
                     checked = state.readScreen,
@@ -794,6 +798,7 @@ private fun SettingsPageBody(
                     title = "Send messages written offline",
                     subtitle = if (state.offlineSendMinutes == 0) "Never: they stay in the composer as a draft"
                     else "When back online within ${offlineSendLabel(state.offlineSendMinutes).lowercase()}; after that they become a draft",
+                    subtitleMaxLines = 4,
                     leading = IconName.CloudOff,
                     trailing = { Chevron() },
                     onClick = { showSheet(SettingsSheet.OfflineSend) },
@@ -809,6 +814,7 @@ private fun SettingsPageBody(
                             TsukaimaRow(
                                 title = capability.label,
                                 subtitle = state.phone.shared[capability]?.takeIf { on && it.isNotBlank() } ?: phoneAccessHint(capability),
+                                subtitleMaxLines = 4,
                                 leading = phoneAccessIcon(capability),
                                 trailing = { TsukaimaSwitch(on, { if (!state.phoneBusy) actions.onPhoneAccess(capability, it) }) },
                                 checked = on,
@@ -1046,6 +1052,7 @@ private fun SaveReportRow(reporting: Boolean, onClick: () -> Unit) {
 }
 
 /** Shown while a crash from an earlier run is recorded: share it ("Report") or forget it ("Dismiss"). */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CrashBanner(crash: CrashRecord, actions: SettingsActions) {
     Column {
@@ -1054,11 +1061,12 @@ private fun CrashBanner(crash: CrashRecord, actions: SettingsActions) {
             subtitle = crashSummary(crash),
             leading = IconName.Warning,
         )
-        Row(
+        FlowRow(
             Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             GhostButton("Dismiss", actions.onDismissCrash, size = ButtonSize.Sm)
             GhostButton("Save", actions.onSaveCrashReport, size = ButtonSize.Sm)
@@ -1080,6 +1088,7 @@ private fun NotifyRow(title: String, subtitle: String, on: Boolean, onChange: (B
     TsukaimaRow(
         title = title,
         subtitle = subtitle,
+        subtitleMaxLines = 4,
         trailing = { TsukaimaSwitch(on, onChange) },
         checked = on,
         onClick = { onChange(!on) },

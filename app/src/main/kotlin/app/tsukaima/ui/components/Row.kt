@@ -36,6 +36,10 @@ import app.tsukaima.ui.theme.tsukaima
  * long-pressable (480 ms) when [onLongClick] is set; with neither it is a static row.
  * Rows that are paused/disabled are dimmed by the caller via [modifier].
  *
+ * The [subtitle] is one ellipsized line by default. A row whose subtitle is an explanatory sentence (a
+ * Settings note such as what Read the screen sends to Hermes) passes a larger [subtitleMaxLines] so the
+ * text wraps instead of being cut off; the row then grows taller.
+ *
  * A switch row passes [checked] (the value its trailing switch shows): the whole row then becomes one
  * `Role.Switch` toggle for accessibility services, read as its title with the on/off state, and [onClick]
  * flips it. The trailing slot is cleared from the semantics tree so TalkBack does not stop on the switch a
@@ -46,6 +50,7 @@ fun TsukaimaRow(
     title: String,
     modifier: Modifier = Modifier,
     subtitle: String? = null,
+    subtitleMaxLines: Int = 1,
     leading: IconName? = null,
     trailing: @Composable () -> Unit = {},
     onClick: (() -> Unit)? = null,
@@ -110,7 +115,7 @@ fun TsukaimaRow(
                         subtitle,
                         style = TsukaimaType.caption,
                         color = colors.ink3,
-                        maxLines = 1,
+                        maxLines = subtitleMaxLines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
