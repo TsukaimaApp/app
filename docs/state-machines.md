@@ -105,7 +105,8 @@ catalogued but its file has not been given the marker yet. The test reads this t
 | Machine | Anchor | File | Form | Marker |
 |---|---|---|---|---|
 | ScreenAsk | screenask | app/src/main/kotlin/app/tsukaima/domain/assist/ScreenAsk.kt | Step machine | yes |
-| ChatReducer | chatreducer | app/src/main/kotlin/app/tsukaima/domain/chat/ChatReducer.kt | reducer | pending |
+| ChatReducer | chatreducer | app/src/main/kotlin/app/tsukaima/domain/chat/ChatReducer.kt | reducer | yes |
+| ModelFallback | modelfallback | app/src/main/kotlin/app/tsukaima/domain/chat/ModelFallback.kt | Step machine (no effects) | yes |
 | NotificationCoordinator | notificationcoordinator | app/src/main/kotlin/app/tsukaima/notifications/NotificationCoordinator.kt | decision table / per-kind bookkeeping | yes |
 | GatewayClient | gatewayclient | app/src/main/kotlin/app/tsukaima/data/gateway/GatewayClient.kt | actor with sealed Input and epoch; publishes ConnectionState | pending |
 | AgentStatus | agentstatus | app/src/main/kotlin/app/tsukaima/domain/chat/AgentStatus.kt | projection | yes |
@@ -155,9 +156,41 @@ The pure fold of gateway frames and local UI actions into `ChatState`.
 - File: `domain/chat/ChatReducer.kt`. Holder: `ChatViewModel` and its helpers, which run the RPCs and report each
   half back (`onSubmitted` then `onSubmitAccepted`, `onStopRequested` then `onStopAck`).
 - Form: reducer, `(ChatState, input) -> ChatState`, effects left to the caller. It stays a reducer and is not
-  migrated to `Step`. Impure inputs (`now`, `flair`) are passed in.
-- Tests: `ChatReducerTest`, `ChatReducerBaselineTest`, the `Recorded*Test` fixtures.
-- Marker: pending.
+  migrated to `Step`. Impure inputs (`now`, `flair`) are passed in. Its KDoc has no transition table: the status
+  is [AgentStatus](#agentstatus) (the reducer reads `awaitsUser` from there, with no copy of its own) and the
+  fallback mark is [ModelFallback](#modelfallback).
+- Turn start: `ChatItem.startsTurn()` (in `ChatReducer.kt`, as `ChatState.kt` holds `ChatItem`) is the one test of
+  the user message that started a turn: not queued, not failed, not a steer. The turn end, the serving-model label,
+  the history matching and `TranscriptRows.build` read it. sm-b52: a failed ("Not sent") echo below the live turn
+  started it at the turn end and in the transcript, so an interrupted end left that turn's running tools Running,
+  and the live turn's steps were folded as if they were an earlier turn's.
+- Not fixed yet, sm-b51: after a failed resume (or one with no stored id) `onConnectionRestored` goes to Idle even
+  when request cards are open. The same function serves the resume that found the turn over, so the fix needs a
+  separate entry called from `ChatReconnector` (status from the open cards, else Idle).
+- Threading: pure; the holder applies it inside one `MutableStateFlow.update` on the main thread.
+- Tests: `ChatReducerTest`, `ChatReducerBaselineTest`, `ChatReducerTurnStatusBaselineTest`,
+  `ChatReducerRestoreAndTurnStartTest`, the `Recorded*Test` fixtures.
+- Marker: yes.
+
+### ModelFallback
+
+Whether a fallback model serves the session, so the phone keeps the session's own model when `session.info` names
+the fallback's.
+
+- File: `domain/chat/ModelFallback.kt`. Holder: `ChatReducer`; `ChatState.fallback` is the one stored copy, mapped
+  to a state and back in one place (`withFallback`), and every write goes through `ModelFallback.next`.
+- States: `Primary`, `FallbackServing`. Events: `FellBack` (the "Model fallback" warning line), `PrimaryRestored`
+  (the "Primary model restored" line), `ModelChosen`, `Rebound` (a new live session id), `TurnServed(servedBy, own)`
+  (a `message.complete`'s `usage.model` and the session's own model). No effects.
+- sm-b50: with no restored line (Hermes restored the primary quietly, or the phone was away), the mark stuck and
+  every later `session.info` model was ignored. A turn served by the session's own model now ends it. It counts
+  only when the own model is known and `usage.model` is non-blank and equal to it, and only on the normal
+  `message.complete` path (not a queued admission's settlement, not a replay at or below the watermark). The
+  reply's model label is unchanged.
+- Threading: pure.
+- Tests: `ModelFallbackTest` (table, coverage and the reducer regression), `ChatReducerTurnStatusBaselineTest`,
+  `RecordedStatusTest`, `ChatReconnectorModelBaselineTest`.
+- Marker: yes.
 
 ### NotificationCoordinator
 
@@ -193,7 +226,7 @@ What the agent is doing, as shown in the chat status line, and the predicates de
 - `running`: thinking, a tool or a reply (what Stop interrupts). `awaitsUser`: a request card waits for the user
   (Approval, Question, Secret, Connection). `turnLive` is `running || awaitsUser`: a send is queued behind the turn.
 - `voicePhase` and `LiveVoiceController` read `awaitsUser` for `VoicePhase.Approval`, and the assistant sheet in live
-  voice opens the app on it. `ChatReducer` still has its own private copy of the set (sm-w15).
+  voice opens the app on it. `ChatReducer` reads `awaitsUser` too.
 - sm-b13: the phone voice's old copy lacked Connection. A pending connection request now shows `VoicePhase.Approval`
   ("Waiting for a connection", amber) instead of Idle, and the assistant sheet in live voice opens the app for a
   connection card.
@@ -323,7 +356,7 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 | sm-w07 | Selection frames normalised to 0..1; no coerceIn crash after rotation | |
 | sm-w08 | Assistant model apply state (attempted vs applied) | |
 | sm-w12 | Device request queue with per-request leases (DeviceQueue) | sm-b14 fixed in place |
-| sm-w15 | Chat reducer fixes: restored status, failed echoes, fallback exit | ChatReducer's private `waiting` copy is still to be replaced by `AgentStatus.awaitsUser` |
+| sm-w15 | Chat reducer fixes: restored status, failed echoes, fallback exit | sm-b51 (status after a failed resume with open cards) remains; needs ChatReconnector |
 | sm-w17 | Connection manager account scoping: auth epoch, account pointers, wake drain, per-URL poll | |
 | sm-w18 | Drawer list and search: one superseding load per server | |
 | sm-w19 | Cron editor session id and a single load slot | |

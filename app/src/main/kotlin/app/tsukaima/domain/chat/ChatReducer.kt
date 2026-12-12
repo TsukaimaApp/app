@@ -15,9 +15,27 @@ import app.tsukaima.data.gateway.Frame
 import app.tsukaima.data.gateway.TranscriptMessage
 
 /**
+ * A user message that started a turn on the server: neither waiting in the queue ([ChatItem.UserMessage.queued]) nor
+ * failed ("Not sent"), and not a steer. The one test of where a turn starts: the reducer's turn end, serving-model
+ * label and history matching, and [TranscriptRows.build]'s current turn all read it, so a failed echo below a turn
+ * never starts one (sm-b52). Declared here because [ChatItem] lives in ChatState.kt.
+ */
+fun ChatItem.startsTurn(): Boolean = this is ChatItem.UserMessage && !queued && !failed && !steer
+
+/**
  * Pure fold of gateway frames and local UI actions into [ChatState].
  *
  * The only impurity is the thinking flair, injected as `flair` so tests are deterministic.
+ *
+ * State machine: ChatReducer (docs/state-machines.md#chatreducer)
+ *
+ *     Form: reducer, `(ChatState, input) -> ChatState`; effects are left to the caller, and it is not migrated to
+ *       `Step`. It has no transition table of its own: the parts that are machines are tabulated where they live.
+ *     Status: [AgentStatus], with `running`, `awaitsUser` and `turnLive` declared once in AgentStatus.kt.
+ *     Fallback mark: [ModelFallback]; [ChatState.fallback] is written only through [withFallback].
+ *     Turn start: [startsTurn].
+ *     Threading: pure; the holder (`ChatViewModel` and its helpers) applies it inside one `MutableStateFlow.update`
+ *       on the main thread.
  */
 object ChatReducer {
     private const val APPROVAL = "approval"
@@ -406,7 +424,8 @@ object ChatReducer {
     fun onSessionBound(state: ChatState, liveId: String, storedId: String?): ChatState {
         val ids = state.copy(liveSessionId = liveId, storedSessionId = storedId ?: state.storedSessionId)
         return if (state.liveSessionId == liveId) reopenCutReply(ids)
-        else ids.copy(lastSeq = NO_SEQ, stopRequested = false, todoRevision = -1, compacting = false, fallback = false, turnAdmission = null)
+        else ids.copy(lastSeq = NO_SEQ, stopRequested = false, todoRevision = -1, compacting = false, turnAdmission = null)
+            .withFallback(ModelFallbackEvent.Rebound)
     }
 
     /**
@@ -419,7 +438,7 @@ object ChatReducer {
     private fun reopenCutReply(s: ChatState): ChatState {
         if (s.status != AgentStatus.Offline) return s
         val index = s.items.indexOfLast { it is ChatItem.AssistantMessage }
-        if (index <= s.items.indexOfLast { it.isSent() }) return s
+        if (index <= s.items.indexOfLast { it.startsTurn() }) return s
         val cut = s.items[index] as ChatItem.AssistantMessage
         if (cut.streaming || cut.rowId != null || !cut.id.startsWith("a-")) return s
         if (s.items.subList(index + 1, s.items.size).any { it is ChatItem.ToolCall || it.isRequest() }) return s
@@ -500,7 +519,10 @@ object ChatReducer {
                         // A failed turn with nothing to show: end it as an error, not as a silent empty reply.
                         turnFailed(s, ev.seq, failureReason(p))
                     } else {
-                        val ended = withServingModel(withPersistedTurn(onMessageComplete(s, p, ev.seq), p["persisted_turn"] as? JsonObject), p["usage"])
+                        val labelled = withServingModel(withPersistedTurn(onMessageComplete(s, p, ev.seq), p["persisted_turn"] as? JsonObject), p["usage"])
+                        // A turn the session's own model served ends a fallback whose restored line never came (sm-b50).
+                        val served = (p["usage"] as? JsonObject)?.string("model")
+                        val ended = labelled.withFallback(ModelFallbackEvent.TurnServed(served, labelled.model))
                         // A failed turn that still had text: its tools that never finished failed with it.
                         if (p.string("status") == "error") ended.copy(items = abortTurn(ended.items)) else ended
                     },
@@ -584,8 +606,9 @@ object ChatReducer {
         if (type !in TURN_ENDS) return s
         val stopped = s.stopRequested
         val interrupted = type == "message.complete" && p.string("status") == "interrupted"
-        // The live turn starts after the last user message that is not a queued echo (those wait at the bottom).
-        val turnStart = s.items.indexOfLast { it is ChatItem.UserMessage && !it.queued && !it.steer } + 1
+        // The live turn starts after the last user message that started one: not a queued echo (those wait at the
+        // bottom) and not a failed one, which may sit below the turn's running tools.
+        val turnStart = s.items.indexOfLast { it.startsTurn() } + 1
         val settled = s.items.mapIndexed { i, it ->
             when {
                 it is ChatItem.ConnectionRequest && !it.settled -> it.copy(settled = true)
@@ -629,15 +652,26 @@ object ChatReducer {
         val done = DONE_MARKS.firstOrNull(text::startsWith)
         return when {
             text.startsWith(WARNING_MARK) || kind == "warn" && text.isNotEmpty() ->
-                notice(s.copy(fallback = s.fallback || FALLBACK_STARTED in text), seq, body(WARNING_MARK), warning = true)
+                notice(if (FALLBACK_STARTED in text) s.withFallback(ModelFallbackEvent.FellBack) else s, seq, body(WARNING_MARK), warning = true)
             kind == COMPACTED_KIND -> notice(s.copy(compacting = false), seq, "Context compacted", warning = false)
             kind in COMPACTING_KINDS -> s.copy(compacting = true)
             kind == READY || kind == "status" && text == READY -> if (s.compacting) s.copy(compacting = false) else s
             kind != "lifecycle" -> s
             text.startsWith(ERROR_MARK) -> notice(s, seq, body(ERROR_MARK), warning = false, error = true)
-            done != null -> notice(s.copy(fallback = s.fallback && FALLBACK_ENDED !in text), seq, body(done), warning = false)
+            done != null ->
+                notice(if (FALLBACK_ENDED in text) s.withFallback(ModelFallbackEvent.PrimaryRestored) else s, seq, body(done), warning = false)
             else -> s
         }
+    }
+
+    /**
+     * [ChatState.fallback] after [event]: the one place the stored flag is mapped to a [ModelFallbackState], moved by
+     * [ModelFallback.next] and mapped back. Every write of the flag goes through here.
+     */
+    private fun ChatState.withFallback(event: ModelFallbackEvent): ChatState {
+        val from = if (fallback) ModelFallbackState.FallbackServing else ModelFallbackState.Primary
+        val to = ModelFallback.next(from, event).state
+        return if (to == from) this else copy(fallback = to == ModelFallbackState.FallbackServing)
     }
 
     private fun notice(s: ChatState, seq: Long?, text: String, warning: Boolean, error: Boolean = false): ChatState {
@@ -652,7 +686,7 @@ object ChatReducer {
     private fun withServingModel(s: ChatState, usage: JsonElement?): ChatState {
         val served = (usage as? JsonObject)?.string("model")?.takeIf { it.isNotBlank() } ?: return s
         if (s.model == null || served == s.model) return s
-        val turnStart = s.items.indexOfLast { it.isSent() } + 1
+        val turnStart = s.items.indexOfLast { it.startsTurn() } + 1
         val index = (turnStart until s.items.size).lastOrNull { s.items[it] is ChatItem.AssistantMessage } ?: return s
         val reply = s.items[index] as ChatItem.AssistantMessage
         return s.copy(items = s.items.replace(reply) { reply.copy(model = served) })
@@ -703,7 +737,7 @@ object ChatReducer {
 
     /** The row id of the last sent user message above [before]`[at]`: the turn Stop ended. */
     private fun stoppedTurnRow(before: List<ChatItem>, at: Int): Long? =
-        before.subList(0, at).lastOrNull { it.isSent() && (it as ChatItem.UserMessage).rowId != null }
+        before.subList(0, at).lastOrNull { it.startsTurn() && (it as ChatItem.UserMessage).rowId != null }
             ?.let { (it as ChatItem.UserMessage).rowId }
 
     /** Index in [items] of the first untaken user row after the [anchor] row with [echo]'s text; see [withPurged]. */
@@ -713,12 +747,9 @@ object ChatReducer {
         if (from < 0) return null
         return (from + 1 until items.size).firstOrNull { i ->
             val row = items[i]
-            row.isSent() && row.id !in taken && (row as ChatItem.UserMessage).let { it.text == echo.text || it.text == echo.promptText }
+            row.startsTurn() && row.id !in taken && (row as ChatItem.UserMessage).let { it.text == echo.text || it.text == echo.promptText }
         }
     }
-
-    /** A user message that started a turn on the server: neither waiting in the queue nor failed, and not a steer. */
-    private fun ChatItem.isSent(): Boolean = this is ChatItem.UserMessage && !queued && !failed && !steer
 
     /**
      * The answer to the app's Stop ([stopped]: the server took it) for live session [liveId]. The mark stays only while
@@ -771,7 +802,8 @@ object ChatReducer {
      * The user picked [model] for the session: it is the session's own model from now on, and a fallback mark from
      * the model before it no longer applies.
      */
-    fun onModelChosen(state: ChatState, model: String): ChatState = state.copy(model = model, fallback = false)
+    fun onModelChosen(state: ChatState, model: String): ChatState =
+        state.copy(model = model).withFallback(ModelFallbackEvent.ModelChosen)
 
     /** [state] with the counters of a `usage` object; an empty or absent one changes nothing. */
     fun withUsage(state: ChatState, usage: JsonElement?): ChatState {
@@ -1061,7 +1093,7 @@ object ChatReducer {
         val live = liveAssistant(s.items)
         if (live != null && (!live.reasoning.isNullOrBlank() || live.text.trim().startsWith(text))) return s
         // An older Hermes repeats reasoning it already streamed earlier in the turn.
-        val turn = s.items.subList(s.items.indexOfLast { it.isSent() } + 1, s.items.size)
+        val turn = s.items.subList(s.items.indexOfLast { it.startsTurn() } + 1, s.items.size)
         if (turn.any { it is ChatItem.AssistantMessage && it.reasoning?.trim()?.startsWith(text) == true }) return s
         val (opened, bubble) = ensureStreamingAssistant(s, seq)
         val shown = if (text.length >= REASONING_PREVIEW) text + ELLIPSIS else text
@@ -1131,7 +1163,7 @@ object ChatReducer {
      */
     private fun alreadyShown(items: List<ChatItem>, final: String, p: JsonObject, bubbleOpen: Boolean): Boolean {
         val text = final.trim()
-        val turnStart = items.indexOfLast { it.isSent() } + 1
+        val turnStart = items.indexOfLast { it.startsTurn() } + 1
         val shown = (turnStart until items.size).lastOrNull { (items[it] as? ChatItem.AssistantMessage)?.text?.trim() == text }
             ?: return false
         if (p.bool("response_reused") == true || p.bool("response_previewed") == true) return true
@@ -1159,7 +1191,7 @@ object ChatReducer {
         val userIndex = turnUserIndex(items, userRow) ?: return s
         val user = items[userIndex] as ChatItem.UserMessage
         if (userRow != null && user.rowId == null) items[userIndex] = user.copy(rowId = userRow)
-        val nextUser = (userIndex + 1 until items.size).firstOrNull { items[it].isSent() } ?: items.size
+        val nextUser = (userIndex + 1 until items.size).firstOrNull { items[it].startsTurn() } ?: items.size
         val replyIndex = (userIndex + 1 until nextUser).lastOrNull { items[it] is ChatItem.AssistantMessage }
         val reply = replyIndex?.let { items[it] as ChatItem.AssistantMessage }
         val replyRow = long("final_assistant_row_id")
@@ -1177,7 +1209,7 @@ object ChatReducer {
     /** The index of the turn's user message for [withPersistedTurn]: the sent one with [userRow], else the last unbound one. */
     private fun turnUserIndex(items: List<ChatItem>, userRow: Long?): Int? {
         fun rowOf(i: Int) = (items[i] as ChatItem.UserMessage).rowId
-        val sent = items.indices.filter { items[it].isSent() }
+        val sent = items.indices.filter { items[it].startsTurn() }
         return (if (userRow != null) sent.lastOrNull { rowOf(it) == userRow } else null) ?: sent.lastOrNull { rowOf(it) == null }
     }
 
@@ -1214,7 +1246,7 @@ object ChatReducer {
         val rows = items.withIndex().filter { (_, it) -> it is ChatItem.ToolCall && callIdOf(it.id) == toolId }
         val last = rows.lastOrNull() ?: return null to toolId
         val row = last.value as ChatItem.ToolCall
-        val turnStart = items.indexOfLast { it.isSent() } + 1
+        val turnStart = items.indexOfLast { it.startsTurn() } + 1
         return if (row.status != ToolStatus.Running && last.index < turnStart) null to occurrenceId(toolId, rows.size + 1) else row to row.id
     }
 
@@ -1367,11 +1399,7 @@ object ChatReducer {
 
     /** After an approval, clarify or masked prompt is answered or withdrawn: keep waiting while others are pending. */
     private fun statusAfterApproval(current: AgentStatus, items: List<ChatItem>, flair: () -> String): AgentStatus =
-        statusFor(items) ?: if (current.waiting) AgentStatus.Thinking(flair()) else current
-
-    private val AgentStatus.waiting: Boolean
-        get() = this == AgentStatus.Approval || this == AgentStatus.Question || this is AgentStatus.Secret ||
-            this == AgentStatus.Connection
+        statusFor(items) ?: if (current.awaitsUser) AgentStatus.Thinking(flair()) else current
 
     /** A card the user answers: approval, clarify, masked prompt or connection operation. */
     private fun ChatItem.isRequest(): Boolean =
