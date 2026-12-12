@@ -345,6 +345,53 @@ class VoiceControllerTest {
         assertEquals(VoicePhase.Listening, r.state.phase)
     }
 
+    @Test fun aRefusedFinalIsSentOnceTheChatHasItsSession() = runTest {
+        val r = rig()
+        sendFails = true
+        r.input.emit(SpeechEvent.Final("what is on today"))
+        advanceUntilIdle()
+        sendFails = false
+        r.chat.update { it.copy(title = "Assistant") } // nothing that decides a send changed: not sent again
+        advanceUntilIdle()
+        assertEquals(listOf("what is on today"), r.sent)
+        assertTrue(r.input.active)
+        r.chat.update { it.copy(liveSessionId = "live-1") }
+        advanceUntilIdle()
+        assertEquals(listOf("what is on today", "what is on today"), r.sent)
+        assertFalse(r.input.active)
+        r.status(AgentStatus.Thinking("flair"))
+        advanceUntilIdle()
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+    }
+
+    @Test fun aNewerFinalReplacesTheRefusedOneAndStopDropsIt() = runTest {
+        val r = rig()
+        r.chat.update { it.copy(compacting = true) }
+        advanceUntilIdle()
+        sendFails = true // compacting: refused
+        r.input.emit(SpeechEvent.Final("first"))
+        advanceUntilIdle()
+        r.input.emit(SpeechEvent.Final("second"))
+        advanceUntilIdle()
+        sendFails = false
+        r.chat.update { it.copy(compacting = false) }
+        advanceUntilIdle()
+        assertEquals(listOf("first", "second", "second"), r.sent)
+        r.status(AgentStatus.Thinking("flair"))
+        advanceUntilIdle()
+        r.status(AgentStatus.Idle)
+        advanceUntilIdle()
+        assertTrue(r.input.active)
+        sendFails = true
+        r.input.emit(SpeechEvent.Final("third"))
+        advanceUntilIdle()
+        r.controller.stop()
+        sendFails = false
+        r.chat.update { it.copy(liveSessionId = "live-2") }
+        advanceUntilIdle()
+        assertEquals(listOf("first", "second", "second", "third"), r.sent)
+    }
+
     @Test fun rebasedTranscriptIsRevealedNotSpokenAgain() = runTest {
         val r = rig(output = FakeSpeechOutput(instant = true))
         say(r, "which kernel")

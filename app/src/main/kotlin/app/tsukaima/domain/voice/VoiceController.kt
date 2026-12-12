@@ -21,7 +21,8 @@ import app.tsukaima.domain.chat.ChatState
  * sentence by sentence while revealing it, and listens again ([VoiceMode.InApp]) or rests ([VoiceMode.Assist]).
  *
  * It only reads [chat] and calls [send] (`ChatViewModel.sendText`; `interrupted` = the user barged in since the
- * last send, see [interruptedSinceLastSend]; returns false = not sent, then the barge-in stays pending). Everything runs in [scope],
+ * last send, see [interruptedSinceLastSend]; returns false = not sent, then the barge-in stays pending and the text is
+ * kept, see [unsent]). Everything runs in [scope],
  * whose dispatcher must be single-threaded (the chat's Main-immediate in the app): the fields below are unguarded.
  * [onApprovalNeeded] (Assist only) fires once per request card, after the hand-off line was spoken.
  *
@@ -62,6 +63,15 @@ class VoiceController(
     private var turnSeen = false
 
     /**
+     * The last Final [send] refused (the chat could not take it yet: still connecting, compacting, offline), sent
+     * again by [refresh] once the chat's session, status or compaction changed from [unsentWhen] and it is idle; a
+     * newer Final replaces it, [stop] drops it. The mic keeps listening meanwhile, so a chat that never takes it
+     * strands nothing.
+     */
+    private var unsent: String? = null
+    private var unsentWhen: Any? = null
+
+    /**
      * Assist: the exchange is over (or the chat went offline); in-app: listened too long in silence. Idle until
      * [tapIndicator].
      */
@@ -84,6 +94,7 @@ class VoiceController(
         started = true
         awaitingTurn = false
         turnSeen = false
+        unsent = null
         resting = !listen
         consecutiveErrors = 0
         listeningSince = null
@@ -106,6 +117,7 @@ class VoiceController(
     fun stop() {
         if (!started) return
         started = false
+        unsent = null
         output.setOnInterrupted {}
         listOf(chatJob, listenJob, speakJob).forEach { it?.cancel() }
         chatJob = null
@@ -314,6 +326,9 @@ class VoiceController(
     private fun refresh() {
         if (!started) return
         val status = chat.value.status
+        unsent?.let { text ->
+            if (!awaitingTurn && !speaking && status == AgentStatus.Idle && sendable() != unsentWhen) sendFinal(text)
+        }
         if (awaitingTurn) {
             if (status != AgentStatus.Idle) turnSeen = true
             else if (turnSeen && !speaking) {
@@ -360,16 +375,7 @@ class VoiceController(
                 val text = end.text.trim()
                 if (text.isNotEmpty()) {
                     listeningSince = null
-                    awaitingTurn = true // before send: it may update the chat synchronously
-                    turnSeen = false
-                    val interrupted = interruptedSinceLastSend // snapshot: cleared as the turn goes out
-                    interruptedSinceLastSend = false
-                    if (send(text, interrupted)) {
-                        turnSeen = turnSeen || chat.value.status != AgentStatus.Idle
-                    } else {
-                        awaitingTurn = false
-                        interruptedSinceLastSend = interrupted || interruptedSinceLastSend // not sent: the barge-in still counts
-                    }
+                    sendFinal(text)
                 } else {
                     listenedTooLong()
                 }
@@ -390,6 +396,26 @@ class VoiceController(
         if (listenJob === currentCoroutineContext().job) listenJob = null
         refresh()
     }
+
+    /** Sends [text] as the next spoken turn; refused, it is kept as [unsent] until what the chat refused it for changes. */
+    private fun sendFinal(text: String) {
+        unsent = null
+        awaitingTurn = true // before send: it may update the chat synchronously
+        turnSeen = false
+        val interrupted = interruptedSinceLastSend // snapshot: cleared as the turn goes out
+        interruptedSinceLastSend = false
+        if (send(text, interrupted)) {
+            turnSeen = turnSeen || chat.value.status != AgentStatus.Idle
+        } else {
+            awaitingTurn = false
+            interruptedSinceLastSend = interrupted || interruptedSinceLastSend // not sent: the barge-in still counts
+            unsent = text
+            unsentWhen = sendable()
+        }
+    }
+
+    /** What decides whether the chat takes a send: its live session, status and compaction. */
+    private fun sendable(): Any = chat.value.let { Triple(it.liveSessionId, it.status, it.compacting) }
 
     /** In-app, after [LISTEN_WINDOW_MS] of listening without a Final: rest (true). */
     private fun listenedTooLong(): Boolean {

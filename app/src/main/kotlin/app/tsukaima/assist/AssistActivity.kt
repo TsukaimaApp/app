@@ -205,13 +205,15 @@ class AssistActivity : ComponentActivity() {
     @Composable
     private fun AssistChat(settings: Settings, listen: Boolean) {
         val backend = remember { ContainerChatBackend(container) }
-        // One chat per activity; the resumed id is read once, when the view model is created. An untrusted launch
-        // never resumes the assist chat.
+        // One chat per activity; the resumed id is read once, with the view model (kept to forget it if that chat no
+        // longer opens). An untrusted launch never resumes the assist chat.
+        val resume = rememberSaveable {
+            mutableStateOf(if (trusted) AssistSessionPolicy.sessionToResume(settings, System.currentTimeMillis()) else null)
+        }.value
         val vm: ChatViewModel = viewModel(
             key = "assist-chat",
             factory = viewModelFactory {
                 initializer {
-                    val resume = if (trusted) AssistSessionPolicy.sessionToResume(settings, System.currentTimeMillis()) else null
                     ChatViewModel(backend, resume, sharing = false) // never the last chat, never takes shares
                 }
             },
@@ -232,6 +234,12 @@ class AssistActivity : ComponentActivity() {
                 backend.updateSettings { it.copy(assistSessionId = stored, assistSessionAt = now) }
             }
         }
+        // The remembered chat does not open with Hermes connected (deleted, another server): the next gesture starts a
+        // new chat instead of this failed one for the rest of the half hour.
+        val openError = state.openError
+        LaunchedEffect(openError, resume) {
+            if (openError != null && resume != null) backend.updateSettings { AssistSessionPolicy.forget(it, resume) }
+        }
         LaunchedEffect(bridge) { bridge.openApp.filter { it }.collect { openApp() } }
 
         // The view model waits for a resumed chat's history before voice starts.
@@ -239,6 +247,21 @@ class AssistActivity : ComponentActivity() {
             vm.openVoice(VoiceMode.Assist, onApprovalNeeded = { bridge.openApp.value = true }, listen = listen, allowLive = trusted)
         }
         var started by rememberSaveable { mutableStateOf(false) }
+        // Voice was open, then went (live voice ended from its notification, or Hermes unreachable): the sheet closes
+        // instead of staying an invisible window that takes every touch. Saved, so a rotation in between does not
+        // start voice again. Read again when the effect runs: a live start failure clears voice only until the phone
+        // voice takes over.
+        var voiceShown by rememberSaveable { mutableStateOf(false) }
+        val voiceOpen = state.voice != null
+        LaunchedEffect(voiceOpen) {
+            if (voiceOpen) {
+                voiceShown = true
+            } else if (voiceShown && vm.state.value.voice == null && !isFinishing) {
+                // The app's own toast host is not in this window.
+                Toast.makeText(this@AssistActivity, "Voice ended", Toast.LENGTH_SHORT).show()
+                finish()
+            }
+        }
         val mic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
             if (granted) {
                 startVoice()
@@ -253,8 +276,8 @@ class AssistActivity : ComponentActivity() {
                 PackageManager.PERMISSION_GRANTED
             if (started) {
                 // Restored after process death: the new view model has no voice yet. (A pending permission request
-                // answers through `mic`.)
-                if (vm.state.value.voice == null && granted) startVoice()
+                // answers through `mic`; voice that was open and went closes the sheet above.)
+                if (vm.state.value.voice == null && granted && !voiceShown) startVoice()
                 return@LaunchedEffect
             }
             started = true
@@ -291,7 +314,8 @@ class AssistActivity : ComponentActivity() {
             voice = voice,
             onKeyboard = ::openApp,
             onOpenApp = ::openApp,
-            onTap = vm::tapVoiceIndicator,
+            // A resumed chat still running an earlier turn: a tap stops it, and the sheet then listens.
+            onTap = { if (AssistSessionPolicy.tapStopsTurn(voice, state.chat)) vm.interrupt() else vm.tapVoiceIndicator() },
             onDismiss = ::finish,
             // Without a stored id the app would open some other chat.
             canOpenApp = stored != null,
