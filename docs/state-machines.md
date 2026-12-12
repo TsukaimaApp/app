@@ -110,6 +110,7 @@ catalogued but its file has not been given the marker yet. The test reads this t
 | NotificationCoordinator | notificationcoordinator | app/src/main/kotlin/app/tsukaima/notifications/NotificationCoordinator.kt | decision table / per-kind bookkeeping | yes |
 | GatewayClient | gatewayclient | app/src/main/kotlin/app/tsukaima/data/gateway/GatewayClient.kt | actor with sealed Input and epoch; publishes ConnectionState | pending |
 | AgentStatus | agentstatus | app/src/main/kotlin/app/tsukaima/domain/chat/AgentStatus.kt | projection | pending |
+| VideoPhase | videophase | app/src/main/kotlin/app/tsukaima/ui/chat/components/VideoPhase.kt | Step machine (UI-only, next to its composable) | yes |
 
 ### ScreenAsk
 
@@ -167,6 +168,22 @@ What the agent is doing, as shown in the chat status line, and the predicates de
 - Tests: `AgentStatusTest`.
 - Marker: pending.
 
+### VideoPhase
+
+One video card in the chat, from its poster to playing, and the one-thing-plays-at-a-time rule across audio and video.
+
+- File: `ui/chat/components/VideoPhase.kt` (UI-only, beside its composable). Holder: `VideoFrame` in
+  `ui/chat/components/MediaPlayers.kt`, one remembered state and one `dispatch`; the tap, the `VideoView` callbacks,
+  `ON_STOP` and a `NowPlaying` yield are its events.
+- States: `Poster`, `Fetching`, `Failed`, `Preparing(autoplay)`, `Playing`, `Paused(atMs)`, `Ended`. Events: `Tap(atMs)`,
+  `Fetched`, `Prepared`, `Completed`, `Error`, `Stopped(atMs)`. Effects: `Fetch`, `ReleaseOthers`, `Start`, `Pause`,
+  `SeekTo(ms)`.
+- Only `Preparing(autoplay)` starts on `Prepared`, so a prepare that `VideoView` runs again when its surface comes
+  back keeps the video paused at its place (sm-b18). `NowPlaying` in `MediaPlayers.kt` is the shared owner: a video
+  claims it with every `Start`, `AudioPlayback` when it starts or resumes, and the previous owner yields (sm-b19).
+- Threading: main thread only; fields unguarded.
+- Tests: `VideoPhaseTest`, `NowPlayingTest`.
+
 ## Pending conversions
 
 Implicit machines found in the audit and not converted yet. The ids are audit ids, 2026-12 polish pass. Each later
@@ -181,7 +198,6 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 | sm-w06 | ScreenAsk as a pure reducer with delivery; VM ScreenHandoff and typed AssistNote | |
 | sm-w07 | Selection frames normalised to 0..1; no coerceIn crash after rotation | |
 | sm-w08 | Assistant model apply state (attempted vs applied) | |
-| sm-w11 | Media playback: VideoPhase reducer and two-way exclusivity | |
 | sm-w12 | Device request queue with per-request leases (DeviceQueue) | sm-b14 fixed in place |
 | sm-w13 | Live session stage: LiveStage reducer, LiveEvent.Lost, mute re-apply | |
 | sm-w14 | Live delegation: the old turn's end never settles a capped delegation | |

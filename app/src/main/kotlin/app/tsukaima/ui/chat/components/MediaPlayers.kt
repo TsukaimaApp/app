@@ -51,8 +51,40 @@ import kotlinx.coroutines.launch
 import java.io.File
 
 /**
+ * Who is sounding now, so one thing plays at a time across audio and video: starting a video pauses the audio file,
+ * starting the audio file pauses the video, and two videos pause each other (sm-b19). Each player [claim]s before it
+ * starts, with what to do when it must yield; the previous owner then yields. A video yields through its own
+ * [VideoPhases] machine (`Stopped`), never by a `VideoView.pause()` behind it; audio yields by [AudioPlayback.pause].
+ *
+ * Threading: main thread only (taps, composition and media callbacks); fields unguarded. [claim] swaps the owner
+ * before it calls the old owner's yield, so a yield that claims or releases sees the new owner and cannot re-enter.
+ * An owner [release]s when it goes away, so this object never keeps a disposed card's view or lambda.
+ */
+internal object NowPlaying {
+    private var owner: Any? = null
+    private var yieldOwner: (() -> Unit)? = null
+
+    /** Makes [by] the one playing; the previous owner, when it is another one, yields. */
+    fun claim(by: Any, onYield: () -> Unit) {
+        val previous = owner
+        val previousYield = yieldOwner
+        owner = by
+        yieldOwner = onYield
+        if (previous != null && previous !== by) previousYield?.invoke()
+    }
+
+    /** Forgets [by] if it is the owner; a release by anyone else changes nothing. */
+    fun release(by: Any) {
+        if (owner !== by) return
+        owner = null
+        yieldOwner = null
+    }
+}
+
+/**
  * The one audio file playing in the app. A second card that starts takes over; leaving the chat stops it
- * ([stop]). Compose reads [path], [playing] and [durationMs]; the position is asked for ([positionMs]).
+ * ([stop]). Compose reads [path], [playing] and [durationMs]; the position is asked for ([positionMs]). It claims
+ * [NowPlaying] whenever it starts sounding, so a playing video pauses, and pauses when a video claims it.
  */
 internal object AudioPlayback {
     private var player: MediaPlayer? = null
@@ -74,6 +106,7 @@ internal object AudioPlayback {
                 playing = false
                 runCatching { it.seekTo(0) }
             }
+            NowPlaying.claim(this) { pause() }
             p.start()
             player = p
             path = forPath
@@ -82,6 +115,7 @@ internal object AudioPlayback {
             true
         } catch (e: Exception) { // IOException, IllegalStateException: an unsupported or broken file
             Log.w("Tsukaima", "audio: cannot play", e)
+            NowPlaying.release(this)
             p.release()
             false
         }
@@ -90,7 +124,23 @@ internal object AudioPlayback {
     fun toggle() {
         val p = player ?: return
         try {
-            if (p.isPlaying) p.pause() else p.start()
+            if (p.isPlaying) {
+                p.pause()
+            } else {
+                NowPlaying.claim(this) { pause() }
+                p.start()
+            }
+            playing = p.isPlaying
+        } catch (e: IllegalStateException) {
+            stop()
+        }
+    }
+
+    /** Pauses the file if it is sounding, when a video claims [NowPlaying]; it does not claim anything itself. */
+    fun pause() {
+        val p = player ?: return
+        try {
+            if (p.isPlaying) p.pause()
             playing = p.isPlaying
         } catch (e: IllegalStateException) {
             stop()
@@ -104,6 +154,7 @@ internal object AudioPlayback {
     }
 
     fun stop() {
+        NowPlaying.release(this)
         player?.let { p -> runCatching { p.stop() }; p.release() }
         player = null
         path = null
@@ -202,25 +253,66 @@ fun AudioStrip(path: String, name: String, file: suspend (String) -> File?, modi
 /**
  * Plays a video the agent delivered, in its card: a dark frame with a play button until the first tap, which
  * fetches the file ([file]); then the video at its own shape, a tap pausing and resuming it, with the same line and
- * clock as audio. It pauses when the app leaves the screen.
+ * clock as audio. It pauses when the app leaves the screen, and stays paused at its place when it comes back.
+ *
+ * The holder of the [VideoPhases] machine: [phase] is its one state and `dispatch` runs its effects; the tap, the
+ * `VideoView` callbacks, `ON_STOP` and a [NowPlaying] yield are its events. The file, the view, the shape, the
+ * duration and the polled position are plain layout and handle data beside it. Main thread only.
  */
 @Composable
 fun VideoFrame(path: String, name: String, file: suspend (String) -> File?, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.tsukaima
     val scope = rememberCoroutineScope()
+    var phase by remember(path) { mutableStateOf<VideoPhase>(VideoPhase.Poster) }
     var local by remember(path) { mutableStateOf<File?>(null) }
-    var loading by remember(path) { mutableStateOf(false) }
-    var failed by remember(path) { mutableStateOf(false) }
     var ratio by remember(path) { mutableFloatStateOf(16f / 9f) }
-    var playing by remember(path) { mutableStateOf(false) }
     var position by remember(path) { mutableLongStateOf(0L) }
     var duration by remember(path) { mutableLongStateOf(0L) }
     var view by remember(path) { mutableStateOf<VideoView?>(null) }
-    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
-        runCatching { view?.pause() }
-        playing = false
+    val claimant = remember(path) { Any() }
+
+    // The live position; a VideoView whose surface is gone reports 0, so the last polled one stands in.
+    fun at(): Long = runCatching { view?.currentPosition?.toLong() }.getOrNull()?.takeIf { it > 0 } ?: position
+
+    fun dispatch(event: VideoEvent) {
+        val step = VideoPhases.next(phase, event)
+        phase = step.state
+        if (step.state == VideoPhase.Failed) {
+            view = null
+            local = null
+        }
+        for (effect in step.effects) when (effect) {
+            VideoEffect.Fetch -> {
+                AudioPlayback.stop() // one thing sounds at a time, from the first tap
+                scope.launch {
+                    val fetched = file(path)
+                    if (fetched == null) {
+                        dispatch(VideoEvent.Error)
+                    } else {
+                        local = fetched
+                        dispatch(VideoEvent.Fetched)
+                    }
+                }
+            }
+            VideoEffect.ReleaseOthers -> NowPlaying.claim(claimant) { dispatch(VideoEvent.Stopped(at())) }
+            VideoEffect.Start -> runCatching { view?.start() }
+            VideoEffect.Pause -> runCatching { view?.pause() }
+            is VideoEffect.SeekTo -> {
+                position = effect.ms
+                runCatching { view?.seekTo(effect.ms.toInt()) }
+            }
+        }
     }
-    DisposableEffect(path) { onDispose { runCatching { view?.stopPlayback() } } }
+
+    val playing = phase == VideoPhase.Playing
+    val loading = phase == VideoPhase.Fetching
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { dispatch(VideoEvent.Stopped(at())) }
+    DisposableEffect(path) {
+        onDispose {
+            NowPlaying.release(claimant)
+            runCatching { view?.stopPlayback() }
+        }
+    }
     LaunchedEffect(playing) {
         while (playing) {
             position = runCatching { view?.currentPosition?.toLong() }.getOrNull() ?: position
@@ -228,7 +320,7 @@ fun VideoFrame(path: String, name: String, file: suspend (String) -> File?, modi
         }
     }
     Column(modifier.fillMaxWidth()) {
-        val shown = local
+        val shown = local?.takeIf { phase.hasPlayer }
         Box(
             Modifier
                 .fillMaxWidth()
@@ -237,22 +329,7 @@ fun VideoFrame(path: String, name: String, file: suspend (String) -> File?, modi
                 .clickable(
                     enabled = !loading, role = Role.Button,
                     onClickLabel = if (playing) "Pause $name" else "Play $name",
-                ) {
-                    val v = view
-                    if (shown != null && v != null) {
-                        if (v.isPlaying) v.pause() else v.start()
-                        playing = v.isPlaying
-                    } else {
-                        loading = true
-                        failed = false
-                        AudioPlayback.stop() // one thing sounds at a time
-                        scope.launch {
-                            val fetched = file(path)
-                            loading = false
-                            if (fetched == null) failed = true else local = fetched
-                        }
-                    }
-                }
+                ) { dispatch(VideoEvent.Tap(at())) }
                 .semantics { contentDescription = "Video: $name" },
             contentAlignment = Alignment.Center,
         ) {
@@ -263,17 +340,14 @@ fun VideoFrame(path: String, name: String, file: suspend (String) -> File?, modi
                             setOnPreparedListener { mp ->
                                 if (mp.videoWidth > 0 && mp.videoHeight > 0) ratio = mp.videoWidth.toFloat() / mp.videoHeight
                                 duration = mp.duration.toLong().coerceAtLeast(0)
-                                start()
-                                playing = true
+                                dispatch(VideoEvent.Prepared)
                             }
                             setOnCompletionListener {
-                                playing = false
                                 position = duration
+                                dispatch(VideoEvent.Completed)
                             }
                             setOnErrorListener { _, _, _ ->
-                                failed = true
-                                playing = false
-                                local = null
+                                dispatch(VideoEvent.Error)
                                 true
                             }
                             setVideoPath(shown.path)
@@ -303,7 +377,7 @@ fun VideoFrame(path: String, name: String, file: suspend (String) -> File?, modi
                 Text("${clock(position)} / ${clock(duration)}", style = TsukaimaType.caption, color = colors.ink3, maxLines = 1)
             }
         }
-        if (failed) {
+        if (phase == VideoPhase.Failed) {
             Text("Couldn’t play this video", style = TsukaimaType.caption, color = colors.danger, modifier = Modifier.padding(start = 12.dp, top = 8.dp))
         }
     }
