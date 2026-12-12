@@ -48,8 +48,14 @@ class AppLock(private val now: () -> Long = System::currentTimeMillis) {
         return _locked.value
     }
 
-    /** The user proved who they are, or the lock is switched off. */
+    /**
+     * The user proved who they are, or the lock is switched off. The proof ends the away period too: on Android 10
+     * the PIN screen is an activity of its own, so the app is stopped while the user types it and this callback can
+     * come before the main screen's [onStart]; judging that time away again would lock straight back with the wait
+     * at "Immediately".
+     */
     fun unlocked() {
+        leftAt = null
         _locked.value = false
     }
 

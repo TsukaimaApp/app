@@ -34,5 +34,12 @@ sealed class Route(val path: String) {
         const val ARG_SESSION = "session"
         const val ARG_ID = "id"
         const val ARG_VOICE = "voice"
+
+        /**
+         * A chat entry's `savedStateHandle` key: the stored session the chat has bound since it opened. A new chat's
+         * [ARG_SESSION] stays null for the entry's life, so this is what says which conversation it shows; it is
+         * saved with the back stack, so after process death the entry resumes that session instead of starting another.
+         */
+        const val KEY_BOUND_SESSION = "boundSession"
     }
 }

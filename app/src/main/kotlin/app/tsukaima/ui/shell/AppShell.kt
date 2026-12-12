@@ -40,6 +40,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.navigation.NavBackStackEntry
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -62,6 +63,7 @@ import app.tsukaima.ui.theme.Motion
 import app.tsukaima.ui.theme.tsukaima
 import app.tsukaima.notifications.ApprovalNotifier
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
@@ -138,7 +140,12 @@ private fun LoadedShell(container: AppContainer, vm: AppViewModel, firstSettings
 
     val entry by navController.currentBackStackEntryAsState()
     val currentRoute = entry?.destination?.route
-    val selectedSession = if (currentRoute == Route.Chat.path) entry?.arguments?.getString(Route.ARG_SESSION) else null
+    // A new chat's route has no session; the one it bound since is on its entry (written by the NavHost).
+    val bound by remember(entry) {
+        entry?.takeIf { it.destination.route == Route.Chat.path }?.savedStateHandle?.getStateFlow<String?>(Route.KEY_BOUND_SESSION, null)
+            ?: MutableStateFlow<String?>(null)
+    }.collectAsStateWithLifecycle()
+    val selectedSession = chatShowing(currentRoute, entry?.arguments?.getString(Route.ARG_SESSION), bound)
     val onboarding = currentRoute == null || currentRoute == Route.Onboarding.path
 
     LaunchedEffect(selectedSession) { drawerVm.select(selectedSession) }
@@ -156,11 +163,7 @@ private fun LoadedShell(container: AppContainer, vm: AppViewModel, firstSettings
     LaunchedEffect(drawerVm, navController) {
         // The open chat was deleted or archived from the drawer: don't leave it on a dead id.
         drawerVm.openSessionRemoved.collect { id ->
-            val entryNow = navController.currentBackStackEntry
-            val openId = entryNow?.arguments?.getString(Route.ARG_SESSION)
-            if (entryNow?.destination?.route == Route.Chat.path && openId == id) {
-                navController.navigateTop(Route.Chat.create())
-            }
+            if (navController.currentBackStackEntry.showsChat(id)) navController.navigateTop(Route.Chat.create())
         }
     }
     LaunchedEffect(navController) {
@@ -182,10 +185,8 @@ private fun LoadedShell(container: AppContainer, vm: AppViewModel, firstSettings
                     // A notification's own session id still wins.
                     val session = request.sessionId
                         ?: if (newChatShare) null else container.settings.value?.lastSessionId
-                    val entryNow = navController.currentBackStackEntry
-                    val alreadyOpen = session != null && entryNow?.destination?.route == Route.Chat.path &&
-                        entryNow.arguments?.getString(Route.ARG_SESSION) == session
-                    if (!alreadyOpen) navController.navigateTop(Route.Chat.create(session))
+                    // Already on screen (a new chat that has bound this session counts): leave it, live voice and all.
+                    if (!navController.currentBackStackEntry.showsChat(session)) navController.navigateTop(Route.Chat.create(session))
                 }
                 ApprovalNotifier.SCREEN_SETTINGS -> navController.navigate(Route.Settings.path) { launchSingleTop = true }
                 ApprovalNotifier.SCREEN_NEW_CHAT -> navController.navigateTop(Route.Chat.create())
@@ -271,6 +272,24 @@ private fun LoadedShell(container: AppContainer, vm: AppViewModel, firstSettings
         }
     }
 }
+
+/**
+ * The stored session a back-stack entry shows, when it is a chat: the one it has bound since it opened ([bound],
+ * [Route.KEY_BOUND_SESSION]), else the one its route names ([routeSession]). A chat opened as new keeps a null route
+ * session for its whole life, so comparing against the route alone took the open conversation for another one, and
+ * navigating there replaced the entry (ending its live voice, dropping its draft). Null for other screens.
+ */
+internal fun chatShowing(route: String?, routeSession: String?, bound: String?): String? =
+    if (route == Route.Chat.path) bound ?: routeSession else null
+
+/** Whether [session] is the conversation already on screen in [chatShowing]'s terms; a null session never is. */
+internal fun alreadyOpen(session: String?, route: String?, routeSession: String?, bound: String?): Boolean =
+    session != null && chatShowing(route, routeSession, bound) == session
+
+private fun NavBackStackEntry?.showsChat(session: String?): Boolean = this != null && alreadyOpen(
+    session, destination.route, arguments?.getString(Route.ARG_SESSION),
+    if (destination.route == Route.Chat.path) savedStateHandle.get<String>(Route.KEY_BOUND_SESSION) else null,
+)
 
 /**
  * [ModalNavigationDrawer] driven by [open], reporting user dismissals (scrim tap, swipe, back) through

@@ -7,9 +7,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.core.net.toUri
 import androidx.lifecycle.ViewModelStoreOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -43,6 +45,9 @@ import app.tsukaima.ui.status.HermesStatusSource
 import app.tsukaima.ui.status.StatusScreen
 import app.tsukaima.ui.status.StatusViewModel
 import app.tsukaima.ui.theme.Motion
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.map
 
 /**
  * Every [Route], cross-fading 220 ms between screens. [showMenu] is false on the wide layout, where the drawer is
@@ -114,11 +119,24 @@ fun TsukaimaNavHost(
             ),
         ) { entry ->
             val session = entry.arguments?.getString(Route.ARG_SESSION)
-            // Keyed by the session too, so a VM is never reused for a different chat.
+            // Keyed by the session too, so a VM is never reused for a different chat. The key stays the route's
+            // session (a rotation must find the same VM); a VM built afresh for this entry (after process death)
+            // resumes the session the chat bound, so a new chat comes back as itself rather than as another new one.
             val vm: ChatViewModel = viewModel(
                 key = "chat-$session",
-                factory = viewModelFactory { initializer { ChatViewModel(ContainerChatBackend(container), session) } },
+                factory = viewModelFactory {
+                    initializer {
+                        ChatViewModel(ContainerChatBackend(container), entry.savedStateHandle.get<String>(Route.KEY_BOUND_SESSION) ?: session)
+                    }
+                },
             )
+            LaunchedEffect(vm, entry) {
+                // Which conversation this entry shows, for the shell (notification taps, drawer) and for process death.
+                vm.state.map { it.chat.storedSessionId }.filterNotNull().distinctUntilChanged()
+                    .collect { entry.savedStateHandle[Route.KEY_BOUND_SESSION] = it }
+            }
+            val settings by container.settings.collectAsStateWithLifecycle()
+            val locked by container.appLock.locked.collectAsStateWithLifecycle()
             ChatScreen(
                 vm = vm,
                 onMenu = onMenu,
@@ -127,7 +145,11 @@ fun TsukaimaNavHost(
                 onDeleted = { navController.navigateTop(Route.Chat.create()) },
                 visibleSession = container.visibleLiveSessionId,
                 onOpenSession = { navController.navigateTop(Route.Chat.create(it)) },
-                startVoice = entry.arguments?.getBoolean(Route.ARG_VOICE) == true,
+                startVoice = startVoiceNow(
+                    requested = entry.arguments?.getBoolean(Route.ARG_VOICE) == true,
+                    lockOn = settings?.appLock == true,
+                    locked = locked,
+                ),
                 devices = container.devices,
             )
         }
@@ -217,6 +239,13 @@ fun TsukaimaNavHost(
         }
     }
 }
+
+/**
+ * Whether a chat opened for voice (the widget's mic, the Voice shortcut) may start it now. Not while the app lock
+ * covers the app: the shell stays composed under the lock screen, so the mic would listen and the agent answer
+ * aloud before the user proved who they are. Voice starts once they unlock.
+ */
+internal fun startVoiceNow(requested: Boolean, lockOn: Boolean, locked: Boolean): Boolean = requested && !(lockOn && locked)
 
 @Composable
 private fun cronViewModel(container: AppContainer, owner: ViewModelStoreOwner? = null): CronViewModel {
