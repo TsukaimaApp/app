@@ -123,8 +123,17 @@ When the picture of the screen leaves the phone in the assistant sheet.
   and one `dispatch`; `hold()` publishes `ScreenAsk.start(captured, blank)`, the start entry, instead of rebuilding
   anything.
 - States: `None`, `Held`, `Sending(part, frame, attempt)`, `Sent(part, frame)`, `Failed(part, frame)`,
-  `Unreadable`. Events: `Circled(frame, attempt)`, `Spoke(attempt)`, `Delivered(attempt)`,
-  `DeliveryFailed(attempt)`, `Closed`. Effects: `SendPart(frame, interruptRunning)`, `AttachWhole`.
+  `Unreadable`, `Changed`. Events: `Circled(frame, attempt)`, `Spoke(attempt)`, `Delivered(attempt)`,
+  `DeliveryFailed(attempt)`, `Closed`, `ScreenChanged`. Effects: `SendPart(frame, interruptRunning)`, `AttachWhole`.
+- Turned screen (D9): after a configuration change `AssistScreen.resized` compares the window with the picture's
+  size (`AssistSheetPolicy.screenChanged`: orientation, or a shape more than 15 % off; the same size, as after a
+  night-mode recreation, is no change). A change sends `ScreenChanged`: from `Held`, `Sending`, `Sent` or `Failed`
+  to `Changed`, where the holder drops the picture, its thumbnail and the selection; `None`, `Unreadable` and
+  `Changed` refuse it. `Changed` refuses `Circled`, `Spoke` (so no whole screen goes with a spoken turn) and the
+  stale `Delivered`/`DeliveryFailed`; `Closed` ends it. The sheet says `AssistSheetPolicy.SCREEN_CHANGED`. The next
+  long press leaves it through the start entry: `AssistActivity.onNewIntent` takes that gesture's screenshot only in
+  `Changed` (in every other state it is cleared, as the first picture stays), and that picture shows the scrim and
+  the sheet over the app.
 - Delivery: a picture counts as `Sent` only once Hermes accepted its upload (`ChatViewModel.uploadScreen` returned
   its attachment). Each picture goes to the chat as a `ScreenPicture` whose callback reports the outcome on all three
   routes (a circled part, a part handed over by the live voice, the whole screen with a spoken turn); a part that
@@ -132,10 +141,11 @@ When the picture of the screen leaves the phone in the assistant sheet.
   keeps the picture: a circle (the same frame included) or a spoken turn sends it again, and the sheet offers the
   whole screen again (sm-b07). The holder issues the attempt numbers and never reuses one, so a late outcome of an
   older try is refused: the generation guard.
-- Projections: `circledFrame` (the frame drawn while a part is sending, sent or failed); `AssistSheetPolicy.sentLabel`
-  shows the chip only in `Sent`.
+- Projections: `circledFrame` (the frame drawn while a part is sending, sent or failed; null in `Changed`);
+  `AssistSheetPolicy.sentLabel` shows the chip only in `Sent`.
 - Threading: pure; the holder dispatches on the main thread.
-- Tests: `ScreenAskTest`, `ScreenAskTableTest`, `AssistSheetPolicyTest`, the `ScreenPicture` tests in
+- Tests: `ScreenAskTest`, `ScreenAskTableTest`, `AssistSheetPolicyTest`, `AssistScreenRotationTest`, the
+  `AssistOverlayUiTest` line, the `ScreenPicture` tests in
   `ChatViewModelTest` and `ChatViewModelLiveVoiceTest`.
 
 ### ChatReducer

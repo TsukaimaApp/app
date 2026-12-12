@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -61,11 +62,14 @@ import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatState
 import app.tsukaima.domain.chat.ToolStatus
+import app.tsukaima.domain.device.DeviceChoice
+import app.tsukaima.domain.device.DevicePrompt
 import app.tsukaima.domain.voice.VoiceMode
 import app.tsukaima.domain.voice.VoicePhase
 import app.tsukaima.domain.voice.VoiceState
 import app.tsukaima.ui.chat.ChatUiState
 import app.tsukaima.ui.chat.components.AssistantMessage
+import app.tsukaima.ui.chat.components.PhoneAccessCard
 import app.tsukaima.ui.chat.components.ToolRow
 import app.tsukaima.ui.components.ButtonSize
 import app.tsukaima.ui.components.GhostButton
@@ -90,8 +94,12 @@ private val SheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
  * bottom sheet with the mark, Keyboard and Open icons ([onKeyboard], [onOpenApp]), the [VoiceIndicator] (tap =
  * [onTap]: barge-in, or listen again when idle) beside the voice status line and the latest utterance, then this
  * exchange's results (tool rows, the reply as it is spoken) and "Continue in Tsukaima". A downward drag on the sheet
- * dismisses it. Request cards are never shown here: the voice controller opens the app on them. [canOpenApp] false
- * (the chat has no stored id yet) disables the three ways into the app.
+ * dismisses it. Request cards are never shown here (the voice controller opens the app on them), with one exception:
+ * a phone access request ([phonePrompt]) shows as the compact [PhoneAccessCard], answered with [onPhoneChoice] (D10).
+ * It sits right under the header, a child without weight and at most 45 % of the sheet: given too little height (a
+ * held picture caps the sheet at half the window, landscape more so) the results give way first, and the card itself
+ * shortens what is above its buttons, never its Allow and Deny. [canOpenApp] false (the chat has no stored id yet) disables the three ways into the app. The icon
+ * buttons, End and "Continue in Tsukaima" take 48dp of room ([minimumInteractiveComponentSize], D4) with the same look.
  */
 @Composable
 fun AssistOverlay(
@@ -112,6 +120,9 @@ fun AssistOverlay(
     onFrame: (Frame, Float, Float) -> Unit = { _, _, _ -> },
     /** The End button of a live conversation. */
     onEnd: () -> Unit = onDismiss,
+    /** Phone access: the request Hermes waits on, answered here with [onPhoneChoice]; null shows no card. */
+    phonePrompt: DevicePrompt? = null,
+    onPhoneChoice: (DeviceChoice) -> Unit = {},
 ) {
     val colors = MaterialTheme.tsukaima
     val items = state.chat.items.drop(voice.startIndex)
@@ -188,46 +199,67 @@ fun AssistOverlay(
                 )
                 Text("Tsukaima", style = TsukaimaType.wordmark.copy(fontSize = 17.sp), color = colors.ink1)
                 Spacer(Modifier.weight(1f))
-                IconButton44(IconName.Keyboard, "Type", onKeyboard, Modifier.alpha(openAlpha), enabled = canOpenApp, size = 40.dp)
-                IconButton44(IconName.OpenInNew, "Open Tsukaima", onOpenApp, Modifier.alpha(openAlpha), enabled = canOpenApp, size = 40.dp)
+                IconButton44(IconName.Keyboard, "Type", onKeyboard, Modifier.minimumInteractiveComponentSize().alpha(openAlpha), enabled = canOpenApp, size = 40.dp)
+                IconButton44(IconName.OpenInNew, "Open Tsukaima", onOpenApp, Modifier.minimumInteractiveComponentSize().alpha(openAlpha), enabled = canOpenApp, size = 40.dp)
             }
+            // At most under half the sheet: the voice row under it keeps some room too.
+            if (phonePrompt != null) PhoneAccessCard(phonePrompt, onPhoneChoice, Modifier.heightIn(max = maxSheet * 0.45f), compact = true)
             AssistSheetPolicy.sentLabel(screen)?.let { SentChip(thumbnail, it) }
             if (screen == ScreenAskState.Unreadable) {
                 Text(AssistSheetPolicy.UNREADABLE, style = TsukaimaType.caption, color = colors.ink2)
             }
-            // Announced as it appears. The voice.error below stays silent on purpose: it sits in a
-            // merging clickable Row, so a live region there would re-read the ticking live clock.
+            // A turned screen dropped the picture (D9): said once, as it happens, in a node of its own.
+            if (screen == ScreenAskState.Changed) {
+                Text(
+                    AssistSheetPolicy.SCREEN_CHANGED,
+                    style = TsukaimaType.caption,
+                    color = colors.ink2,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
+            // Announced as it appears. So is voice.error under the indicator's row: its own node, outside that
+            // merging clickable Row, so the announcement is the error alone and never re-reads the ticking live clock.
             state.assistNote?.let {
                 Text(it, style = TsukaimaType.caption, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             }
             val live = voice.live
-            Row(
-                modifier = Modifier.clickable(interactionSource = noInteraction, indication = null, role = Role.Button, onClick = onTap),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                VoiceIndicator(voice.phase, 72.dp, onTap = onTap)
-                Column(Modifier.weight(1f)) {
-                    VoiceStatusLine(voiceLine(voice.phase, state.status, VoiceMode.Assist, voice.transcribing, live), fontSize = 14.sp, centred = false)
-                    if (live != null && live.ended == null) {
-                        Text(AssistSheetPolicy.LIVE_NOTE, style = TsukaimaType.caption, color = colors.ink3, modifier = Modifier.padding(top = 2.dp))
+            // The indicator's row, then voice.error under its text column (72dp indicator + 6dp gap).
+            Column {
+                Row(
+                    modifier = Modifier.clickable(interactionSource = noInteraction, indication = null, role = Role.Button, onClick = onTap),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    VoiceIndicator(voice.phase, 72.dp, onTap = onTap)
+                    Column(Modifier.weight(1f)) {
+                        VoiceStatusLine(voiceLine(voice.phase, state.status, VoiceMode.Assist, voice.transcribing, live), fontSize = 14.sp, centred = false)
+                        if (live != null && live.ended == null) {
+                            Text(AssistSheetPolicy.LIVE_NOTE, style = TsukaimaType.caption, color = colors.ink3, modifier = Modifier.padding(top = 2.dp))
+                        }
+                        if (utterance.isNotBlank()) {
+                            Text(utterance, style = TsukaimaType.body, color = colors.ink1, modifier = Modifier.padding(top = 4.dp))
+                        }
+                        // Live voice: what the voice is saying now.
+                        if (live != null && voice.caption.isNotBlank() && voice.caption != utterance) {
+                            Text(voice.caption, style = TsukaimaType.caption, color = colors.ink2, modifier = Modifier.padding(top = 4.dp))
+                        }
                     }
-                    if (utterance.isNotBlank()) {
-                        Text(utterance, style = TsukaimaType.body, color = colors.ink1, modifier = Modifier.padding(top = 4.dp))
-                    }
-                    // Live voice: what the voice is saying now.
-                    if (live != null && voice.caption.isNotBlank() && voice.caption != utterance) {
-                        Text(voice.caption, style = TsukaimaType.caption, color = colors.ink2, modifier = Modifier.padding(top = 4.dp))
-                    }
-                    voice.error?.let {
-                        Text(it, style = TsukaimaType.caption, color = colors.danger, modifier = Modifier.padding(top = 4.dp))
-                    }
+                    if (live != null && live.ended == null) SecondaryButton("End", onEnd, Modifier.minimumInteractiveComponentSize(), tone = Tone.Danger, size = ButtonSize.Sm)
                 }
-                if (live != null && live.ended == null) SecondaryButton("End", onEnd, tone = Tone.Danger, size = ButtonSize.Sm)
+                voice.error?.let {
+                    Text(
+                        it,
+                        style = TsukaimaType.caption,
+                        color = colors.danger,
+                        modifier = Modifier
+                            .padding(start = 78.dp, top = 4.dp)
+                            .semantics { liveRegion = LiveRegionMode.Polite },
+                    )
+                }
             }
             if (results.isNotEmpty()) Results(results, voice, Modifier.weight(1f, fill = false))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                GhostButton("Continue in Tsukaima", onOpenApp, enabled = canOpenApp, size = ButtonSize.Sm)
+                GhostButton("Continue in Tsukaima", onOpenApp, Modifier.minimumInteractiveComponentSize(), enabled = canOpenApp, size = ButtonSize.Sm)
             }
             // The design's gesture bar stands in for the system's: draw it only where the system draws none.
             if (WindowInsets.navigationBars.getBottom(LocalDensity.current) == 0) {

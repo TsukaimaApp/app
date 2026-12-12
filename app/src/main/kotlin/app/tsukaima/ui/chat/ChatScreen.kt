@@ -37,6 +37,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.key
+import app.tsukaima.domain.chat.OutboxMessage
+import app.tsukaima.domain.device.DeviceChoice
+import app.tsukaima.domain.device.DevicePrompt
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -350,6 +357,9 @@ fun ChatScreen(
         onDrawer = onMenu,
         onStatus = onStatus,
         aboveComposer = { if (phonePrompt != null) devices?.let { PhoneAccessCard(phonePrompt, it::answer) } },
+        // The same request in voice mode: its compact card sits above the voice controls (D10).
+        phonePrompt = phonePrompt,
+        onPhoneChoice = { choice -> devices?.answer(choice) },
         // Built once per view model: a new instance on every state emission would recompose every transcript row.
         actions = remember(vm) { ChatActions(
             onInput = vm::setInput,
@@ -490,6 +500,9 @@ fun ChatContent(
     listState: LazyListState = rememberLazyListState(),
     /** Shown right above the composer: the phone access card while Hermes waits for one. */
     aboveComposer: @Composable () -> Unit = {},
+    /** The same phone access request for the voice screen, which shows it as a compact card ([VoiceScreen]). */
+    phonePrompt: DevicePrompt? = null,
+    onPhoneChoice: (DeviceChoice) -> Unit = {},
 ) {
     val search = rememberSaveable(saver = ChatSearchState.Saver) { ChatSearchState() }
     val overflow = overflowItems(state, actions, onSearch = { search.open = true })
@@ -530,6 +543,8 @@ fun ChatContent(
                     actions.onVoiceKeyboard()
                     focusPending = true
                 },
+                phonePrompt = phonePrompt,
+                onPhoneChoice = onPhoneChoice,
             )
         } else {
             ChatColumn(state, showMenu, onDrawer, onStatus, actions, listState, overflow, composerFocus, search, aboveComposer)
@@ -618,7 +633,8 @@ private fun ChatColumn(
                 // A saved copy is shown at once; the skeleton is for a chat with nothing to show yet.
                 state.loading && state.chat.items.isEmpty() -> ChatSkeleton(Modifier.padding(top = 10.dp), caption = state.chat.resumeProgress)
                 // Nothing retries an open that failed while the socket stays up: the user can, from here.
-                !state.loading && state.openError != null && state.chat.items.isEmpty() -> OpenFailed(state.openError, actions.onRetryOpen)
+                !state.loading && state.openError != null && state.chat.items.isEmpty() ->
+                    OpenFailed(state.openError, actions.onRetryOpen, state.outbox, actions.onCancelOffline)
                 state.empty -> EmptyChat(state.workspace?.let { ChatSync.displayPath(it, state.workspaces?.home) }, { actions.onMenu(ChatMenu.Workspace) })
                 else -> Transcript(state, actions, listState, searchQuery = search.query.takeIf { search.open }, searchAt = found.getOrNull(search.index.coerceIn(0, maxOf(found.lastIndex, 0))))
             }
@@ -765,18 +781,33 @@ private fun Transcript(
     }
 }
 
-/** A chat with nothing to show that failed to open: why ([ChatUiState.openError]), and Retry ([ChatActions.onRetryOpen]). */
+/**
+ * A chat with nothing to show that failed to open: why ([ChatUiState.openError]), and Retry ([ChatActions.onRetryOpen]).
+ * Under them, what was written while it could not open ([ChatUiState.outbox], D18): the same waiting bubbles as the
+ * transcript's, each with its Cancel ([ChatActions.onCancelOffline]), so a queued message is never out of sight. The
+ * whole column scrolls. Retry takes 48dp of room ([minimumInteractiveComponentSize], D4) with the same look.
+ */
 @Composable
-private fun OpenFailed(message: String, onRetry: () -> Unit) {
+private fun OpenFailed(message: String, onRetry: () -> Unit, outbox: List<OutboxMessage>, onCancelOffline: (String) -> Unit) {
     Column(
         Modifier
-            .fillMaxWidth()
-            .padding(start = Dimens.gutter, end = Dimens.gutter, top = 40.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState()),
     ) {
-        Text(message, style = TsukaimaType.caption, color = MaterialTheme.tsukaima.ink2, textAlign = TextAlign.Center)
-        SecondaryButton("Retry", onClick = onRetry)
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = Dimens.gutter, end = Dimens.gutter, top = 40.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(message, style = TsukaimaType.caption, color = MaterialTheme.tsukaima.ink2, textAlign = TextAlign.Center)
+            SecondaryButton("Retry", onClick = onRetry, modifier = Modifier.minimumInteractiveComponentSize())
+        }
+        if (outbox.isNotEmpty()) Spacer(Modifier.height(16.dp))
+        outbox.forEach { message ->
+            key(message.id) { UserBubble(message.text, waiting = true, onCancel = { onCancelOffline(message.id) }) }
+        }
     }
 }
 

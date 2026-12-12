@@ -8,8 +8,9 @@ Tap the composer's mic (shown while the field is empty) to open voice mode. It l
 whatever it recognises as a final utterance, including background speech, so mute while others talk. Replies are
 read aloud sentence by sentence as they stream; fenced code blocks and delivered files are shown, never spoken.
 Tap the orb while it speaks to interrupt and talk. Risky actions still need a tap on Approve: voice never answers
-approvals, questions or password prompts. End returns to the chat (the transcript is already in the session);
-Keyboard returns with the composer focused. Voice closes when the app leaves the screen; rotation keeps it. After
+approvals, questions or password prompts. A phone access request (Hermes asking for health data, the calendar and
+so on) shows as a small card above the voice controls, with the chat card's Allow, Deny and "Allow for…". End
+returns to the chat (the transcript is already in the session); Keyboard returns with the composer focused. Voice closes when the app leaves the screen; rotation keeps it. After
 2 minutes without hearing you it rests at "Tap to speak". Spoken turns reach Hermes flagged as voice turns (its
 voice-chat model and persona apply), and a turn after you interrupted a reply says so.
 
@@ -32,7 +33,8 @@ To use Tsukaima as the device assistant, open Settings → Voice → "Use as dev
 system's assistant picker. Long-press home (or the corner swipe) shows a sheet that handles one exchange per
 invocation and then waits at "Tap to speak"; "Continue in Tsukaima" opens the chat. Assistant chats are reused for
 30 minutes, then a new chat starts. Anything needing approval is handed to the app ("That needs your approval. I’ve
-opened it in Tsukaima."). Launches of the sheet by other apps (`ACTION_ASSIST`) open idle on a new chat and never
+opened it in Tsukaima."), except a phone access request, which the sheet shows as a small card to answer there.
+Launches of the sheet by other apps (`ACTION_ASSIST`) open idle on a new chat and never
 listen until tapped.
 
 ### Live voice in the sheet
@@ -57,7 +59,9 @@ Android gives the assistant, in memory, under the sheet. Nothing is sent on the 
 
 Once you have circled or spoken, the picture and its question go together even if the sheet closes meanwhile; a
 picture is never left queued without its turn. A second gesture while the sheet is open keeps the first picture
-(Android's new screenshot would show the sheet itself). The picture is sent once per gesture, scaled so its long side is at most 1600 pixels, to your Hermes and nowhere
+(Android's new screenshot would show the sheet itself). Turning the phone (or unfolding it, or a split screen) drops
+a held picture: the sheet stays and so does voice, and it says "The screen changed. Long-press again to circle.";
+the next long press takes a new picture, which shows the dimmed sheet over the app. The picture is sent once per gesture, scaled so its long side is at most 1600 pixels, to your Hermes and nowhere
 else. In live voice the app sends no turn of its own: the picture goes with the next request the voice hands to
 Hermes, and for a circle the voice is told to hand over at once.
 

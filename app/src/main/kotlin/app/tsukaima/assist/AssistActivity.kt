@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import android.widget.Toast
@@ -79,11 +80,14 @@ import app.tsukaima.ui.voice.AssistOverlay
  * trusted launch ([AssistLaunch]: it carries the session's nonce) opens voice mode in [VoiceMode.Assist], listening, on
  * the chat the sheet used within the last half hour ([AssistSessionPolicy]), else a new one. Any other launch shows the
  * sheet at rest and creates no chat until the indicator is tapped, then a new one that listens. The microphone is
- * asked before voice starts. A second assistant gesture while the sheet is open ([onNewIntent]) listens again. Back, a
+ * asked before voice starts. A second assistant gesture while the sheet is open ([onNewIntent]) listens again; its
+ * screenshot is kept only after a turned screen dropped the first picture (D9), and shows the sheet itself. Back, a
  * tap on the scrim, a swipe down and leaving it (`noHistory`) close it; "Continue in Tsukaima", the Open and Keyboard
- * icons and any approval the turn needs open the app on the chat. Never shown over the lock screen: a launch while
- * the keyguard is locked (first launch or [onNewIntent]) finishes at once, no keyguard dismissal is asked for, and
- * the sheet finishes whenever it stops (a screen lock included), except across a configuration change.
+ * icons and any approval the turn needs open the app on the chat; a phone access request is the one request answered
+ * in the sheet itself, on its compact card (D10), and only once the sheet is open on a chat. Never shown over the lock
+ * screen: a launch while the keyguard is locked (first launch or [onNewIntent]) finishes at once, no keyguard
+ * dismissal is asked for, and the sheet finishes whenever it stops (a screen lock included), except across a
+ * configuration change.
  */
 class AssistActivity : ComponentActivity() {
     private lateinit var container: AppContainer
@@ -110,8 +114,13 @@ class AssistActivity : ComponentActivity() {
         trusted = savedInstanceState?.getBoolean(STATE_TRUSTED)
             ?: (AssistLaunch.trust(AssistNonce.consume(nonce)) == AssistLaunch.Trusted)
         // The screenshot the session left for this launch (Read the screen): only a trusted launch has one. Across a
-        // rotation the picture already lives in [AssistScreen].
-        if (savedInstanceState == null) screen.hold(if (trusted) AssistCapture.take(nonce) else null.also { AssistCapture.clear() })
+        // rotation the picture already lives in [AssistScreen], which drops it if it no longer fits the window (D9).
+        if (savedInstanceState == null) {
+            screen.hold(if (trusted) AssistCapture.take(nonce) else null.also { AssistCapture.clear() })
+        } else {
+            val (w, h) = windowSize()
+            screen.resized(w, h)
+        }
         setContent {
             val settings by container.settings.collectAsStateWithLifecycle()
             val dark = isDarkTheme(settings?.theme)
@@ -137,7 +146,10 @@ class AssistActivity : ComponentActivity() {
         val nonce = intent.getStringExtra(AssistNonce.EXTRA)
         if (!AssistNonce.consume(nonce)) return
         trusted = true // a sheet still at rest creates its chat now, trusted
-        AssistCapture.clear() // this gesture's screenshot shows the sheet itself: the first picture stays
+        // This gesture's screenshot shows the sheet itself (the scrim and the sheet are in it): the first picture
+        // stays. Only once a turned screen dropped that picture (Changed, D9) is the new one taken, so circling is on
+        // again, as the sheet's line promised.
+        if (screen.state.value == ScreenAskState.Changed) screen.hold(AssistCapture.take(nonce)) else AssistCapture.clear()
         val vm = chat ?: return
         if (vm.state.value.voice?.phase == VoicePhase.Idle) vm.tapVoiceIndicator()
     }
@@ -165,6 +177,14 @@ class AssistActivity : ComponentActivity() {
     private val screen: AssistScreen by viewModels()
 
     private fun keyguardLocked() = getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
+
+    /** This window's size in pixels (before Android 11, the display's size as the app sees it). */
+    private fun windowSize(): Pair<Int, Int> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            windowManager.currentWindowMetrics.bounds.let { it.width() to it.height() }
+        } else {
+            resources.displayMetrics.let { it.widthPixels to it.heightPixels }
+        }
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
@@ -318,6 +338,8 @@ class AssistActivity : ComponentActivity() {
         // permission never outranks open voice, so it is not read here.
         val voice = state.voice
         if (phase(voiceOpen = voice != null, micGranted = false) != SheetPhase.Open || voice == null) return
+        // Phone access: its open request is answered on the sheet's compact card (never at rest, never while locked).
+        val phonePrompt = container.devices.state.collectAsStateWithLifecycle().value.prompt
         val shot by screen.shot.collectAsStateWithLifecycle()
         val thumbnail by screen.thumbnail.collectAsStateWithLifecycle()
         val asking by screen.state.collectAsStateWithLifecycle()
@@ -347,6 +369,8 @@ class AssistActivity : ComponentActivity() {
             thumbnail = thumbnail,
             onFrame = { frame, w, h -> screen.circled(frame, w, h)?.let { (image, interrupt) -> vm.sendScreenPart(image, interrupt) } },
             onEnd = ::finish,
+            phonePrompt = phonePrompt,
+            onPhoneChoice = container.devices::answer,
         )
     }
 
@@ -383,7 +407,14 @@ class AssistScreen : ViewModel() {
     private val _thumbnail = MutableStateFlow<ImageBitmap?>(null)
     val thumbnail: StateFlow<ImageBitmap?> = _thumbnail.asStateFlow()
 
-    /** A new gesture's picture (null: none arrived, or reading the screen is off). Replaces the one before. */
+    /** The held picture's size in pixels, for [resized]; 0 × 0 without one. */
+    private var pictureW = 0
+    private var pictureH = 0
+
+    /**
+     * A new gesture's picture (null: none arrived, or reading the screen is off). Replaces the one before; the start
+     * entry of [ScreenAsk], so it is also the way out of [ScreenAskState.Changed].
+     */
     fun hold(picture: Bitmap?) {
         release()
         // Android hands over a hardware bitmap, which can be neither read nor cropped.
@@ -397,6 +428,8 @@ class AssistScreen : ViewModel() {
             }
         }
         bitmap = copy
+        pictureW = copy?.width ?: 0
+        pictureH = copy?.height ?: 0
         val blank = copy != null &&
             ScreenShot.isBlank(ScreenShot.samplePoints(copy.width, copy.height).map { (x, y) -> copy[x, y] }.toIntArray())
         _shot.value = copy?.takeUnless { blank }?.asImageBitmap()
@@ -434,6 +467,17 @@ class AssistScreen : ViewModel() {
         return null
     }
 
+    /**
+     * After a configuration change, the window is [windowW] × [windowH]: if it no longer fits the picture
+     * ([AssistSheetPolicy.screenChanged]: it turned, or changed its shape), the picture and its selection are dropped
+     * and the sheet says so ([ScreenAskState.Changed], D9). A recreation that keeps the size keeps the picture.
+     */
+    fun resized(windowW: Int, windowH: Int) {
+        if (!AssistSheetPolicy.screenChanged(pictureW, pictureH, windowW, windowH)) return
+        dispatch(ScreenAskEvent.ScreenChanged)
+        if (_state.value == ScreenAskState.Changed) release()
+    }
+
     /** The sheet is closing: nothing more is sent and the picture is freed. */
     fun close() {
         dispatch(ScreenAskEvent.Closed)
@@ -455,6 +499,8 @@ class AssistScreen : ViewModel() {
     override fun onCleared() = release()
 
     private fun release() {
+        pictureW = 0
+        pictureH = 0
         _shot.value = null
         _thumbnail.value = null
         bitmap = null // not recycled: a frame still drawing it would crash; the collector frees it

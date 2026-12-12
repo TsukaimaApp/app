@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
@@ -42,6 +44,8 @@ import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatState
 import app.tsukaima.domain.chat.ToolStatus
+import app.tsukaima.domain.device.DeviceChoice
+import app.tsukaima.domain.device.DevicePrompt
 import app.tsukaima.domain.voice.LiveInfo
 import app.tsukaima.domain.voice.VoiceMode
 import app.tsukaima.domain.voice.VoicePhase
@@ -51,6 +55,7 @@ import app.tsukaima.ui.chat.ChatMenu
 import app.tsukaima.ui.chat.ChatUiState
 import app.tsukaima.ui.chat.TranscriptItem
 import app.tsukaima.ui.chat.components.MediaHost
+import app.tsukaima.ui.chat.components.PhoneAccessCard
 import app.tsukaima.ui.chat.components.UserBubble
 import app.tsukaima.ui.components.Chip
 import app.tsukaima.ui.components.IconButton44
@@ -73,8 +78,11 @@ internal fun voiceText(item: ChatItem.AssistantMessage, revealed: Map<String, In
  * In-app voice mode (handoff Screen A): back chevron, model chip and voice language button ([ChatMenu.VoiceLanguage])
  * on top; the [VoiceIndicator] (tap = barge-in or listen again), the voice status line and the conversation since
  * voice mode opened ([VoiceState.startIndex]) in a scrolling column that keeps the newest words in view; Mute, End
- * and Keyboard below. Replies appear as they are spoken. Request cards are the chat's own and are answered only by tapping them. [onModel] opens the model picker;
- * [onKeyboard] leaves for the composer.
+ * and Keyboard below. Replies appear as they are spoken. Request cards are the chat's own and are answered only by tapping them,
+ * with one exception: a phone access request ([phonePrompt]) shows here too, as the compact [PhoneAccessCard] right
+ * above Mute, End and Keyboard, outside the scrolling column and at most 40 % of the window, so its Allow and Deny
+ * ([onPhoneChoice]) and the controls stay in view (D10). [onModel] opens the model picker; [onKeyboard] leaves for the composer. The top bar's controls take 48dp of
+ * room ([minimumInteractiveComponentSize], D4) with the same look.
  */
 @Composable
 fun VoiceScreen(
@@ -84,6 +92,9 @@ fun VoiceScreen(
     onModel: () -> Unit,
     modifier: Modifier = Modifier,
     onKeyboard: () -> Unit = actions.onVoiceKeyboard,
+    /** Phone access: the request Hermes waits on, answered from here with [onPhoneChoice]; null shows no card. */
+    phonePrompt: DevicePrompt? = null,
+    onPhoneChoice: (DeviceChoice) -> Unit = {},
 ) {
     val colors = MaterialTheme.tsukaima
     val items = state.chat.items.drop(voice.startIndex)
@@ -111,16 +122,16 @@ fun VoiceScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            IconButton44(IconName.ExpandMore, "Back to chat", actions.onVoiceClose)
+            IconButton44(IconName.ExpandMore, "Back to chat", actions.onVoiceClose, Modifier.minimumInteractiveComponentSize())
             Spacer(Modifier.weight(1f))
-            Chip(state.model ?: "Model", onClick = onModel, trailing = IconName.ExpandMore, borderless = true)
+            Chip(state.model ?: "Model", onClick = onModel, Modifier.minimumInteractiveComponentSize(), trailing = IconName.ExpandMore, borderless = true)
             Spacer(Modifier.weight(1f))
             val live = voice.live
             if (live != null) {
                 // Passive: the live voice is the server's, there is no language to pick.
                 Chip("Live · ${live.voice}", onClick = null, borderless = true)
             } else {
-                IconButton44(IconName.Translate, "Voice language", onClick = { actions.onMenu(ChatMenu.VoiceLanguage) })
+                IconButton44(IconName.Translate, "Voice language", onClick = { actions.onMenu(ChatMenu.VoiceLanguage) }, modifier = Modifier.minimumInteractiveComponentSize())
             }
         }
         Column(
@@ -164,6 +175,18 @@ fun VoiceScreen(
                 items.forEach { item -> key(item.id) { TranscriptItem(item, state, actions, media, revealed = voice.revealed) } }
                 if (voice.heard.isNotBlank()) UserBubble(voice.heard)
             }
+        }
+        if (phonePrompt != null) {
+            // At most 40 % of the window, so the controls under it keep their room in landscape too.
+            val maxCard = with(LocalDensity.current) { (windowHeight * 0.4f).toDp() }
+            PhoneAccessCard(
+                phonePrompt,
+                onPhoneChoice,
+                Modifier
+                    .padding(start = 20.dp, end = 20.dp, top = 8.dp)
+                    .heightIn(max = maxCard),
+                compact = true,
+            )
         }
         Row(
             modifier = Modifier

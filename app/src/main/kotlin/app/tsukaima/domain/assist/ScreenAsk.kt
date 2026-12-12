@@ -24,6 +24,12 @@ sealed interface ScreenAskState {
 
     /** The picture shows nothing (the app under the sheet does not allow screenshots); it is never sent. */
     data object Unreadable : ScreenAskState
+
+    /**
+     * The screen turned or changed its shape while a picture was there (D9): the picture no longer matches what is
+     * under the sheet, so it was dropped. Nothing is circled or sent until the next long press brings a new picture.
+     */
+    data object Changed : ScreenAskState
 }
 
 /** The frame of the circled part while it is being sent, once it was, or after it failed; null otherwise. */
@@ -32,7 +38,7 @@ val ScreenAskState.circledFrame: Frame?
         is ScreenAskState.Sending -> frame.takeIf { part }
         is ScreenAskState.Sent -> frame.takeIf { part }
         is ScreenAskState.Failed -> frame.takeIf { part }
-        ScreenAskState.None, ScreenAskState.Held, ScreenAskState.Unreadable -> null
+        ScreenAskState.None, ScreenAskState.Held, ScreenAskState.Unreadable, ScreenAskState.Changed -> null
     }
 
 /** What happened to the picture. [attempt] numbers each try; the holder issues them and never reuses one. */
@@ -51,6 +57,9 @@ sealed interface ScreenAskEvent {
 
     /** The sheet closed: the picture is gone. */
     data object Closed : ScreenAskEvent
+
+    /** The window turned or changed its shape so that the picture no longer fits it ([AssistSheetPolicy.screenChanged]). */
+    data object ScreenChanged : ScreenAskEvent
 }
 
 /** What the sheet must do next with the picture. */
@@ -67,7 +76,8 @@ sealed interface ScreenAskEffect {
  * that part; a spoken turn sent without a circle takes the whole screen with it; after that the picture has gone
  * and only a corrected frame sends again. It counts as sent only once Hermes accepted the upload; a failed upload
  * leaves the picture held, so the same frame, another one or a spoken turn sends it again. A blank picture and a
- * closed sheet send nothing.
+ * closed sheet send nothing. A screen that turned (or changed its shape) under a picture drops it (D9): Changed sends
+ * nothing, not even with a spoken turn, until the next long press starts over with a new picture.
  *
  * State machine: ScreenAsk (docs/state-machines.md#screenask)
  *
@@ -86,10 +96,13 @@ sealed interface ScreenAskEffect {
  *     Sent(part, f) --Circled(g, m), g != f--> Sending(part, g, m) [SendPart(g, interruptRunning = true)]
  *     Failed(·) --Circled(g, m), any g--> Sending(part, g, m) [SendPart(g, interruptRunning = true)]
  *     Failed(·) --Spoke(m)--> Sending(whole, m) [AttachWhole]
+ *     Held, Sending(·), Sent(·), Failed(·) --ScreenChanged--> Changed (the holder drops the picture)
  *     any --Closed--> None
  *     Refused: Circled(f) in Sending(part, f) and Sent(part, f); Circled and Spoke in Sending(whole) and Sent(whole);
- *       Spoke in Sending(part) and Sent(part); Circled and Spoke in None and Unreadable; Delivered and
- *       DeliveryFailed with another attempt than Sending's (a stale try), and in every other state.
+ *       Spoke in Sending(part) and Sent(part); Circled and Spoke in None, Unreadable and Changed; Delivered and
+ *       DeliveryFailed with another attempt than Sending's (a stale try), and in every other state (Changed
+ *       included: the try it ended is stale); ScreenChanged in None, Unreadable and Changed (no picture to drop).
+ *     Changed is left by the start entry: the holder's next hold() with the next long press's picture.
  *     Threading: pure; its holder (AssistScreen in assist/AssistActivity.kt) dispatches on the main thread.
  *
  * Circled from Failed interrupts too: the failed try's turn was still submitted, without its picture, and may be
@@ -122,6 +135,10 @@ object ScreenAsk {
         is ScreenAskEvent.DeliveryFailed ->
             if (state is ScreenAskState.Sending && state.attempt == event.attempt) Step(ScreenAskState.Failed(state.part, state.frame)) else Step(state)
         ScreenAskEvent.Closed -> Step(ScreenAskState.None)
+        ScreenAskEvent.ScreenChanged -> when (state) {
+            ScreenAskState.None, ScreenAskState.Unreadable, ScreenAskState.Changed -> Step(state)
+            ScreenAskState.Held, is ScreenAskState.Sending, is ScreenAskState.Sent, is ScreenAskState.Failed -> Step(ScreenAskState.Changed)
+        }
     }
 
     private fun sendPart(event: ScreenAskEvent.Circled, interruptRunning: Boolean): Step<ScreenAskState, ScreenAskEffect> =

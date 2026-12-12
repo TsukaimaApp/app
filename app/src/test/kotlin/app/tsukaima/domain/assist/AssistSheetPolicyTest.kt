@@ -53,4 +53,10 @@ class AssistSheetPolicyTest {
         assertEquals(null, AssistSheetPolicy.sentLabel(ScreenAskState.Failed(part = true, frame = f)))
         assertEquals(null, AssistSheetPolicy.sentLabel(ScreenAskState.Failed(part = false, frame = null)))
     }
+
+    @Test
+    fun noChipAndTheExactLineOnceATurnedScreenDroppedThePicture() {
+        assertEquals(null, AssistSheetPolicy.sentLabel(ScreenAskState.Changed))
+        assertEquals("The screen changed. Long-press again to circle.", AssistSheetPolicy.SCREEN_CHANGED)
+    }
 }
