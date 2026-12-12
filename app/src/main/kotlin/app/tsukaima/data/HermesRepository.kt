@@ -141,7 +141,10 @@ class HermesRepository(
      * a pasted page of the dashboard (`/login`, `/sessions`) is no reverse-proxy sub-path, and the server answers its
      * health route there with an error or the web app's HTML. Only when it answered so (an [ApiException] or
      * [AuthException]; no reply at all is the path's own failure) is the root of the same scheme, host and port
-     * asked, and taken when Hermes answers there; else the path's failure is thrown.
+     * asked, and taken when Hermes answers there; else the path's failure is thrown. "Hermes answers" means a reply
+     * that reads as Hermes's health object (`ok` or `version` set): any other web server at the root that answers its
+     * `/api/health` with a JSON object (an empty `{}`, its own `{"status":"up"}`) decodes to an all-null [HealthDto],
+     * and taking it would save an address that is no Hermes. A sub-path's own health is taken as it comes.
      */
     private suspend fun probeBase(url: String): Pair<String, HealthDto?> {
         val base = ServerUrl.normalize(url) ?: throw IllegalArgumentException("Invalid server URL: '$url'")
@@ -154,6 +157,7 @@ class HermesRepository(
             e
         }
         val rootHealth = try { loginApi(root).health() } catch (e: IOException) { throw failure }
+        if (rootHealth.ok == null && rootHealth.version == null) throw failure
         return root to rootHealth
     }
 
