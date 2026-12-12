@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
@@ -59,6 +60,7 @@ import app.tsukaima.data.files.viewFile
 import app.tsukaima.data.files.viewUrl
 import app.tsukaima.BuildConfig
 import app.tsukaima.data.gateway.CanonicalWire
+import app.tsukaima.data.gateway.Frame
 import app.tsukaima.data.gateway.GatewayClient
 import app.tsukaima.data.gateway.GatewaySession
 import app.tsukaima.data.prefs.CredentialStore
@@ -372,11 +374,20 @@ class AppContainer(context: Context) {
     /** Live → stored session ids as chats bind them; notifications open the chat that asked. */
     val sessionBindings = SessionBindings()
 
+    /**
+     * Turn ends a chat learned only from its resume after a socket loss ([app.tsukaima.ui.chat.ChatBackend.turnEndedWhileAway]):
+     * the gateway never sent them live, so the notifications and the widget hear them with its events ([turnEvents]).
+     */
+    val missedTurnEnds = MutableSharedFlow<Frame.Event>(extraBufferCapacity = 8)
+
+    /** The gateway's live events plus [missedTurnEnds]. */
+    private val turnEvents = merge(gateway.events, missedTurnEnds)
+
     /** Posts and cancels notifications for the five background events; started by the application. */
     val notifications = NotificationHub(
         scope = appScope,
         serverRequests = connection.serverRequests,
-        events = gateway.events,
+        events = turnEvents,
         hermes = connection.hermes,
         answered = answeredRequestIds,
         cronJobs = { repository.cronJobs() },
@@ -392,7 +403,7 @@ class AppContainer(context: Context) {
 
     /** The home-screen widget's content, kept from the gateway's events ([app.tsukaima.widget.StatusWidget]). */
     val widget = app.tsukaima.widget.WidgetUpdater(
-        appContext, appScope, gateway.events, connection.serverRequests, gateway.state, settings,
+        appContext, appScope, turnEvents, connection.serverRequests, gateway.state, settings,
     ).also { updater ->
         updater.start()
         answeredRequestIds.addListener { updater.closeApprovals() }

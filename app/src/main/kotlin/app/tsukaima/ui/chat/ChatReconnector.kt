@@ -19,6 +19,7 @@ import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatReducer
 import app.tsukaima.domain.chat.ChatState
+import app.tsukaima.domain.chat.turnLive
 
 /**
  * Keeps a [ChatViewModel]'s transcript in sync with its live Hermes session: routes live events and server
@@ -34,6 +35,10 @@ import app.tsukaima.domain.chat.ChatState
  * Connected will come to retry it, and on Hermes 1.0 a refusal before the server subscribed this socket
  * (`storage_unavailable` while a busy turn overtakes the attach, `runtime_draining`) would leave a chat that looks
  * usable but gets no events and has every send refused. The chat stays offline meanwhile.
+ *
+ * A turn that ends while the socket is down ends here only: its `message.complete` comes back through the resume
+ * (replayed, or only as `running: false`), never through the gateway's live events that the notifications and the
+ * widget hear. So a run that finds such a turn over passes its end on once ([ChatBackend.turnEndedWhileAway]).
  */
 internal class ChatReconnector(
     private val session: GatewaySession,
@@ -60,10 +65,19 @@ internal class ChatReconnector(
     /** The latest bound resume snapshot's [SessionResumed.lastSequence] (Hermes 1.0); null on the old wire. */
     private var snapshotSeq: Long? = null
 
+    /**
+     * The live id whose turn was live ([turnLive]) when the socket dropped, until a run settles it or its end
+     * arrives live; null otherwise. A later loss before then keeps it (the chat is Offline by then).
+     */
+    private var liveAtLoss: String? = null
+
     private val chat get() = state.value.chat
     private fun setChat(block: (ChatState) -> ChatState) = state.update { it.copy(chat = block(it.chat)) }
 
     fun onEvent(ev: Frame.Event) {
+        // The live end reached every listener of the gateway's events: nothing to pass on for it.
+        val lost = liveAtLoss
+        if (lost != null && ev.type in TURN_ENDS && (ev.sessionId == lost || ev.sessionId == chat.liveSessionId)) liveAtLoss = null
         held?.add(ev) ?: applyEvent(ev)
     }
 
@@ -89,6 +103,7 @@ internal class ChatReconnector(
         job?.cancel()
         job = null
         held = null
+        if (chat.status != AgentStatus.Offline) liveAtLoss = chat.liveSessionId?.takeIf { chat.status.turnLive }
         setChat(ChatReducer::onConnectionLost)
     }
 
@@ -132,6 +147,7 @@ internal class ChatReconnector(
             }
             adoptOpen(r.openRequests + replay.openRequests, r.pendingApproval)
             adoptConnection(r.pendingConnection)
+            reportTurnEnd(if (replay.truncated) emptyList() else replay.events)
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
@@ -154,6 +170,26 @@ internal class ChatReconnector(
                 held = null
                 buffer.forEach(::onEvent)
             }
+        }
+    }
+
+    /**
+     * At the end of a run that bound its resume: a turn live at the loss whose end did not arrive live is over once
+     * the chat no longer shows it live (a replayed end applied, or the snapshot said `running: false`). Its end goes
+     * to [ChatBackend.turnEndedWhileAway]: the last replayed `message.complete` or `error` ([replayed], with its text
+     * and status), else a `message.complete` without a payload for the live id of the loss. Once per loss: a turn
+     * still running goes on to end live.
+     */
+    private fun reportTurnEnd(replayed: List<Frame.Event>) {
+        val live = liveAtLoss ?: return
+        liveAtLoss = null
+        if (chat.status.turnLive) return
+        val end = replayed.lastOrNull { it.type in TURN_ENDS } ?: Frame.Event(MESSAGE_COMPLETE, live, null, JsonObject(emptyMap()))
+        try {
+            backend.turnEndedWhileAway(end)
+        } catch (_: RuntimeException) {
+            // Best effort, like a toast: a backend without the app-wide listeners must not fail the resume, which
+            // would then run again.
         }
     }
 
@@ -301,6 +337,11 @@ internal class ChatReconnector(
 
         /** `notification.show {text, level, kind, key}`: an out-of-band notice (model switch dropped, slow start). */
         const val NOTIFICATION = "notification.show"
+
+        const val MESSAGE_COMPLETE = "message.complete"
+
+        /** Events that end a turn, for the notifications and the widget alike. */
+        val TURN_ENDS = setOf(MESSAGE_COMPLETE, "error")
 
         /** Server requests a chat shows and answers. */
         val ADOPTED = setOf("approval", "clarify") + ServerRequestRouter.SECRET_METHODS

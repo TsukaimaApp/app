@@ -17,6 +17,7 @@ import app.tsukaima.data.gateway.GatewaySession
 import app.tsukaima.data.gateway.RpcException
 import app.tsukaima.data.gateway.RpcTransport
 import app.tsukaima.domain.chat.AgentStatus
+import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -25,7 +26,8 @@ import java.lang.reflect.Proxy
 
 /**
  * [ChatReconnector] on its own: a resume refused while the socket stays up is tried again (bounded) with the chat
- * kept offline, and a reclaim held during a run still starts the next one once that run is over.
+ * kept offline, and a reclaim held during a run still starts the next one once that run is over. A turn live at a
+ * loss that the resume finds over is passed on once ([ChatBackend.turnEndedWhileAway]), unless its end came live.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatReconnectorTest {
@@ -50,21 +52,25 @@ class ChatReconnectorTest {
         override fun respondError(id: String, code: Int, message: String) = true
     }
 
-    /** Everything but the connection, toasts and the request-id sets is unexpected. */
+    /** Everything but the connection, toasts, turn ends passed on and the request-id sets is unexpected. */
     private class Backend(override val transport: RpcTransport) : ChatBackend by unexpected() {
         override val connection = MutableStateFlow(ConnectionState.Connected)
         override val answeredRequestIds = mutableSetOf<String>()
         override val closedRequestIds = RecentIds()
         val toasts = mutableListOf<String>()
+        val turnEnds = mutableListOf<Frame.Event>()
         override fun toast(text: String) {
             toasts += text
         }
+        override fun turnEndedWhileAway(end: Frame.Event) {
+            turnEnds += end
+        }
     }
 
-    private class Harness(scope: TestScope) {
+    private class Harness(scope: TestScope, initial: ChatState = ChatState(liveSessionId = LIVE, storedSessionId = STORED)) {
         val transport = Transport()
         val backend = Backend(transport)
-        val state = MutableStateFlow(ChatUiState(chat = ChatState(liveSessionId = LIVE, storedSessionId = STORED)))
+        val state = MutableStateFlow(ChatUiState(chat = initial))
         val sync = ChatReconnector(GatewaySession(transport), backend, scope.backgroundScope, STORED, { "flair" }, state)
         val chat get() = state.value.chat
 
@@ -73,7 +79,20 @@ class ChatReconnectorTest {
         fun resumeAnswers(vararg answers: Any) {
             transport.answers["session.resume"] = ArrayDeque(answers.toList())
         }
+
+        fun replayAnswers(vararg answers: Any) {
+            transport.answers["session.events.since"] = ArrayDeque(answers.toList())
+        }
     }
+
+    /** A turn streaming its reply when the socket dropped. */
+    private fun streaming() = ChatState(
+        liveSessionId = LIVE,
+        storedSessionId = STORED,
+        lastSeq = 5,
+        status = AgentStatus.Replying,
+        items = listOf(ChatItem.UserMessage("u-1", "say hello"), ChatItem.AssistantMessage("a-5", "Hel", streaming = true, reasoning = null)),
+    )
 
     @Test
     fun aResumeRefusedWhileConnectedKeepsTheChatOfflineAndIsTriedAgain() = runTest {
@@ -150,6 +169,88 @@ class ChatReconnectorTest {
         assertEquals(AgentStatus.Idle, h.chat.status)
     }
 
+    @Test
+    fun aTurnEndReplayedAfterALossIsPassedOnOnceWithItsPayload() = runTest {
+        val h = Harness(this, streaming())
+        h.resumeAnswers(resumed(LIVE, running = true))
+        h.replayAnswers(
+            obj("""{"events":[{"type":"message.complete","session_id":"$LIVE","seq":6,"payload":{"text":"Hello"}}],"latest_seq":6}"""),
+        )
+        h.sync.onLost()
+        h.sync.reconnect()
+        settle()
+        assertEquals(AgentStatus.Idle, h.chat.status)
+        val end = h.backend.turnEnds.single()
+        assertEquals("message.complete", end.type)
+        assertEquals(LIVE, end.sessionId)
+        assertEquals(obj("""{"text":"Hello"}"""), end.payload)
+
+        // A later loss and resume of the idle chat passes nothing on again.
+        h.sync.onLost()
+        h.sync.reconnect()
+        settle()
+        assertEquals(1, h.backend.turnEnds.size)
+        assertTrue(h.backend.toasts.isEmpty())
+    }
+
+    @Test
+    fun aResumeThatOnlySaysTheTurnIsOverPassesOnAnEmptyMessageCompleteForTheLiveIdOfTheLoss() = runTest {
+        val h = Harness(this, streaming())
+        h.resumeAnswers(resumed(LIVE2, running = false))
+        h.sync.onLost()
+        h.sync.onLost() // a second loss before any run keeps what the first one saw
+        h.sync.reconnect()
+        settle()
+        assertEquals(LIVE2, h.chat.liveSessionId)
+        val end = h.backend.turnEnds.single()
+        assertEquals("message.complete", end.type)
+        assertEquals(LIVE, end.sessionId)
+        assertTrue(end.payload.isEmpty())
+    }
+
+    @Test
+    fun aTurnStillRunningAfterTheResumeIsNotPassedOnItsEndComesLive() = runTest {
+        val h = Harness(this, streaming())
+        h.resumeAnswers(resumed(LIVE, running = true))
+        h.sync.onLost()
+        h.sync.reconnect()
+        settle()
+        h.sync.onEvent(Frame.Event("message.complete", LIVE, 6, obj("""{"text":"Hello"}""")))
+        h.sync.onLost()
+        h.resumeAnswers(resumed(LIVE, running = false))
+        h.sync.reconnect()
+        settle()
+        assertEquals(AgentStatus.Idle, h.chat.status)
+        assertTrue(h.backend.turnEnds.isEmpty())
+    }
+
+    @Test
+    fun aLiveTurnEndHeldDuringTheResumeIsNotPassedOn() = runTest {
+        val h = Harness(this, streaming())
+        h.resumeAnswers(resumed(LIVE, running = false))
+        val gate = CompletableDeferred<Unit>()
+        h.transport.gates["session.resume"] = gate
+        h.sync.onLost()
+        h.sync.reconnect()
+        runCurrent()
+        h.sync.onEvent(Frame.Event("message.complete", LIVE, 6, obj("""{"text":"Hello"}""")))
+        gate.complete(Unit)
+        settle()
+        assertEquals(AgentStatus.Idle, h.chat.status)
+        assertTrue(h.backend.turnEnds.isEmpty())
+    }
+
+    @Test
+    fun aLossWhileIdlePassesNothingOn() = runTest {
+        val h = Harness(this)
+        h.resumeAnswers(resumed(LIVE))
+        h.sync.onLost()
+        h.sync.reconnect()
+        settle()
+        assertEquals(AgentStatus.Idle, h.chat.status)
+        assertTrue(h.backend.turnEnds.isEmpty())
+    }
+
     /** Runs every pending step, pauses included: [advanceUntilIdle] ignores the reconnector's background-scope work. */
     private fun TestScope.settle() {
         advanceTimeBy(60_000)
@@ -163,7 +264,8 @@ class ChatReconnectorTest {
 
         fun obj(json: String): JsonObject = Json.parseToJsonElement(json).jsonObject
 
-        fun resumed(live: String) = obj("""{"session_id":"$live","stored_session_id":"$STORED","running":false,"messages":[]}""")
+        fun resumed(live: String, running: Boolean = false) =
+            obj("""{"session_id":"$live","stored_session_id":"$STORED","running":$running,"messages":[]}""")
 
         fun unexpected(): ChatBackend =
             Proxy.newProxyInstance(ChatBackend::class.java.classLoader, arrayOf(ChatBackend::class.java)) { _, m, _ ->

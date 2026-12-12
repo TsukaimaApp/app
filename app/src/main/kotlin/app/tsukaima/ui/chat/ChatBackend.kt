@@ -117,6 +117,14 @@ interface ChatBackend {
     fun decodeToolImage(bytes: ByteArray): ImageBitmap? = decodePreview(bytes)
     fun toast(text: String)
 
+    /**
+     * A turn live when the socket dropped ended while it was down: only the resume brought its [end] back (a replayed
+     * `message.complete` or `error`, or a `message.complete` without a payload when the snapshot only said it is over),
+     * so whoever hears just the live [events] (notifications, the widget) never did. Once per loss, never when the
+     * live end arrived ([ChatReconnector]).
+     */
+    fun turnEndedWhileAway(end: Frame.Event) {}
+
     /** Leaves [text] for the chat of stored session [storedId] to find in its composer when it opens ([takeDraft]). */
     fun putDraft(storedId: String, text: String) {}
 
@@ -244,6 +252,9 @@ class ContainerChatBackend(private val c: AppContainer) : ChatBackend {
     override fun decodePreview(bytes: ByteArray) = ImagePreview.decode(bytes)?.asImageBitmap()
     override fun decodeToolImage(bytes: ByteArray) = ImagePreview.decode(bytes, ImagePreview.MAX_SIDE)?.asImageBitmap()
     override fun toast(text: String) = c.toastState.show(text)
+    override fun turnEndedWhileAway(end: Frame.Event) {
+        c.missedTurnEnds.tryEmit(end)
+    }
     override fun putDraft(storedId: String, text: String) {
         c.drafts[storedId] = text
     }
