@@ -46,11 +46,8 @@ import app.tsukaima.ui.theme.Dimens
 import app.tsukaima.ui.theme.TsukaimaShapes
 import app.tsukaima.ui.theme.TsukaimaType
 import app.tsukaima.ui.theme.tsukaima
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -66,30 +63,13 @@ internal object AudioPlayback {
     var durationMs by mutableLongStateOf(0L)
         private set
 
-    /**
-     * Counts [start] and [stop] calls, all made on the main thread. A start whose prepare finishes after the count
-     * moved on (another card started, or [stop] ran because the chat left the screen) drops its player instead of
-     * sounding over the newer state.
-     */
-    private var generation = 0
-
-    /**
-     * Plays [file] as [forPath] from its start; false when it cannot be played (not audio the phone knows). The
-     * prepare, which reads and probes the whole file, runs on [Dispatchers.IO] so a large clip does not stall the UI.
-     * A start overtaken while it prepared (see [generation]) is not a failure: it releases its player and returns
-     * true. A cancelled caller gets its player released too, and the cancellation rethrown.
-     */
-    suspend fun start(forPath: String, file: File): Boolean {
+    /** Plays [file] as [forPath] from its start; false when it cannot be played (not audio the phone knows). */
+    fun start(forPath: String, file: File): Boolean {
         stop()
-        val mine = generation
         val p = MediaPlayer()
         return try {
             p.setDataSource(file.path)
-            withContext(Dispatchers.IO) { p.prepare() }
-            if (mine != generation) {
-                p.release()
-                return true
-            }
+            p.prepare()
             p.setOnCompletionListener {
                 playing = false
                 runCatching { it.seekTo(0) }
@@ -100,9 +80,6 @@ internal object AudioPlayback {
             durationMs = p.duration.toLong().coerceAtLeast(0)
             playing = true
             true
-        } catch (e: CancellationException) {
-            p.release()
-            throw e
         } catch (e: Exception) { // IOException, IllegalStateException: an unsupported or broken file
             Log.w("Tsukaima", "audio: cannot play", e)
             p.release()
@@ -127,7 +104,6 @@ internal object AudioPlayback {
     }
 
     fun stop() {
-        generation++
         player?.let { p -> runCatching { p.stop() }; p.release() }
         player = null
         path = null
