@@ -2,6 +2,7 @@ package app.tsukaima.ui.cron
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -18,6 +19,7 @@ import kotlinx.serialization.json.contentOrNull
 import app.tsukaima.data.HermesRepository
 import app.tsukaima.data.api.CronJobDto
 import app.tsukaima.data.api.DeliveryTargetDto
+import app.tsukaima.data.api.userMessage
 
 /** The slice of [HermesRepository] the Cron screens need; a seam for tests. Never throws. */
 interface CronSource {
@@ -120,12 +122,25 @@ class CronViewModel(
     /** Emits once after a successful save, so the editor screen can close. */
     val saved: SharedFlow<Unit> = _saved.asSharedFlow()
 
+    /**
+     * The one load in flight. A new load cancels it, so the latest load wins: an older, slower answer (say the
+     * refresh after a pause, overtaken by the one after a delete) can never land on top of a newer list.
+     */
+    private var loadJob: Job? = null
+
+    /**
+     * Counts [startEdit] calls. [save] captures it, and a save that answers after the user has left and opened
+     * another editor neither closes nor resets that newer editor; it only reloads the list (and toasts a failure).
+     */
+    private var editorSession = 0L
+
     init {
         refresh()
     }
 
     fun refresh() {
-        viewModelScope.launch { load() }
+        loadJob?.cancel()
+        loadJob = viewModelScope.launch { load() }
     }
 
     private suspend fun load() {
@@ -152,7 +167,7 @@ class CronViewModel(
         viewModelScope.launch {
             source.trigger(id)
                 .onSuccess { toast("Running $name") }
-                .onFailure { toast("Couldn’t run $name") }
+                .onFailure { toast("Couldn’t run $name" + reason(it)) }
         }
     }
 
@@ -163,10 +178,13 @@ class CronViewModel(
     private fun act(id: String, verb: String, call: suspend () -> Result<Unit>) {
         val name = _state.value.jobs.firstOrNull { it.id == id }?.title ?: id
         viewModelScope.launch {
-            call().onFailure { toast("Couldn’t $verb $name") }
-            load()
+            call().onFailure { toast("Couldn’t $verb $name" + reason(it)) }
+            refresh()
         }
     }
+
+    /** The server's own explanation (a prompt-scan refusal, a bad schedule, "already running") as a toast suffix. */
+    private fun reason(e: Throwable): String = e.userMessage()?.let { ": $it" }.orEmpty()
 
     /** Opens the editor on [job], or on a blank draft when null. */
     fun startEdit(job: CronJobDto?) {
@@ -180,6 +198,7 @@ class CronViewModel(
                 deliver = (job.deliver as? JsonPrimitive)?.contentOrNull ?: LOCAL_TARGET,
             )
         }
+        editorSession++
         _state.update {
             it.copy(editorOpen = true, editing = job, isNew = job == null, saving = false, draft = draft, baseline = draft)
         }
@@ -207,6 +226,7 @@ class CronViewModel(
         if (!s.canSave) return
         val d = s.draft.copy(name = s.draft.name.trim(), prompt = s.draft.prompt.trim(), schedule = s.draft.schedule.trim().replace(Regex("\\s+"), " "))
         val editing = s.editing
+        val session = editorSession
         _state.update { it.copy(saving = true) }
         viewModelScope.launch {
             val result = if (editing == null) {
@@ -223,13 +243,15 @@ class CronViewModel(
             }
             result
                 .onSuccess {
-                    closeEditor()
-                    _saved.tryEmit(Unit)
-                    load()
+                    if (session == editorSession) {
+                        closeEditor()
+                        _saved.tryEmit(Unit)
+                    }
+                    refresh()
                 }
-                .onFailure {
-                    _state.update { it.copy(saving = false) }
-                    toast("Couldn’t save job")
+                .onFailure { e ->
+                    if (session == editorSession) _state.update { it.copy(saving = false) }
+                    toast("Couldn’t save job" + reason(e))
                 }
         }
     }

@@ -1,18 +1,22 @@
 package app.tsukaima.ui.cron
 
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import app.tsukaima.data.api.ApiException
 import app.tsukaima.data.api.CronJobDto
 import app.tsukaima.data.api.CronScheduleDto
 import app.tsukaima.data.api.DeliveryTargetDto
@@ -43,18 +47,30 @@ class CronViewModelTest {
         val calls = mutableListOf<String>()
         var updates: JsonObject? = null
         var failNext = false
+        var failWith: Throwable = IllegalStateException("boom")
         var failJobs = false
+
+        /** Each jobs() call takes the next gate, if any, and answers with what it is completed with. */
+        val jobGates = ArrayDeque<CompletableDeferred<List<CronJobDto>>>()
+
+        /** Each update() call takes the next gate, if any, and waits for it before answering. */
+        val updateGates = ArrayDeque<CompletableDeferred<Unit>>()
 
         private fun <T> res(v: T, call: String): Result<T> {
             calls += call
-            return if (failNext) { failNext = false; Result.failure(IllegalStateException("boom")) } else Result.success(v)
+            return if (failNext) { failNext = false; Result.failure(failWith) } else Result.success(v)
         }
-        override suspend fun jobs(): Result<List<CronJobDto>> =
-            (if (failJobs) Result.failure(IllegalStateException("offline")) else Result.success(jobs)).also { calls += "jobs" }
+        override suspend fun jobs(): Result<List<CronJobDto>> {
+            val gated = jobGates.removeFirstOrNull()?.await()
+            return (if (failJobs) Result.failure(IllegalStateException("offline")) else Result.success(gated ?: jobs)).also { calls += "jobs" }
+        }
         override suspend fun deliveryTargets() = Result.success(targets)
         override suspend fun create(name: String, schedule: String, prompt: String, deliver: String) =
             res(CronJobDto(id = "new"), "create $name|$schedule|$prompt|$deliver")
-        override suspend fun update(id: String, updates: JsonObject) = res(Unit, "update $id").also { this.updates = updates }
+        override suspend fun update(id: String, updates: JsonObject): Result<Unit> {
+            updateGates.removeFirstOrNull()?.await()
+            return res(Unit, "update $id").also { this.updates = updates }
+        }
         override suspend fun pause(id: String) = res(Unit, "pause $id")
         override suspend fun resume(id: String) = res(Unit, "resume $id")
         override suspend fun trigger(id: String) = res(Unit, "trigger $id")
@@ -240,6 +256,130 @@ class CronViewModelTest {
         assertTrue(vm.state.value.editorOpen)
         assertFalse(vm.state.value.saving)
         assertEquals(1, toasts.size)
+    }
+
+    @Test
+    fun failureToastsCarryTheServersDetail() = runTest {
+        val src = FakeSource().apply { jobs = listOf(job("a", "Nightly")) }
+        val vm = vm(src)
+        advanceUntilIdle()
+
+        vm.startEdit(null)
+        vm.updateDraft(name = "X", prompt = "Y")
+        src.failWith = ApiException(400, "HTTP 400: {}", detail = "Prompt blocked by the cron prompt scan")
+        src.failNext = true
+        vm.save()
+        advanceUntilIdle()
+
+        src.failWith = ApiException(409, "HTTP 409: {}", detail = "Job is already running")
+        src.failNext = true
+        vm.runNow("a")
+        advanceUntilIdle()
+
+        src.failWith = ApiException(409, "HTTP 409: {}", detail = "Job has finished")
+        src.failNext = true
+        vm.pause("a")
+        advanceUntilIdle()
+
+        assertEquals(
+            listOf(
+                "Couldn’t save job: Prompt blocked by the cron prompt scan",
+                "Couldn’t run Nightly: Job is already running",
+                "Couldn’t pause Nightly: Job has finished",
+            ),
+            toasts,
+        )
+    }
+
+    @Test
+    fun aStaleSaveNeitherClosesNorResetsANewerEditor() = runTest {
+        val src = FakeSource().apply { jobs = listOf(job("a"), job("b")) }
+        val vm = vm(src)
+        advanceUntilIdle()
+        val savedEvents = mutableListOf<Unit>()
+        backgroundScope.launch { vm.saved.collect { savedEvents += it } }
+
+        val stale = CompletableDeferred<Unit>()
+        val current = CompletableDeferred<Unit>()
+        src.updateGates += stale
+        src.updateGates += current
+        vm.startEdit(src.jobs[0])
+        vm.updateDraft(name = "Renamed")
+        vm.save()
+        runCurrent()
+        // The user backs out while the save is in flight and opens another job, then starts saving that one.
+        vm.closeEditor()
+        vm.startEdit(src.jobs[1])
+        vm.updateDraft(name = "Other")
+        vm.save()
+        runCurrent()
+        assertTrue(vm.state.value.saving)
+
+        src.failNext = true
+        stale.complete(Unit)
+        runCurrent()
+        // The stale save failed: it toasts, but the newer editor's in-flight save stays guarded.
+        assertEquals(1, toasts.size)
+        assertTrue(vm.state.value.saving)
+        assertTrue(vm.state.value.editorOpen)
+        assertEquals("b", vm.state.value.editing?.id)
+        assertTrue(savedEvents.isEmpty())
+
+        current.complete(Unit)
+        advanceUntilIdle()
+        // The newer save answers for its own editor and closes it.
+        assertFalse(vm.state.value.editorOpen)
+        assertEquals(1, savedEvents.size)
+    }
+
+    @Test
+    fun aStaleSuccessfulSaveDoesNotCloseANewerEditor() = runTest {
+        val src = FakeSource().apply { jobs = listOf(job("a"), job("b")) }
+        val vm = vm(src)
+        advanceUntilIdle()
+        val savedEvents = mutableListOf<Unit>()
+        backgroundScope.launch { vm.saved.collect { savedEvents += it } }
+
+        val gate = CompletableDeferred<Unit>()
+        src.updateGates += gate
+        vm.startEdit(src.jobs[0])
+        vm.updateDraft(name = "Renamed")
+        vm.save()
+        runCurrent()
+        vm.closeEditor()
+        vm.startEdit(src.jobs[1])
+        vm.updateDraft(name = "Other")
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertTrue(src.calls.contains("update a"))
+        assertTrue(vm.state.value.editorOpen)
+        assertEquals("b", vm.state.value.editing?.id)
+        assertEquals("Other", vm.state.value.draft.name)
+        assertTrue(savedEvents.isEmpty())
+    }
+
+    @Test
+    fun theLatestLoadWinsOverAnOlderSlowerOne() = runTest {
+        val src = FakeSource()
+        val vm = vm(src)
+        advanceUntilIdle()
+
+        val older = CompletableDeferred<List<CronJobDto>>()
+        val newer = CompletableDeferred<List<CronJobDto>>()
+        src.jobGates += older
+        src.jobGates += newer
+        vm.refresh()
+        runCurrent()
+        vm.refresh()
+        runCurrent()
+
+        newer.complete(listOf(job("new")))
+        advanceUntilIdle()
+        older.complete(listOf(job("old")))
+        advanceUntilIdle()
+        assertEquals(listOf("new"), vm.state.value.jobs.map { it.id })
+        assertFalse(vm.state.value.loading)
     }
 
     @Test
