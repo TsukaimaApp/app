@@ -1,5 +1,6 @@
 package app.tsukaima.data.api
 
+import app.tsukaima.data.prefs.InMemoryCredentialStore
 import app.tsukaima.data.prefs.Settings
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.int
@@ -10,19 +11,22 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
 
 /**
  * Paths, methods, query strings and DTO field names of the HermesApi routes that the Status screen's gateway
  * buttons and the model and workspace pickers use. Local MockWebServer only; the default [Settings] profile
- * keeps `?profile=` off every managed route, so the targets are exact.
+ * keeps `?profile=` off every managed route, so the targets are exact (tests that need a profile set one).
  */
 class HermesApiRoutesTest {
     private lateinit var server: MockWebServer
-    private val settings = Settings()
+    private var settings = Settings()
 
     @Before
     fun setUp() {
@@ -134,5 +138,109 @@ class HermesApiRoutesTest {
         assertEquals("PUT /api/skills/toggle", "${toggle.method} ${toggle.target}")
         assertEquals("""{"name":"airtable","enabled":false}""", toggle.body!!.utf8())
         assertFalse(toggle.target.contains("profile"))
+    }
+
+    @Test
+    fun theStatusPollCarriesTheStoredCredentialAndTheActiveProfileButNeverReLogsIn() {
+        // A 1.0 gateway Webapp answers an unverified caller only its signed-out keys; the stop/restart it waits on
+        // act on the active profile's gateway.
+        val origin = server.url("/").toString().trimEnd('/')
+        val cookie = "hermes_session_at_abc123=s; hermes_webapp_signin_abc123=w"
+        val creds = InMemoryCredentialStore().apply { save("pw", AuthInterceptor.COOKIE_CREDENTIAL + cookie, origin) }
+        settings = Settings(serverUrl = origin, username = "u", profile = "work")
+        val client = OkHttpClient.Builder()
+            .addInterceptor(AuthInterceptor(creds, { settings }) { _, _, _ -> error("no re-login expected") })
+            .build()
+        val api = HermesApi(client, { origin }, { settings })
+
+        json("""{"gateway_state":"running","active_sessions":2}""")
+        assertEquals(2, runBlocking { api.status() }.activeSessions)
+        val status = next()
+        assertEquals("GET /api/status?profile=work", "${status.method} ${status.target}")
+        assertEquals(cookie, status.headers["Cookie"])
+
+        json("""{"detail":"no"}""", code = 401)
+        assertThrows(AuthException::class.java) { runBlocking { api.status() } }
+        assertEquals(2, server.requestCount)
+        next()
+
+        json("""{"ok":true,"version":"1.0.0"}""")
+        runBlocking { api.health() }
+        val health = next()
+        assertEquals("/api/health", health.target)
+        assertNull("the sign-in probe stays unauthenticated", health.headers["Cookie"])
+    }
+
+    @Test
+    fun drawerPagingMovesTheOffsetByTheRankedRowsNotThePinnedBackFill() = runBlocking {
+        // Every page ends with each pinned row that is not on it; counting those would skip as many older chats.
+        fun rows(from: Int, n: Int) = (from until from + n).joinToString(",") { """{"id":"s$it"}""" }
+        val pins = """{"id":"p1","pinned":true},{"id":"p2","pinned":true}"""
+        val pages = CopyOnWriteArrayList<String>()
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                val url = request.url
+                val body = when {
+                    url.queryParameter("source") == "cron" -> """{"sessions":[]}"""
+                    else -> {
+                        pages += "${url.queryParameter("limit")}@${url.queryParameter("offset") ?: 0}"
+                        if (url.queryParameter("offset") == null) """{"sessions":[${rows(0, 100)},$pins]}"""
+                        else """{"sessions":[${rows(100, 30)},$pins]}"""
+                    }
+                }
+                return MockResponse.Builder().code(200).body(body).build()
+            }
+        }
+        val got = api().drawerPage(300)
+        assertEquals(listOf("100@0", "100@100"), pages.toList())
+        assertEquals(132, got.sessions.size)
+        assertTrue(got.sessions.any { it.id == "s100" })
+        assertFalse("the second page's ranked part came back short", got.more)
+    }
+
+    @Test
+    fun toolResultsAlsoReadTheRowsACompactionArchived() = runBlocking {
+        json("""{"session_id":"s1","messages":[]}""")
+        api().toolResults("s1")
+        val r = next()
+        assertEquals("/api/sessions/s1/messages", r.url.encodedPath)
+        assertEquals("true", r.url.queryParameter("include_compacted"))
+    }
+
+    @Test
+    fun runNowWaitsForTheJobPastTheSharedCallTimeout() = runBlocking {
+        // Without the session relay the server answers /trigger only when the job has run.
+        val short = OkHttpClient.Builder().callTimeout(300, TimeUnit.MILLISECONDS).build()
+        val api = HermesApi(short, { server.url("/").toString().trimEnd('/') }, { settings })
+        server.enqueue(MockResponse.Builder().code(200).body("""{"ok":true}""").headersDelay(800, TimeUnit.MILLISECONDS).build())
+        api.triggerCronJob("j1")
+        val r = next()
+        assertEquals("POST /api/cron/jobs/j1/trigger", "${r.method} ${r.target}")
+        assertEquals("{}", r.body!!.utf8())
+    }
+
+    @Test
+    fun runNowRefusalIsAnApiException() {
+        json("""{"detail":"already running"}""", code = 409)
+        val e = assertThrows(ApiException::class.java) { runBlocking { api().triggerCronJob("j1") } }
+        assertEquals(409, e.code)
+    }
+
+    @Test
+    fun speechRoutesAreScopedToTheActiveProfile() = runBlocking {
+        // Each profile has its own STT/TTS providers, voice and keys.
+        settings = Settings(profile = "work")
+        json("""{"ok":true,"transcript":"hi"}""")
+        json("""{"ok":true,"data_url":"data:audio/mpeg;base64,"}""")
+        json("""{"ok":true}""")
+        val api = api()
+        api.transcribe(ByteArray(4))
+        api.speak("hi")
+        api.voiceConfig()
+        for (path in listOf("/api/audio/transcribe", "/api/audio/speak", "/api/audio/voice-config")) {
+            val r = next()
+            assertEquals(path, r.url.encodedPath)
+            assertEquals("work", r.url.queryParameter("profile"))
+        }
     }
 }

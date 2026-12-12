@@ -57,7 +57,18 @@ class HermesApi(
 
     suspend fun health(): HealthDto = get("api/health", HealthDto.serializer(), managed = false, auth = false)
 
-    suspend fun status(): StatusDto = get("api/status", StatusDto.serializer(), managed = false, auth = false)
+    /**
+     * `GET /api/status` for the active profile (`?profile=` when not "default": the gateway Start/Stop/Restart act
+     * on that profile's gateway, so the state they wait on must be its too). A public route, but sent with the
+     * stored credential: a Hermes 1.0 gateway Webapp answers an unverified caller only a signed-out subset (no
+     * platforms, session counts or `gateway_updated_at`). Tagged [NoReLogin], so a 401 never starts a password
+     * re-login. [health] stays unauthenticated for the sign-in form's probe.
+     */
+    suspend fun status(): StatusDto {
+        val request = newRequest("GET", "api/status", null, true, true, emptyArray())
+            .newBuilder().tag(NoReLogin::class.java, NoReLogin()).build()
+        return call(request) { HermesJson.decodeFromString(StatusDto.serializer(), it) }
+    }
 
     suspend fun systemStats(): SystemStatsDto = get("api/system/stats", SystemStatsDto.serializer(), managed = false)
 
@@ -135,17 +146,22 @@ class HermesApi(
     /**
      * The drawer's list with up to [chats] chats, most recently used first (`order=recent`, read in pages of the
      * server's 100-row cap), and the newest cron runs. [DrawerSessions.more]: the last page came back full, so the
-     * server probably has older chats.
+     * server probably has older chats. Every page also carries the server's pinned back-fill (each pinned row not on
+     * that page, after the ranked rows), so the offset moves by the ranked part only, at most the rows asked for:
+     * counting the back-fill would skip as many older chats on each later page.
      */
     suspend fun drawerPage(chats: Int): DrawerSessions = coroutineScope {
         val cron = async { sessions(MAX_SESSIONS, archived = "include", source = "cron") }
         val list = mutableListOf<SessionDto>()
+        var offset = 0
         var more = false
-        while (list.size < chats) {
-            val want = minOf(MAX_SESSIONS, chats - list.size)
-            val page = sessions(want, archived = "include", excludeSources = "cron", offset = list.size, order = "recent")
+        while (offset < chats) {
+            val want = minOf(MAX_SESSIONS, chats - offset)
+            val page = sessions(want, archived = "include", excludeSources = "cron", offset = offset, order = "recent")
             list += page
-            more = page.size >= want
+            val ranked = minOf(page.size, want)
+            offset += ranked
+            more = ranked >= want
             if (!more) break
         }
         DrawerSessions(list.distinctBy { it.id } + cron.await(), more)
@@ -226,14 +242,16 @@ class HermesApi(
     /**
      * The stored results of session [id]'s tool calls, oldest first: `tool_call_id` → the tool message's `content`
      * (`GET /api/sessions/{id}/messages`, the raw stored rows; `session.history` leaves tool results out). Read in
-     * pages of [MESSAGES_PAGE] (the server's cap) up to [MESSAGES_MAX_PAGES]; images are not inlined.
+     * pages of [MESSAGES_PAGE] (the server's cap) up to [MESSAGES_MAX_PAGES]; images are not inlined. With
+     * `include_compacted=true`: a Hermes 1.0 resume shows the rows an in-place compaction archived, so their tool
+     * results must be read too (older servers ignore the key).
      */
     suspend fun toolResults(id: String): List<Pair<String, JsonElement?>> {
         val results = mutableListOf<Pair<String, JsonElement?>>()
         for (page in 0 until MESSAGES_MAX_PAGES) {
             val query: Array<out Pair<String, String?>> = arrayOf(
                 "limit" to MESSAGES_PAGE.toString(), "offset" to (page * MESSAGES_PAGE).toString(),
-                "order" to "oldest", "inline_images" to "false",
+                "order" to "oldest", "inline_images" to "false", "include_compacted" to "true",
             )
             val rows = call(newRequest("GET", "api/sessions", null, true, true, query, arrayOf(id, "messages"))) {
                 HermesJson.parseToJsonElement(it).jsonObject["messages"] as? JsonArray ?: JsonArray(emptyList())
@@ -280,8 +298,21 @@ class HermesApi(
         sendUnit("POST", "api/cron/jobs", id, "resume")
     }
 
+    /**
+     * `POST /api/cron/jobs/{id}/trigger`. Without the session relay (a 1.0 gateway Webapp, an attach-only host) the
+     * server runs the whole job before it answers, so this goes on [cronTriggerClient] (no call timeout) and is
+     * cancellable: the shared 20 s call timeout would report a failure while the job runs on.
+     */
     suspend fun triggerCronJob(id: String) {
-        sendUnit("POST", "api/cron/jobs", id, "trigger")
+        val request = newRequest("POST", "api/cron/jobs", EMPTY_BODY, true, true, emptyArray(), arrayOf(id, "trigger"))
+        val response = cronTriggerClient.newCall(request).await()
+        // `use` first: a cancellation at the dispatcher hop would otherwise discard the response unclosed.
+        response.use { withContext(Dispatchers.IO) { decode(request, it) { } } }
+    }
+
+    /** [client] for [triggerCronJob]: no call timeout, and as long a wait between bytes as the desktop client's 24 h. */
+    private val cronTriggerClient: OkHttpClient by lazy {
+        client.newBuilder().callTimeout(0, TimeUnit.MILLISECONDS).readTimeout(CRON_TRIGGER_TIMEOUT_H, TimeUnit.HOURS).build()
     }
 
     suspend fun deleteCronJob(id: String) {
@@ -510,7 +541,8 @@ class HermesApi(
     /**
      * `POST /api/audio/transcribe`: one recorded utterance ([mime]: `audio/wav`, or `audio/ogg` for Opus), sent as a
      * base64 `data:` URL labelled with [mime]; Hermes relays it to its
-     * configured STT provider (the request carries no language: the server's setting or auto-detection applies).
+     * configured STT provider (the request carries no language: the server's setting or auto-detection applies),
+     * the active profile's (`?profile=`; Hermes 1.0 runs it under that profile's config and keys).
      * 400 (bad payload, provider error, STT not configured) and 413 (over 25 MB) keep the server's `detail` on the
      * [ApiException]. Uses [transcribeClient]: a long utterance on a slow uplink outlasts the shared timeouts.
      */
@@ -520,21 +552,25 @@ class HermesApi(
             put("mime_type", mime)
         }
         // Cancellable (await): closing the mic or leaving voice mode aborts the upload.
-        return audioPost("api/audio/transcribe", body, managed = false, TranscriptionDto.serializer())
+        return audioPost("api/audio/transcribe", body, managed = true, TranscriptionDto.serializer())
     }
 
     /**
      * `POST /api/audio/speak`: [text] synthesised by the server's configured TTS provider, in its voice and language
-     * settings. 400 (no provider configured, provider error) keeps the server's `detail` on the [ApiException].
-     * Cancellable, and on [transcribeClient]: a long sentence on a slow provider outlasts the shared timeouts.
+     * settings, the active profile's (`?profile=`). 400 (no provider configured, provider error) keeps the server's
+     * `detail` on the [ApiException]. Cancellable, and on [transcribeClient]: a long sentence on a slow provider
+     * outlasts the shared timeouts.
      */
     suspend fun speak(text: String): SpeechDto {
         val body = buildJsonObject { put("text", text) }
-        return audioPost("api/audio/speak", body, managed = false, SpeechDto.serializer())
+        return audioPost("api/audio/speak", body, managed = true, SpeechDto.serializer())
     }
 
-    /** `GET /api/audio/voice-config`, the speech-to-text and text-to-speech parts only (see [VoiceConfigDto]). */
-    suspend fun voiceConfig(): VoiceConfigDto = get("api/audio/voice-config", VoiceConfigDto.serializer(), managed = false)
+    /**
+     * `GET /api/audio/voice-config`, the speech-to-text and text-to-speech parts only (see [VoiceConfigDto]).
+     * Profile-scoped like [transcribe] and [speak]: each profile has its own speech providers, voice and keys.
+     */
+    suspend fun voiceConfig(): VoiceConfigDto = get("api/audio/voice-config", VoiceConfigDto.serializer())
 
     /** `GET /api/audio/voice-live/status` (profile-scoped; 404 on a Hermes without the route). */
     suspend fun voiceLiveStatus(): VoiceLiveStatusDto =
@@ -774,6 +810,8 @@ class HermesApi(
         private const val OCTET_STREAM = "application/octet-stream"
         /** Upload plus server-side recognition of up to 30 s of audio. */
         private const val TRANSCRIBE_TIMEOUT_S = 60L
+        /** A cron "Run now" answers when the job ends; the reference desktop client allows it a day. */
+        private const val CRON_TRIGGER_TIMEOUT_H = 24L
 
         /**
          * The filename of a `Content-Disposition` header: RFC 5987 `filename*=UTF-8''…` wins over `filename="…"`
