@@ -41,7 +41,7 @@ class LiveVoiceControllerTest {
         val controller: LiveVoiceController,
         val transport: FakeLiveTransport,
         val chat: MutableStateFlow<ChatState>,
-        /** "send:<prompt>" and "interrupt", in call order. */
+        /** "send:<prompt>" ("send queued:<prompt>" for a queued one) and "interrupt", in call order. */
         val log: MutableList<String>,
         val sends: MutableList<Pair<String, String>>,
         val ended: MutableList<Pair<String, Int>>,
@@ -91,11 +91,14 @@ class LiveVoiceControllerTest {
             scope = scope,
             chat = chat,
             voiceName = "marin",
-            send = { prompt, context ->
-                log += "send:$prompt"
+            send = { prompt, context, queued ->
+                log += if (queued) "send queued:$prompt" else "send:$prompt"
                 sends += prompt to context
-                // As ChatViewModel.sendLive: the spoken turn shows as a user bubble.
-                if (sendResult) chat.update { it.copy(items = it.items + ChatItem.UserMessage("lu${++n}", prompt)) }
+                // As ChatViewModel.sendLive: the spoken turn shows as a user bubble (a queued one, below the turn).
+                if (sendResult) {
+                    val bubble = ChatItem.UserMessage("lu${++n}", prompt, queued = queued)
+                    chat.update { it.copy(items = it.items + bubble) }
+                }
                 sendResult
             },
             interrupt = { log += "interrupt" },
@@ -500,6 +503,31 @@ class LiveVoiceControllerTest {
         assertEquals(listOf("close_requested" to 2), r2.ended)
     }
 
+    @Test fun afterAStopPhraseTheScreenSaysEndingWithTheMicOffUntilTheSessionCloses() = liveTest {
+        // D14: from the stop phrase to session.closed nothing shows the voice listening or speaking.
+        val r = rig()
+        advanceTimeBy(2_000)
+        runCurrent()
+        user(r, "stop")
+        r.transport.speaking.value = true // the voice was still talking
+        advanceTimeBy(LiveVoiceController.UTTERANCE_SETTLE_MS)
+        runCurrent()
+        assertEquals(listOf("session.close"), r.transport.sentTypes)
+        assertTrue("the mic track is off at once", r.transport.muted)
+        assertEquals(VoicePhase.Idle, r.state.phase)
+        assertEquals(true, r.state.live?.ending)
+        assertFalse("muted is the user's toggle, not the ending", r.state.muted)
+        r.controller.setMuted(false) // a tap on the mic button while ending does not open the mic again
+        runCurrent()
+        assertTrue(r.transport.muted)
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals(true, r.state.live?.ending) // the meter tick keeps the flag
+        assertEquals(VoicePhase.Idle, r.state.phase)
+        event(r, LiveEvent.Closed("close_requested", 3.0))
+        assertEquals(LiveInfo("marin", 3, "close_requested"), r.state.live)
+    }
+
     @Test fun aLongerUtteranceIsNotAStop() = liveTest {
         val r = rig()
         user(r, "stop the container")
@@ -717,6 +745,100 @@ class LiveVoiceControllerTest {
         assertEquals(VoicePhase.Approval, r.state.phase)
         assertEquals(listOf(waitingSay), r.says)
         assertEquals(listOf(waitingThink), r.thinks)
+    }
+
+    /** As ChatReducer's pinning: a row the live turn adds goes above the queued bubbles waiting at the bottom. */
+    private fun Rig.addAboveQueued(item: ChatItem, status: AgentStatus) = chat.update { c ->
+        val at = c.items.indexOfFirst { it is ChatItem.UserMessage && it.queued }.takeIf { it >= 0 } ?: c.items.size
+        c.copy(items = c.items.take(at) + item + c.items.drop(at), status = status)
+    }
+
+    /** A delegation that raised an approval card, still waiting for the user's answer. */
+    private fun TestScope.waitingCard(r: Rig) {
+        user(r, "delete the logs")
+        delegate(r, "d1")
+        r.status(AgentStatus.Thinking("hm"))
+        settle()
+        r.add(approval("srq-1"), AgentStatus.Approval)
+        settle()
+        assertEquals(listOf(waitingSay), r.says)
+    }
+
+    @Test fun aDelegationWhileACardWaitsIsQueuedBehindItWithoutInterruptingAndTheVoiceSaysTheCardWaits() = liveTest {
+        // D12: interrupting would throw away the turn the user still has to approve.
+        val r = rig()
+        waitingCard(r)
+        voice(r, "Please answer the card.")
+        user(r, "and what time is it")
+        delegate(r, "d2")
+        assertEquals(listOf("send:delete the logs", "send queued:and what time is it"), r.log)
+        assertEquals("the reminder, once for the queued delegation", listOf(waitingSay, waitingSay), r.says)
+        assertEquals(VoicePhase.Approval, r.state.phase)
+        advanceTimeBy(2_000)
+        runCurrent()
+        assertEquals(listOf(waitingSay, waitingSay), r.says)
+
+        // The user answers; the waiting turn finishes above the queued bubble and ends.
+        r.replace(approval("srq-1", answered = true), AgentStatus.Tool("terminal"))
+        settle()
+        r.addAboveQueued(reply("a1", "Deleted the logs.", streaming = false), AgentStatus.Idle)
+        settle()
+        assertFalse("the waiting turn is not the queued delegation's reply", "Deleted the logs." in r.says)
+        assertFalse("the waiting turn's end does not settle the delegation", noResult in r.thinks)
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+
+        // The queued turn runs next; its reply lands below its bubble and is spoken.
+        r.chat.update { c ->
+            c.copy(
+                items = c.items.map { if (it is ChatItem.UserMessage && it.queued) it.copy(queued = false) else it },
+                status = AgentStatus.Thinking("hm"),
+            )
+        }
+        settle()
+        r.add(reply("a2", "It is noon.", streaming = false), AgentStatus.Idle)
+        settle()
+        assertEquals(listOf(waitingSay, waitingSay, "It is noon."), r.says)
+        assertFalse(noResult in r.thinks)
+        assertEquals(VoicePhase.Listening, r.state.phase)
+        assertFalse("interrupt" in r.log)
+    }
+
+    @Test fun aQueuedDelegationTheWaitingTurnsEndPurgedAsFailedSaysItDidNotReachHermes() = liveTest {
+        val r = rig()
+        waitingCard(r)
+        user(r, "and what time is it")
+        delegate(r, "d2")
+        // A Stop ends the waiting turn and its end purges the queued send: the bubble shows Not sent.
+        r.chat.update { c ->
+            c.copy(
+                items = c.items.map {
+                    if (it is ChatItem.UserMessage && it.queued) it.copy(queued = false, failed = true) else it
+                },
+                status = AgentStatus.Idle,
+            )
+        }
+        settle()
+        assertEquals("Sorry, that request did not reach Hermes.", r.says.last())
+        assertEquals(VoicePhase.Listening, r.state.phase)
+    }
+
+    @Test fun aQuestionTheAppAsksWhileACardWaitsIsQueuedToo() = liveTest {
+        val r = rig()
+        waitingCard(r)
+        assertTrue(r.controller.ask("Look at this part of my screen.", "The user circled part of the screen."))
+        settle()
+        assertEquals(listOf("send:delete the logs", "send queued:Look at this part of my screen."), r.log)
+        assertEquals(listOf(waitingSay, waitingSay), r.says)
+    }
+
+    @Test fun aDelegationWhileATurnRunsWithoutACardStillInterruptsIt() = liveTest {
+        val r = rig()
+        r.status(AgentStatus.Tool("terminal"))
+        settle()
+        user(r, "stop that, list files")
+        delegate(r, "d1")
+        assertEquals(listOf("interrupt"), r.log)
+        assertTrue(r.says.isEmpty())
     }
 
     @Test fun twoApprovalsInOneDelegationAreBothAnnounced() = liveTest {

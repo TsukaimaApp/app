@@ -725,6 +725,26 @@ class VoiceControllerTest {
         assertEquals(listOf("what time is it"), r.sent)
     }
 
+    @Test fun restartListeningIsANoOpForServerRecognitionSoAnUtteranceMidRecordingIsSent() = runTest {
+        val r = rig(input = FakeSpeechInput(usesLanguage = false))
+        // The run is recording an utterance (no Transcribing yet) when the voice language changes.
+        r.controller.restartListening()
+        advanceUntilIdle()
+        assertTrue(r.input.active)
+        assertEquals(1, r.input.listenCount)
+        r.input.emit(SpeechEvent.Final("what time is it"))
+        advanceUntilIdle()
+        assertEquals(listOf("what time is it"), r.sent)
+    }
+
+    @Test fun restartListeningStillRestartsARunOfARecogniserThatUsesTheLanguage() = runTest {
+        val r = rig(input = FakeSpeechInput(usesLanguage = true))
+        r.controller.restartListening()
+        advanceUntilIdle()
+        assertTrue(r.input.active)
+        assertEquals(2, r.input.listenCount)
+    }
+
     @Test fun transcribingIsShownUntilTheFinal() = runTest {
         val r = rig()
         r.input.emit(SpeechEvent.Transcribing)

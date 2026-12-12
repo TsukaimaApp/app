@@ -9,7 +9,8 @@ whatever it recognises as a final utterance, including background speech, so mut
 read aloud sentence by sentence as they stream; fenced code blocks and delivered files are shown, never spoken.
 Tap the orb while it speaks to interrupt and talk. Risky actions still need a tap on Approve: voice never answers
 approvals, questions or password prompts. A phone access request (Hermes asking for health data, the calendar and
-so on) shows as a small card above the voice controls, with the chat card's Allow, Deny and "Allow for…". End
+so on) shows as a small card above the voice controls, with the chat card's Allow, Deny and "Allow for…", and the
+voice says once per request "Hermes needs you to answer something on screen" (live voice too). End
 returns to the chat (the transcript is already in the session); Keyboard returns with the composer focused. Voice closes when the app leaves the screen; rotation keeps it. After
 2 minutes without hearing you it rests at "Tap to speak". Spoken turns reach Hermes flagged as voice turns (its
 voice-chat model and persona apply), and a turn after you interrupted a reply says so.
@@ -43,7 +44,8 @@ With "Live voice (GPT-Live)" on and GPT-Live on your Hermes, the gesture opens a
 sheet shows the running time, "Live voice · billed by the minute" and an End button. The conversation ends when the
 sheet closes (back, a tap outside, a swipe down, another app, the screen lock); it never continues behind a
 notification here. "Continue in Tsukaima" opens the same chat without the live session. If a live session cannot
-start, the sheet uses phone voice.
+start, the sheet uses phone voice. Only one live session runs at a time: opening live voice in the sheet ends a live
+session running in the app (as End would), and opening it in the app ends the sheet's.
 
 ### Read the screen
 
@@ -95,15 +97,20 @@ with the chat’s recent text turns. Whenever it hands a request to Hermes, that
 the open chat (with the last few minutes of the spoken exchange as context, and Hermes asked for speakable prose),
 so the transcript shows the prompt, the tool rows and the reply; the voice says when Hermes is working and
 paraphrases the answer. A request that needs approval or an answer is announced ("Hermes needs you to answer
-something on screen") and answered with a tap, as above. Saying only "stop", "that’s all", "goodbye", "cancel" (or
-a few other English phrases, optionally after "hey Hermes") ends the conversation; so do End and Keyboard.
+something on screen") and answered with a tap, as above. Asking for something else while such a request waits does
+not cancel it: the new request goes in the queue behind it and the voice reminds you to answer the request on
+screen. Saying only "stop", "that’s all", "goodbye", "cancel" (or a few other English phrases, optionally after "hey
+Hermes") ends the conversation: the mic goes off at once and the status line shows "Ending…" until the session has
+closed. End and Keyboard end it too.
 
 GPT-Live is billed per minute of session time, idle time included, on the server’s OpenAI account, so the status
 line always shows the running time ("Listening · 1:24") and the end toast says how long it was ("Live voice ended ·
 1:24"). Unlike phone voice, it keeps going with the screen off or another app in front: a "Live voice with Hermes"
 notification shows the time and has an End button. Leaving the chat ends it; another app taking the audio (a phone
-call) ends it too. If a session can’t start, the app says "Live voice couldn’t start — using phone voice" and opens
-phone voice instead. A session that drops later is not retried: the voice screen shows "Live voice dropped" until
+call) ends it too, also while it is still connecting: the screen then shows "Live voice stopped: another app is using
+audio" and does not switch to phone voice. If a session can’t start for any other reason, the app says "Live voice
+couldn’t start — using phone voice" and opens phone voice instead. A session that drops later is not retried: the
+voice screen shows "Live voice dropped" until
 End or Keyboard. The voice, its persona and the language are the server’s; the language and voice-processing
 settings do not apply. The assistant sheet uses live voice too when this switch is on (see below). Audio is routed to a connected headset, else
 the loudspeaker; headphones help on phones whose echo cancelling is weak.

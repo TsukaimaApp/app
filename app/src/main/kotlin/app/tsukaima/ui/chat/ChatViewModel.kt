@@ -205,7 +205,7 @@ class ChatViewModel(
         sendLive = ::sendLive,
         interrupt = ::interrupt,
         now = now,
-        onTakenOver = ::closeVoice, // another chat opened phone voice: close as ON_STOP does
+        onTakenOver = ::closeVoice, // another chat opened phone or live voice: close as ON_STOP does
     )
 
     /** The Mic tap's status call in flight ([openVoice]). */
@@ -728,10 +728,11 @@ class ChatViewModel(
 
     /**
      * A GPT-Live delegation: sends [prompt] (the user's last words) with [context] (the recent spoken exchange) as a
-     * `voice-live` turn, never queued (the live engine interrupts a running turn first). As [sendText] otherwise: the
-     * user bubble is in and the status Thinking before this returns.
+     * `voice-live` turn. Not queued unless the live engine asks for it with [queued]: it interrupts a running turn
+     * first, but a turn waiting on a request card is not interrupted and the delegation goes behind it (D12). As
+     * [sendText] otherwise: the user bubble is in (and, when not queued, the status Thinking) before this returns.
      */
-    fun sendLive(prompt: String, context: String): Boolean {
+    fun sendLive(prompt: String, context: String, queued: Boolean = false): Boolean {
         val trimmed = prompt.trim()
         if (trimmed.isEmpty()) return false
         if (!_state.value.writable) return false.also { backend.toast("Not connected to Hermes") }
@@ -739,7 +740,10 @@ class ChatViewModel(
             return false.also { backend.toast("Compacting the context, try again in a moment") }
         }
         val live = chat.liveSessionId ?: return false.also { backend.toast("Still connecting to Hermes") }
-        startTurn(live, trimmed, emptyList(), fromComposer = false, surface = VOICE_LIVE, voiceContext = context, screen = takeScreen())
+        startTurn(
+            live, trimmed, emptyList(), fromComposer = false, surface = VOICE_LIVE, voiceContext = context,
+            screen = takeScreen(), liveQueued = queued,
+        )
         return true
     }
 
@@ -751,11 +755,11 @@ class ChatViewModel(
     private fun startTurn(
         live: String, text: String, sent: List<PendingAttachment>, fromComposer: Boolean,
         voice: Boolean = false, interrupted: Boolean = false, surface: String? = null, voiceContext: String? = null,
-        prompt: String? = null, screen: ScreenPicture? = null,
+        prompt: String? = null, screen: ScreenPicture? = null, liveQueued: Boolean = false,
     ) {
         val localId = "u-l${++userCounter}"
         pruneQueuedSends()
-        val queued = mustQueue(voice, surface)
+        val queued = mustQueue(voice, surface, liveQueued)
         _state.update {
             val chat = ChatReducer.onSubmitted(
                 it.chat, text, localId, flair, sent.map(PendingAttachment::name) + listOfNotNull(screen?.let { SCREEN_NAME }),
@@ -903,10 +907,12 @@ class ChatViewModel(
 
     /**
      * A typed send goes behind the running turn (`queued: true`), and behind earlier queued sends still waiting (the
-     * server may be between turns, about to run them): [queuesSends], which the composer shows too. A voice turn (and
-     * a GPT-Live delegation, [surface] `voice-live`) never queues.
+     * server may be between turns, about to run them): [queuesSends], which the composer shows too. A voice turn never
+     * queues; a GPT-Live delegation ([surface] `voice-live`) queues only when the live engine asked ([liveQueued]: a
+     * request card waits, D12).
      */
-    private fun mustQueue(voice: Boolean, surface: String? = null) = !voice && surface != VOICE_LIVE && chat.queuesSends
+    private fun mustQueue(voice: Boolean, surface: String? = null, liveQueued: Boolean = false) =
+        if (surface == VOICE_LIVE) liveQueued else !voice && chat.queuesSends
 
     /** A failed bubble's send: one that never reached Hermes, or a queued one whose turn end purged it. */
     private fun failedSend(localId: String): FailedSend? =

@@ -27,6 +27,12 @@ sealed interface SpeechEvent {
 interface SpeechInput {
     val available: Boolean
 
+    /**
+     * Whether the voice language setting reaches this recogniser (Android's recogniser: true). A server recogniser
+     * sends no language (the server's STT setting decides), so a language change has nothing to restart for (T4).
+     */
+    val usesLanguage: Boolean get() = true
+
     /** One listening run; completes when the recogniser ends. Cancelling the collection releases the mic. */
     fun listen(): Flow<SpeechEvent>
 }

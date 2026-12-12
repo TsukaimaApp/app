@@ -7,6 +7,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -56,7 +57,12 @@ sealed interface VoiceEngine {
  *
  * The phone engine runs one controller per process ([phoneVoice]): opening it here closes another chat's phone voice,
  * and another chat opening its own runs [onTakenOver] here (the VM's `closeVoice`, as leaving the screen does; null:
- * [close]). The live engine claims nothing.
+ * [close]). The live engine runs one session per process the same way through its own owner ([liveVoice], D11): a
+ * live open here closes another chat's live session, and neither engine's open disturbs the other engine's holder.
+ *
+ * While an engine is open, a phone access card ([ChatBackend.devicePrompt]) is announced once per request with the
+ * engines' shared [app.tsukaima.domain.voice.WAITING_SAY] reminder, as soon as the engine can speak (D10): the card
+ * itself shows in the voice UI, so nothing is opened for it.
  */
 internal class ChatVoice(
     private val backend: ChatBackend,
@@ -64,11 +70,12 @@ internal class ChatVoice(
     private val state: MutableStateFlow<ChatUiState>,
     private val send: (text: String, interrupted: Boolean) -> Boolean,
     private val history: StateFlow<ChatHistory>,
-    private val sendLive: (prompt: String, context: String) -> Boolean = { _, _ -> false },
+    private val sendLive: (prompt: String, context: String, queued: Boolean) -> Boolean = { _, _, _ -> false },
     private val interrupt: () -> Unit = {},
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
     private val phoneVoice: PhoneVoiceOwner = PhoneVoiceOwner.Process,
     private val onTakenOver: (() -> Unit)? = null,
+    private val liveVoice: PhoneVoiceOwner = PhoneVoiceOwner.Live,
 ) {
     private var controller: VoiceController? = null
     private var live: LiveSession? = null
@@ -131,6 +138,7 @@ internal class ChatVoice(
         val starting: () -> Unit
         val states: StateFlow<VoiceState>
         val stillOpen: () -> Boolean
+        val remind: () -> Boolean
         var info: LiveInfo? = null
         when (engine) {
             VoiceEngine.Chained -> {
@@ -143,8 +151,11 @@ internal class ChatVoice(
                 starting = { c.start(listen) }
                 states = c.state
                 stillOpen = { controller === c }
+                remind = c::remindToAnswer
             }
             is VoiceEngine.Live -> {
+                // Before the transport exists: another chat's live session closes first (D11).
+                liveVoice.claim(this, onTakenOver ?: { close() })
                 val session = openLive(engine.voice, onLiveStartFailed)
                 live = session
                 starting = start@{
@@ -162,6 +173,7 @@ internal class ChatVoice(
                 }
                 states = session.controller.state
                 stillOpen = { live === session }
+                remind = session.controller::remindToAnswer
                 info = LiveInfo(engine.voice, 0)
             }
         }
@@ -175,7 +187,10 @@ internal class ChatVoice(
             starting()
             if (!stillOpen()) return // the live start failed at once: the fallback has taken over
             show(states.value)
-            mirror = scope.launch { states.collect(show) }
+            mirror = scope.launch {
+                launch { announcePrompts(states, remind) }
+                states.collect(show)
+            }
             return
         }
         // startIndex MAX_VALUE: no transcript at all while waiting (bindResumed may already have put history in).
@@ -192,7 +207,23 @@ internal class ChatVoice(
                 h == ChatHistory.Loaded
             }
             starting() // its state (no error) replaces a failed open's
-            if (stillOpen()) states.collect(show)
+            if (!stillOpen()) return@launch
+            launch { announcePrompts(states, remind) }
+            states.collect(show)
+        }
+    }
+
+    /**
+     * D10 spoken: each phone access request waiting while this engine is open is announced once ([remind], keyed on
+     * the request's id, so a re-emitted card is not said again). A request [remind] refused (the engine was not up
+     * yet: a live session still connecting, a phone engine waiting for the history) is tried again on the engine's
+     * next state, so a card already showing when voice opens is said once the engine is ready. Runs in the mirror,
+     * so closing voice stops it.
+     */
+    private suspend fun announcePrompts(states: StateFlow<VoiceState>, remind: () -> Boolean) {
+        val said = HashSet<String>()
+        combine(backend.devicePrompt, states) { prompt, _ -> prompt?.request?.id }.collect { id ->
+            if (id != null && id !in said && remind()) said += id
         }
     }
 
@@ -215,6 +246,7 @@ internal class ChatVoice(
      */
     private fun onLiveEnded(session: LiveSession, reason: String, seconds: Int, onStartFailed: () -> Unit) {
         stopService(session)
+        if (live === session) liveVoice.release(this) // a dropped session lets go; one closing let go on close()
         val requested = closing === session
         if (requested) closing = null
         if (reason == START_FAILED) return startFailed(session, onStartFailed)
@@ -234,6 +266,7 @@ internal class ChatVoice(
     private fun startFailed(session: LiveSession, onStartFailed: () -> Unit) {
         if (live !== session) return
         live = null
+        liveVoice.release(this)
         mirror?.cancel()
         mirror = null
         state.update { it.copy(voice = null) }
@@ -253,6 +286,7 @@ internal class ChatVoice(
         live = null
         c?.stop()
         if (c != null) phoneVoice.release(this)
+        if (l != null) liveVoice.release(this)
         mirror?.cancel()
         mirror = null
         state.update { it.copy(voice = null) }
@@ -268,7 +302,7 @@ internal class ChatVoice(
      * session's transport down now, after `session.close` went out.
      */
     fun dispose() {
-        close()
+        close() // releases the claims too
         closing?.let { session ->
             closing = null
             session.transport.close()

@@ -16,6 +16,9 @@ import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatState
 
+/** Both engines' reminder that a request card waits for an answer on screen (chat cards, phone access cards: D10). */
+const val WAITING_SAY = "Hermes needs you to answer something on screen."
+
 /**
  * Voice mode's phase machine: listens while the chat could take a message, sends what was said, speaks the reply
  * sentence by sentence while revealing it, and listens again ([VoiceMode.InApp]) or rests ([VoiceMode.Assist]).
@@ -129,6 +132,16 @@ class VoiceController(
         _state.update { it.copy(phase = VoicePhase.Idle, heard = "", transcribing = false) }
     }
 
+    /**
+     * Says [WAITING_SAY] (a phone access card waits on screen, D10) after whatever is queued, in both modes; it opens
+     * nothing ([onApprovalNeeded] is for chat cards). False before [start], when there is no voice to say it yet.
+     */
+    fun remindToAnswer(): Boolean {
+        if (!started) return false
+        enqueue(Utterance(null, WAITING_SAY, 0))
+        return true
+    }
+
     /** Muting releases the mic (phase Muted while it would listen); unmuting listens again. */
     fun setMuted(muted: Boolean) {
         _state.update { it.copy(muted = muted) }
@@ -137,12 +150,14 @@ class VoiceController(
 
     /**
      * Ends the recogniser run in progress and listens again with a fresh one (the voice language changed: the next
-     * run picks it up). No-op when the mic is not open, and while the run is transcribing: the utterance is already
-     * recorded and on its way to server recognition (which ignores the language anyway), so cancelling would throw
-     * it away; it is sent as heard, and the run after it starts with the new language.
+     * run picks it up). No-op when the recogniser does not use the language at all ([SpeechInput.usesLanguage]
+     * false, server recognition: restarting would only throw away an utterance being recorded, T4), when the mic is
+     * not open, and while the run is transcribing (kept for inputs that do use the language): the utterance is
+     * already recorded and on its way to recognition, so cancelling would throw it away; it is sent as heard, and
+     * the run after it starts with the new language.
      */
     fun restartListening() {
-        if (!started || _state.value.transcribing) return
+        if (!input.usesLanguage || !started || _state.value.transcribing) return
         val job = listenJob ?: return
         job.cancel()
         listenJob = null

@@ -37,7 +37,9 @@ data class VoiceLine(val label: String, val tone: StatusTone, val pulsing: Boole
  * running tool, the waiting request); Idle keeps Offline/Stopped red and otherwise invites speech (the mic is closed
  * until a tap, in both modes). [transcribing] (server recognition has the utterance) turns Listening into
  * "Transcribing…". [mode] does not change the mapping; it is kept for the callers' symmetry. A GPT-Live session
- * ([live]) adds its clock to the running phases ("Listening · 1:24", Idle is "Connecting…") and, once ended, names why.
+ * ([live]) adds its clock to the running phases ("Listening · 1:24", Idle is "Connecting…"), says "Ending…" while it
+ * closes after a stop phrase (D14) and, once ended, names why. A lost audio focus has one label whether the session
+ * was still connecting or already up (D13): the ended reason alone cannot tell the two apart.
  */
 @Suppress("UNUSED_PARAMETER")
 fun voiceLine(
@@ -62,12 +64,13 @@ private fun liveLine(phase: VoicePhase, status: AgentStatus, live: LiveInfo): Vo
     live.ended?.let { reason ->
         val label = when (reason) {
             "close_requested", "stop_phrase", "closed" -> "Live voice ended"
-            "audio_focus_lost" -> "Audio taken by another app"
+            "audio_focus_lost" -> "Live voice stopped: another app is using audio"
             "start_failed" -> "Live voice couldn’t start"
             else -> "Live voice dropped"
         }
         return VoiceLine(label, StatusTone.Grey, false)
     }
+    if (live.ending) return VoiceLine("Ending…", StatusTone.Grey, false)
     val clock = liveClock(live.seconds)
     return when (phase) {
         VoicePhase.Listening -> VoiceLine("Listening · $clock", StatusTone.Accent, true)

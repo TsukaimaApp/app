@@ -7,6 +7,7 @@ import app.tsukaima.domain.assertTable
 import app.tsukaima.domain.livevoice.LiveEffect.ArmCloseTimer
 import app.tsukaima.domain.livevoice.LiveEffect.CancelWork
 import app.tsukaima.domain.livevoice.LiveEffect.Connect
+import app.tsukaima.domain.livevoice.LiveEffect.MuteMic
 import app.tsukaima.domain.livevoice.LiveEffect.ReapplyMute
 import app.tsukaima.domain.livevoice.LiveEffect.SendClose
 import app.tsukaima.domain.livevoice.LiveEffect.SendNote
@@ -47,7 +48,7 @@ class LiveSessionTest {
 
     private fun ended(reason: String, seconds: Int) = Ended(reason, seconds)
     private fun teardown(reason: String, seconds: Int) = listOf(Teardown(reason, seconds))
-    private val closeEffects = listOf(CancelWork, SendClose, ArmCloseTimer)
+    private val closeEffects = listOf(MuteMic, CancelWork, SendClose, ArmCloseTimer)
 
     private val up = Up(startedAt = 1_000L)
     private val closingUp = Closing("left_chat", wasUp = true)
@@ -70,19 +71,25 @@ class LiveSessionTest {
         Row(Starting("n"), Started(muted = false), Up(now), listOf(SendNote("n"), StartMeter)),
         Row(Starting(), Started(muted = true), Up(now), listOf(ReapplyMute, StartMeter)),
         Row(Starting("n"), Started(muted = true), Up(now), listOf(SendNote("n"), ReapplyMute, StartMeter)),
-        // Starting --StartFailed, StartTimedOut, ServerClosed, TransportLost or StreamEnded--> Ended(start_failed, 0)
+        // Starting --StartFailed, StartTimedOut, ServerClosed, TransportLost(not audio_focus_lost) or StreamEnded-->
+        //   Ended(start_failed, 0)
         Row(Starting(), StartFailed, ended("start_failed", 0), teardown("start_failed", 0)),
         Row(Starting(), StartTimedOut, ended("start_failed", 0), teardown("start_failed", 0)),
         Row(Starting(), ServerClosed("idle_timeout", 4.0), ended("start_failed", 0), teardown("start_failed", 0)),
-        Row(Starting(), TransportLost("audio_focus_lost"), ended("start_failed", 0), teardown("start_failed", 0)),
+        Row(Starting(), TransportLost("connection_lost"), ended("start_failed", 0), teardown("start_failed", 0)),
         Row(Starting(), StreamEnded, ended("start_failed", 0), teardown("start_failed", 0)),
-        // Starting --Stop(reason)--> Closing(reason, not up) [CancelWork, SendClose, ArmCloseTimer]
+        // Starting --TransportLost(audio_focus_lost)--> Ended(audio_focus_lost, 0): no phone-voice fallback (D13).
+        Row(
+            Starting(), TransportLost("audio_focus_lost"), ended("audio_focus_lost", 0),
+            teardown("audio_focus_lost", 0),
+        ),
+        // Starting --Stop(reason)--> Closing(reason, not up) [MuteMic, CancelWork, SendClose, ArmCloseTimer]
         Row(Starting("n"), Stop("left_chat"), closingNeverUp, closeEffects),
         // Up --Noted(text)--> Up [SendNote(text)]
         Row(up, Noted("n"), up, listOf(SendNote("n"))),
         // Up --StartFailed--> Ended(start_failed, 0) [Teardown(start_failed, 0)]
         Row(up, StartFailed, ended("start_failed", 0), teardown("start_failed", 0)),
-        // Up --Stop(reason)--> Closing(reason, up) [CancelWork, SendClose, ArmCloseTimer]
+        // Up --Stop(reason)--> Closing(reason, up) [MuteMic, CancelWork, SendClose, ArmCloseTimer]
         Row(up, Stop("left_chat"), closingUp, closeEffects),
         // Up --ServerClosed(reason, usage)--> Ended(reason, usage or meter) [Teardown]
         Row(up, ServerClosed("idle_timeout", 84.5), ended("idle_timeout", 85), teardown("idle_timeout", 85)),
@@ -198,6 +205,20 @@ class LiveSessionTest {
         assertEquals(Ended("stop_phrase", meter), next(Closing("stop_phrase", true), TransportLost("connection_lost")).state)
         assertEquals(Ended("stop_phrase", meter), next(Closing("stop_phrase", true), StreamEnded).state)
         assertEquals(Ended("idle_timeout", 12), next(Closing("stop_phrase", true), ServerClosed("idle_timeout", 12.0)).state)
+    }
+
+    @Test fun closingTurnsTheMicOffBeforeSessionCloseGoesOut() {
+        // D14: nothing said after the stop phrase reaches the voice while session.closed is awaited.
+        assertEquals(MuteMic, next(up, Stop("stop_phrase")).effects.first())
+        assertEquals(MuteMic, next(Starting(), Stop("left_chat")).effects.first())
+    }
+
+    @Test fun onlyALostAudioFocusWhileStartingKeepsItsReasonEveryOtherLostStartIsAFailedStart() {
+        // D13: another app has the audio, so the phone-voice fallback that follows start_failed would not help.
+        val lostFocus = next(Starting("n"), TransportLost(LiveSession.AUDIO_FOCUS_LOST))
+        assertEquals(Ended("audio_focus_lost", 0), lostFocus.state)
+        assertEquals(Ended("start_failed", 0), next(Starting("n"), TransportLost(LiveSession.CONNECTION_LOST)).state)
+        assertEquals(Ended("start_failed", 0), next(Starting(), TransportLost("something_else")).state)
     }
 
     @Test fun theSessionCountsAsUpOnlyOnceStartedAndUntilTheEnd() {

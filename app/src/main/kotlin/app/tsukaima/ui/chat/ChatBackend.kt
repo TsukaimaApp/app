@@ -9,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -34,6 +36,7 @@ import app.tsukaima.data.prefs.Settings
 import app.tsukaima.di.AppContainer
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatReducer
+import app.tsukaima.domain.device.DevicePrompt
 import app.tsukaima.domain.livevoice.LiveTransport
 import app.tsukaima.domain.voice.SpeechInput
 import app.tsukaima.domain.voice.SpeechOutput
@@ -198,6 +201,12 @@ interface ChatBackend {
     /** Seconds of the live voice session running now (the chat writes it, the notification shows it). */
     val liveVoiceSeconds: MutableStateFlow<Int> get() = MutableStateFlow(0) // no live path: a write goes nowhere
 
+    /**
+     * The phone access request waiting for the user's answer (`DeviceController`'s card), null when none: open voice
+     * says once per request that it needs an answer on screen (D10). None for backends without phone access.
+     */
+    val devicePrompt: Flow<DevicePrompt?> get() = flowOf(null)
+
     /** A share from another app waiting for its chat ([SharedContent.target]); null when none. */
     val pendingShare: StateFlow<SharedContent?> get() = NoPendingShare
 
@@ -297,6 +306,7 @@ class ContainerChatBackend(private val c: AppContainer) : ChatBackend {
     override val liveVoiceOpen get() = c.liveVoiceOpen
     override val liveVoiceEndRequests get() = c.liveVoiceEndRequests
     override val liveVoiceSeconds get() = c.liveVoiceSeconds
+    override val devicePrompt get() = c.devices.state.map { it.prompt }
     override val pendingShare get() = c.pendingShare
     override fun takeShare(content: SharedContent) = c.pendingShare.compareAndSet(content, null)
     override fun deleteSharedFile(file: SharedFile) {

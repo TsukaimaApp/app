@@ -87,7 +87,7 @@ class LiveVoiceStageTest {
             scope = scope,
             chat = MutableStateFlow(ChatState(items = listOf(ChatItem.UserMessage("u0", "earlier")))),
             voiceName = "marin",
-            send = { _, _ -> true },
+            send = { _, _, _ -> true },
             interrupt = {},
             onEnded = { reason, seconds ->
                 ended += reason to seconds
@@ -198,11 +198,21 @@ class LiveVoiceStageTest {
         assertTrue(t.sent.isEmpty())
     }
 
-    @Test fun aTransportLostWhileStartingIsAFailedStart() = liveTest {
+    @Test fun aConnectionLostWhileStartingIsAFailedStart() = liveTest {
+        val t = FakeLiveTransport().apply { startGate = CompletableDeferred() }
+        val r = rig(t, t)
+        event(r, LiveEvent.Lost("connection_lost"))
+        assertEquals(listOf("start_failed" to 0), r.ended)
+    }
+
+    @Test fun anAudioFocusLostWhileStartingEndsWithThatReasonNotAFailedStart() = liveTest {
+        // D13: the chat must not fall back to phone voice; the screen names the lost audio instead.
         val t = FakeLiveTransport().apply { startGate = CompletableDeferred() }
         val r = rig(t, t)
         event(r, LiveEvent.Lost("audio_focus_lost"))
-        assertEquals(listOf("start_failed" to 0), r.ended)
+        assertEquals(listOf("audio_focus_lost" to 0), r.ended)
+        assertEquals(LiveInfo("marin", 0, "audio_focus_lost"), r.state.live)
+        assertTrue(t.closed)
     }
 
     // ---- the start job and the end -------------------------------------------------------------------

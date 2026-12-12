@@ -50,5 +50,15 @@ class PhoneVoiceOwner {
     companion object {
         /** The process-wide owner every chat's phone voice claims. */
         val Process = PhoneVoiceOwner()
+
+        /**
+         * The process-wide owner every chat's live voice (GPT-Live) claims, apart from [Process]: the same newest-wins
+         * rule for the other engine (D11). Two live sessions at once would each hold the mic and bill their own
+         * minutes, so the assistant sheet's live open ends the in-app one (and the other way round), through the
+         * older chat's usual close: `session.close`, then its service is released once the session has closed.
+         * Known edge, left as is, as for [Process]: an in-app open still waiting for the live probe claims when the
+         * probe answers, so a sheet that opened live voice in between is the one closed.
+         */
+        val Live = PhoneVoiceOwner()
     }
 }

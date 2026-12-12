@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import app.tsukaima.domain.chat.ChatItem
+import app.tsukaima.domain.device.DevicePrompt
 import app.tsukaima.domain.livevoice.FakeLiveTransport
 import app.tsukaima.domain.livevoice.LiveTransport
 import app.tsukaima.domain.voice.FakeSpeechInput
@@ -46,6 +47,7 @@ class ChatVoicePhoneOwnerTest {
         override fun stopLiveService(generation: Long) = true
         override val liveVoiceOpen = MutableStateFlow(false)
         override val liveVoiceSeconds = MutableStateFlow(0)
+        override val devicePrompt = MutableStateFlow<DevicePrompt?>(null)
     }
 
     /** One chat's voice: its own recogniser and state, the shared [output] and [phoneVoice]. */
@@ -55,7 +57,7 @@ class ChatVoicePhoneOwnerTest {
         val state = MutableStateFlow(ChatUiState())
         val voice = ChatVoice(
             backend, scope.backgroundScope, state, { _, _ -> true }, MutableStateFlow(ChatHistory.Loaded),
-            phoneVoice = phoneVoice, onTakenOver = onTakenOver,
+            phoneVoice = phoneVoice, onTakenOver = onTakenOver, liveVoice = PhoneVoiceOwner(),
         )
 
         fun open(engine: VoiceEngine = VoiceEngine.Chained) = voice.open(VoiceMode.InApp, {}, engine = engine)

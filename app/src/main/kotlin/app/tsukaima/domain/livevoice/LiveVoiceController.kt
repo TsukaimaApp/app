@@ -10,6 +10,7 @@ import app.tsukaima.domain.voice.SentenceChunker
 import app.tsukaima.domain.voice.SpeechText
 import app.tsukaima.domain.voice.VoicePhase
 import app.tsukaima.domain.voice.VoiceState
+import app.tsukaima.domain.voice.WAITING_SAY
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -36,11 +37,16 @@ import kotlinx.serialization.json.put
  *
  * One delegation is active at a time; a newer one supersedes it at once (its tail is never spoken). When the chat's
  * turn is live it [interrupt]s it first and submits only once that turn ended (at most [INTERRUPT_SETTLE_MS]); a
- * newer delegation meanwhile replaces the waiting one. Submitted at the cap with the old turn still live, the
- * delegation ignores the next turn end (the old turn's) and settles only on one after it, or after
- * [SUBMIT_SETTLE_GRACE_MS] from that ignored end. The reply is every [ChatItem.AssistantMessage] after the
- * submit's user bubble, in order (a tool-using turn shows several bubbles, often empty ones before its tools), each
- * spoken as it streams.
+ * newer delegation meanwhile replaces the waiting one. A turn waiting on a request card is not interrupted (D12):
+ * the delegation is submitted at once, queued behind it ([send]'s `queued`), and the voice reminds the user to answer
+ * the card on screen. The waiting turn's end is ignored for settling ([awaitingOldEnd]), and the reply is read below
+ * the delegation's own bubble wherever the waiting turn's rows push it. Known edge, left as is: a second delegation
+ * while the card still waits is queued too, and only the newest is followed (the earlier queued turn runs unspoken);
+ * a further card the waiting turn raises lands above the queued bubble and is not announced.
+ * Submitted at the cap with the old turn still live, the delegation ignores the next turn end (the old turn's) and
+ * settles only on one after it, or after [SUBMIT_SETTLE_GRACE_MS] from that ignored end. The reply is every
+ * [ChatItem.AssistantMessage] after the submit's user bubble, in order (a tool-using turn shows several bubbles,
+ * often empty ones before its tools), each spoken as it streams.
  * A spoken stop phrase (judged on the whole user utterance after [UTTERANCE_SETTLE_MS] of quiet, or as a delegation's
  * prompt) ends the session instead.
  *
@@ -58,7 +64,7 @@ class LiveVoiceController(
     private val scope: CoroutineScope,
     private val chat: StateFlow<ChatState>,
     private val voiceName: String,
-    private val send: (prompt: String, context: String) -> Boolean,
+    private val send: (prompt: String, context: String, queued: Boolean) -> Boolean,
     private val interrupt: () -> Unit,
     private val onEnded: (reason: String, seconds: Int) -> Unit,
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
@@ -90,6 +96,12 @@ class LiveVoiceController(
 
     private var delegationId: String? = null
     private var itemsAtSubmit = 0
+
+    /**
+     * The active delegation's user bubble when it was submitted queued (D12): Hermes rows of the waiting turn are
+     * pinned above queued bubbles, so the bubble moves down and [itemsAtSubmit] follows it. Null otherwise.
+     */
+    private var queuedBubble: String? = null
     private var submittedAt = 0L
     private var turnObserved = false
 
@@ -182,9 +194,12 @@ class LiveVoiceController(
      */
     fun stop(reason: String = CLOSE_REQUESTED) = dispatch(LiveInput.Stop(reason))
 
-    /** Mutes or unmutes the mic (track and server event); phase Muted while nothing else shows. */
+    /**
+     * Mutes or unmutes the mic (track and server event); phase Muted while nothing else shows. Ignored once the
+     * session is closing: [LiveEffect.MuteMic] turned the mic off for good (D14).
+     */
     fun setMuted(muted: Boolean) {
-        if (stage is LiveStage.Ended) return
+        if (stage is LiveStage.Ended || stage is LiveStage.Closing) return
         transport.setMicMuted(muted)
         sendMute(muted)
         _state.update { it.copy(muted = muted) }
@@ -337,6 +352,16 @@ class LiveVoiceController(
         return true
     }
 
+    /**
+     * Has the voice say [WAITING_SAY] now, outside any delegation (a phone access card waits on screen, D10). False
+     * unless the session is up: the caller tries again once it is.
+     */
+    fun remindToAnswer(): Boolean {
+        if (stage !is LiveStage.Up) return false
+        speak(null, WAITING_SAY)
+        return true
+    }
+
     /** Standing instructions for the voice, sent now or as soon as the session is up. */
     fun note(text: String) = dispatch(LiveInput.Noted(text))
 
@@ -344,6 +369,14 @@ class LiveVoiceController(
         deferredJob?.cancel() // a delegation still waiting for the interrupted turn is replaced, never submitted
         deferredJob = null
         deferredId = null
+        if (chat.value.status.awaitsUser) {
+            // D12: the running turn waits on a request card; interrupting it would throw the user's pending answer
+            // away. The delegation goes behind it (queued), and the voice says the card needs an answer: the card is
+            // older than the submit, so feed() would not.
+            submit(id, prompt, context, queued = true)
+            if (delegationId == id) speak(id, WAITING_SAY)
+            return
+        }
         if (!chat.value.status.turnLive) return submit(id, prompt, context)
         // The answer spoken must be for what the user asked last: stop the running turn, and submit only once it
         // ended (its final text could land after the new bubble). Submitted at the cap with it still live, its end
@@ -362,13 +395,14 @@ class LiveVoiceController(
         refresh()
     }
 
-    private fun submit(id: String, prompt: String, context: String) {
+    private fun submit(id: String, prompt: String, context: String, queued: Boolean = false) {
         if (stage !is LiveStage.Up) return
         delegationId = id
+        queuedBubble = null
         itemsAtSubmit = Int.MAX_VALUE // nothing is this turn's until send appended its user bubble
         submittedAt = now()
         turnObserved = false
-        // Live only on the cap's path: begin submits at once only when idle, and the wait ends on a turn end.
+        // Live on the cap's path (the wait ends on a turn end) and for a queued submit behind a waiting card.
         awaitingOldEnd = chat.value.status.turnLive
         ownFrom = 0
         lastToolLabel = null
@@ -378,7 +412,7 @@ class LiveVoiceController(
         cursors.clear()
         heard = ""
         _state.update { it.copy(heard = "") }
-        if (!send(prompt, context)) {
+        if (!send(prompt, context, queued)) {
             speak(id, NOT_SENT)
             clearDelegation()
             refresh()
@@ -386,6 +420,7 @@ class LiveVoiceController(
         }
         if (delegationId != id) return // superseded or stopped from inside send
         itemsAtSubmit = chat.value.items.size // send appends the user bubble synchronously: what follows is the turn
+        if (queued) queuedBubble = (chat.value.items.lastOrNull() as? ChatItem.UserMessage)?.id
         tickJob?.cancel()
         tickJob = scope.launch {
             while (true) {
@@ -420,6 +455,11 @@ class LiveVoiceController(
         val id = delegationId ?: return
         if (stage is LiveStage.Ended || rebuilding) return
         val c = chat.value
+        queuedBubble?.let { bubble ->
+            // A queued bubble sits below the waiting turn's rows, which push it down: its turn is what follows it.
+            val at = c.items.indexOfFirst { it.id == bubble }
+            if (at >= 0) itemsAtSubmit = at + 1
+        }
         val status = c.status
         if (status == AgentStatus.Offline) return waitOffline(id, c)
         offlineSince?.let { since ->
@@ -563,6 +603,7 @@ class LiveVoiceController(
 
     private fun clearDelegation() {
         delegationId = null
+        queuedBubble = null
         awaitingOldEnd = false
         offlineSince = null
         resumedAt = null
@@ -651,6 +692,7 @@ class LiveVoiceController(
                 sendMute(true)
             }
             LiveEffect.StartMeter -> (stage as? LiveStage.Up)?.let { startMeter(it.startedAt) }
+            LiveEffect.MuteMic -> transport.setMicMuted(true)
             LiveEffect.CancelWork -> {
                 startJob?.cancel()
                 clearDelegation()
@@ -670,6 +712,7 @@ class LiveVoiceController(
     /** [LiveEffect.Teardown]: [stage] is already Ended, so a stop or start from [onEnded] is refused. */
     private fun teardown(reason: String, seconds: Int) {
         delegationId = null
+        queuedBubble = null
         deferredId = null
         listOf(startJob, eventsJob, speakingJob, chatJob, meterJob, tickJob, utteranceJob, closeJob, deferredJob)
             .forEach { it?.cancel() }
@@ -680,10 +723,19 @@ class LiveVoiceController(
         onEnded(reason, seconds)
     }
 
+    /**
+     * Publishes the phase for the [stage] and the chat. A session closing after it came up (a stop phrase; a close by
+     * the user hides the screen anyway) rests in Idle with [LiveInfo.ending]: the line says "Ending…" and nothing
+     * shows it listening or speaking while `session.closed` is awaited (D14).
+     */
     private fun refresh() {
+        val ending = (stage as? LiveStage.Closing)?.wasUp == true
+        if (_state.value.live?.let { it.ending != ending } == true) {
+            _state.update { it.copy(live = it.live?.copy(ending = ending)) }
+        }
         val s = _state.value
         val phase = when {
-            !stage.isUp -> VoicePhase.Idle
+            !stage.isUp || ending -> VoicePhase.Idle
             chat.value.status.awaitsUser -> VoicePhase.Approval
             transport.speaking.value -> VoicePhase.Speaking
             delegationId != null || deferredId != null -> VoicePhase.Thinking
@@ -727,7 +779,6 @@ class LiveVoiceController(
         private const val SUBMIT_FAILED = "Sorry, that request did not reach Hermes."
         private const val CONNECTION_DROPPED = "Sorry, I lost the connection to Hermes before the answer was done."
         private const val EMPTY_PROMPT = "Sorry, I did not catch that."
-        private const val WAITING_SAY = "Hermes needs you to answer something on screen."
         private const val WAITING_THINK = "Hermes is waiting for the user to answer a request in the app."
         private const val NO_RESULT = "Hermes finished that request without a spoken result."
         /** The local id of a question the app started ([ask]); never on the wire. */

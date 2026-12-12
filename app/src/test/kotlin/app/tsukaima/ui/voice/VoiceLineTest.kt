@@ -43,7 +43,17 @@ class VoiceLineTest {
             assertEquals(VoiceLine("Live voice ended", StatusTone.Grey, false), ended(it))
         }
         listOf("connection_lost", "whatever").forEach { assertEquals("Live voice dropped", ended(it).label) }
-        assertEquals("Audio taken by another app", ended("audio_focus_lost").label)
+        assertEquals("Live voice stopped: another app is using audio", ended("audio_focus_lost").label)
         assertEquals("Live voice couldn’t start", ended("start_failed").label)
+    }
+
+    @Test fun liveEndingIsAGreyStillEndingWhateverThePhase() {
+        // D14: after a stop phrase the line says Ending… until session.closed, never Listening or Speaking.
+        VoicePhase.entries.forEach { phase ->
+            assertEquals(
+                VoiceLine("Ending…", StatusTone.Grey, false),
+                voiceLine(phase, AgentStatus.Idle, VoiceMode.InApp, live = LiveInfo("marin", 64, ending = true)),
+            )
+        }
     }
 }

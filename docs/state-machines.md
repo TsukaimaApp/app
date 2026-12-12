@@ -244,8 +244,14 @@ One live voice session, from the controller's construction to its single end.
 - States: `Idle(note)`, `Starting(note)`, `Up(startedAt)`, `Closing(reason, wasUp)`, `Ended(reason, seconds)`.
   Inputs: `Launched(history)`, `Noted(text)`, `Started(muted)`, `StartFailed`, `StartTimedOut`, `Stop(reason)`,
   `CloseUnsent`, `CloseTimedOut`, `ServerClosed(reason, usage)`, `TransportLost(reason)`, `StreamEnded`. Effects:
-  `Connect(history)`, `SendNote(text)`, `ReapplyMute`, `StartMeter`, `CancelWork`, `SendClose`, `ArmCloseTimer`,
-  `Teardown(reason, seconds)`.
+  `Connect(history)`, `SendNote(text)`, `ReapplyMute`, `StartMeter`, `MuteMic`, `CancelWork`, `SendClose`,
+  `ArmCloseTimer`, `Teardown(reason, seconds)`.
+- A start that fails, times out, is closed by the server or loses its stream ends `start_failed` (the chat falls back
+  to phone voice). A transport that lost the audio focus while starting ends `audio_focus_lost` instead: another app
+  has the audio, so there is no fallback, and the screen rests on "Live voice stopped: another app is using audio"
+  (D13). Every stop that closes (`Starting` or `Up` to `Closing`) runs `MuteMic` first: the mic track goes off at
+  once and `setMuted` is ignored until the end. A session closing after it came up publishes `LiveInfo.ending`, phase
+  Idle, and the line says "Ending…" until `session.closed` or the close timeout (D14).
 - Seconds: `next` takes the meter's shown seconds. An end after the session came up reports the meter, one that
   never came up 0; the server's `usage.seconds` wins when finite (rounded, at least 0).
 - `LiveEvent.Lost(reason)` is emitted only by transports (`WebRtcLiveTransport`'s `lost()`); the server's
@@ -257,6 +263,10 @@ One live voice session, from the controller's construction to its single end.
 - A delegation submitted at the `INTERRUPT_SETTLE_MS` cap with the old turn still live ignores the next turn end
   (`awaitingOldEnd`) and settles on its own turn's end, or `SUBMIT_SETTLE_GRACE_MS` after the ignored one (sm-w14,
   sm-b20); known residual: text the old turn emits after the new bubble is still spoken.
+- A delegation while the turn waits on a request card (`awaitsUser`) does not interrupt it (D12): it is submitted at
+  once as a queued `voice-live` turn (`ChatViewModel.sendLive(queued = true)`), the voice says `WAITING_SAY`, the
+  waiting turn's end is ignored through `awaitingOldEnd`, and the reply is read below the queued bubble wherever the
+  waiting turn's rows push it.
 - Threading: runs in the controller's scope, single-threaded; fields unguarded.
 - Tests: `LiveSessionTest`, `LiveVoiceStageTest`, `LiveVoiceLifecycleBaselineTest`, `LiveVoiceControllerTest`.
 

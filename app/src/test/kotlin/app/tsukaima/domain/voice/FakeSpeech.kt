@@ -10,9 +10,12 @@ import kotlinx.coroutines.flow.receiveAsFlow
 /**
  * A scripted recogniser. Each [listen] run reads its own channel: the test [emit]s events into the current run and
  * [endRun] completes it; the controller cancelling its collection also ends it. [listenCount] counts runs started,
- * [active] says whether a run is being collected right now.
+ * [active] says whether a run is being collected right now. [usesLanguage] false acts as server recognition.
  */
-internal class FakeSpeechInput(override val available: Boolean = true) : SpeechInput {
+internal class FakeSpeechInput(
+    override val available: Boolean = true,
+    override val usesLanguage: Boolean = true,
+) : SpeechInput {
     var listenCount = 0
         private set
     var active = false

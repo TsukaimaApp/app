@@ -45,6 +45,9 @@ class ServerSpeechInput(
     encoder: AudioEncoder = OpusEncoder(context.cacheDir),
 ) : SpeechInput {
     override val available: Boolean = true
+
+    /** The request carries no language: a voice language change does not restart a run (T4). */
+    override val usesLanguage: Boolean = false
     private val uploader = Uploader(encoder, transcribe)
 
     @SuppressLint("MissingPermission") // granted before voice mode opens; a refusal fails initialisation below

@@ -35,9 +35,10 @@ data class VoiceState(
 
 /**
  * A GPT-Live session as the voice screen shows it: the server [voice] name, [seconds] since `session.started` (the
- * billing meter), and why it [ended] (null while it runs).
+ * billing meter), and why it [ended] (null while it runs). [ending]: the session came up and is closing (a stop
+ * phrase was heard), the mic is already off; the line says "Ending…" until it [ended] (D14).
  */
-data class LiveInfo(val voice: String, val seconds: Int, val ended: String? = null)
+data class LiveInfo(val voice: String, val seconds: Int, val ended: String? = null, val ending: Boolean = false)
 
 /**
  * The phase for the voice indicator. [listening] means listen-eligible (voice started and the chat could take a new

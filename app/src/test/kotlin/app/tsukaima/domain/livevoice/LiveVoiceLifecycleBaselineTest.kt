@@ -81,7 +81,7 @@ class LiveVoiceLifecycleBaselineTest {
             scope = scope,
             chat = chat,
             voiceName = "marin",
-            send = { _, _ -> true },
+            send = { _, _, _ -> true },
             interrupt = {},
             onEnded = { reason, seconds -> ended += reason to seconds },
             now = { testScheduler.currentTime },

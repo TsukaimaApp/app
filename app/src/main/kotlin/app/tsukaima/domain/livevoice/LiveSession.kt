@@ -77,6 +77,12 @@ sealed interface LiveEffect {
     /** Clear the Connecting caption and count whole seconds from [LiveStage.Up.startedAt]. */
     data object StartMeter : LiveEffect
 
+    /**
+     * Mute the mic track locally (no server event): the session is ending, so nothing said now may reach the voice,
+     * and the screen shows "Ending…" with the mic off until it has closed (D14).
+     */
+    data object MuteMic : LiveEffect
+
     /** Cancel the start job, the active and the deferred delegation, and the stop-phrase judgement. */
     data object CancelWork : LiveEffect
 
@@ -93,11 +99,14 @@ sealed interface LiveEffect {
 /**
  * A live session starts once, comes up on `session.started`, closes on a stop by sending `session.close` and waiting
  * for `session.closed`, and ends exactly once. A start that fails, times out or loses its transport before
- * `session.started` ends `start_failed` with 0 seconds. Once up, the server's `session.closed` ends it with the
- * server's reason, and a lost transport or a stream that just stops ends it as lost. While closing, only the server's
- * `session.closed` brings its own reason and usage; a refused close, the close timeout, a lost transport or a stream
- * end all end it with the stop's reason (sm-b23). A mute tapped before `session.started` is applied again once the
- * session is up, since neither the mic track nor the channel existed when it was tapped (sm-b22).
+ * `session.started` ends `start_failed` with 0 seconds, except a transport that lost the audio focus: that ends
+ * `audio_focus_lost` (another app has the audio, so falling back to phone voice would not help either, D13).
+ * Closing mutes the mic track at once, before `session.close` goes out (D14). Once up, the server's `session.closed`
+ * ends it with the server's reason, and a lost transport or a stream that just stops ends it as lost. While closing,
+ * only the server's `session.closed` brings its own reason and usage; a refused close, the close timeout, a lost
+ * transport or a stream end all end it with the stop's reason (sm-b23). A mute tapped before `session.started` is
+ * applied again once the session is up, since neither the mic track nor the channel existed when it was tapped
+ * (sm-b22).
  *
  * Seconds: [next] takes `meter`, the seconds the controller's meter shows now, and is otherwise pure. An end after
  * the session came up reports the meter; one that never came up reports 0. The server's `usage.seconds` wins when it
@@ -110,12 +119,13 @@ sealed interface LiveEffect {
  *     Idle --Stop(reason)--> Ended(reason, 0) [Teardown(reason, 0)]
  *     Starting --Noted(text)--> Starting(text)
  *     Starting(note) --Started(muted)--> Up(now) [SendNote(note) if note, ReapplyMute if muted, StartMeter]
- *     Starting --StartFailed, StartTimedOut, ServerClosed, TransportLost or StreamEnded--> Ended(start_failed, 0)
- *       [Teardown(start_failed, 0)]
- *     Starting --Stop(reason)--> Closing(reason, not up) [CancelWork, SendClose, ArmCloseTimer]
+ *     Starting --StartFailed, StartTimedOut, ServerClosed, TransportLost(not audio_focus_lost) or StreamEnded-->
+ *       Ended(start_failed, 0) [Teardown(start_failed, 0)]
+ *     Starting --TransportLost(audio_focus_lost)--> Ended(audio_focus_lost, 0) [Teardown(audio_focus_lost, 0)]
+ *     Starting --Stop(reason)--> Closing(reason, not up) [MuteMic, CancelWork, SendClose, ArmCloseTimer]
  *     Up --Noted(text)--> Up [SendNote(text)]
  *     Up --StartFailed--> Ended(start_failed, 0) [Teardown(start_failed, 0)]
- *     Up --Stop(reason)--> Closing(reason, up) [CancelWork, SendClose, ArmCloseTimer]
+ *     Up --Stop(reason)--> Closing(reason, up) [MuteMic, CancelWork, SendClose, ArmCloseTimer]
  *     Up --ServerClosed(reason, usage)--> Ended(reason, usage or meter) [Teardown]
  *     Up --TransportLost(reason)--> Ended(reason, meter) [Teardown]
  *     Up --StreamEnded--> Ended(`connection_lost`, meter) [Teardown]
@@ -149,8 +159,10 @@ object LiveSession {
                     LiveEffect.StartMeter,
                 ),
             )
-            LiveInput.StartFailed, LiveInput.StartTimedOut, is LiveInput.ServerClosed, is LiveInput.TransportLost,
-            LiveInput.StreamEnded -> end(START_FAILED, 0)
+            is LiveInput.TransportLost ->
+                end(if (input.reason == AUDIO_FOCUS_LOST) AUDIO_FOCUS_LOST else START_FAILED, 0)
+            LiveInput.StartFailed, LiveInput.StartTimedOut, is LiveInput.ServerClosed, LiveInput.StreamEnded ->
+                end(START_FAILED, 0)
             is LiveInput.Stop -> close(input.reason, wasUp = false)
             else -> Step(state)
         }
@@ -180,7 +192,7 @@ object LiveSession {
 
     private fun close(reason: String, wasUp: Boolean): Step<LiveStage, LiveEffect> = Step(
         LiveStage.Closing(reason, wasUp),
-        listOf(LiveEffect.CancelWork, LiveEffect.SendClose, LiveEffect.ArmCloseTimer),
+        listOf(LiveEffect.MuteMic, LiveEffect.CancelWork, LiveEffect.SendClose, LiveEffect.ArmCloseTimer),
     )
 
     /** The server's `usage.seconds`: rounded and at least 0 when finite, else null (the meter counts instead). */
@@ -188,4 +200,7 @@ object LiveSession {
 
     const val START_FAILED = "start_failed"
     const val CONNECTION_LOST = "connection_lost"
+
+    /** [LiveEvent.Lost]'s reason when another app or a call took the audio focus. */
+    const val AUDIO_FOCUS_LOST = "audio_focus_lost"
 }

@@ -400,6 +400,26 @@ class ChatViewModelLiveVoiceTest {
     }
 
     @Test
+    fun sendLiveQueuesOnlyWhenTheLiveEngineAsks() = liveTest {
+        // D12: a delegation while a request card waits goes behind the waiting turn instead of interrupting it.
+        val b = backend()
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.sendText("first")
+        advanceUntilIdle()
+        b.events.emit(ev("message.start", 1))
+        advanceUntilIdle()
+
+        assertTrue(vm.sendLive("what time is it", "user: what time is it", queued = true))
+        assertTrue((vm.state.value.chat.items.last() as ChatItem.UserMessage).queued)
+        advanceUntilIdle()
+        val params = b.transport.last("prompt.submit")
+        assertEquals("what time is it", params["text"]?.jsonPrimitive?.content)
+        assertEquals("voice-live", params["surface"]?.jsonPrimitive?.content)
+        assertEquals("true", params["queued"]?.jsonPrimitive?.content)
+    }
+
+    @Test
     fun liveStartFailureFallsBackToChainedWithToast() = liveTest {
         val b = backend()
         b.status = gptLive()
@@ -415,6 +435,35 @@ class ChatViewModelLiveVoiceTest {
         assertTrue(b.liveTransports.single().closed)
         assertNull(vm.state.value.voice?.live)
         assertEquals(VoicePhase.Listening, vm.state.value.voice?.phase)
+    }
+
+    @Test
+    fun anAudioFocusLostWhileConnectingEndsVoiceWithoutFallingBackToPhoneVoice() = liveTest {
+        // D13: another app has the audio, so phone voice would not get it either.
+        val b = backend()
+        b.status = gptLive()
+        b.nextTransport.startGate = CompletableDeferred() // still connecting
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.openVoice()
+        runCurrent()
+        val t = b.liveTransports.single()
+        t.emit(LiveEvent.Lost("audio_focus_lost"))
+        runCurrent()
+
+        assertEquals("no phone engine opened", 0, b.speechInputs)
+        assertEquals(listOf("Live voice ended · another app took the audio"), b.toasts)
+        assertEquals("the service is released", listOf("start", "stop"), b.service)
+        assertFalse(b.liveVoiceOpen.value)
+        assertTrue(t.closed)
+        val v = vm.state.value.voice
+        assertNotNull("the screen rests on the reason line", v)
+        assertEquals("audio_focus_lost", v?.live?.ended)
+        assertEquals(VoicePhase.Idle, v?.phase)
+        vm.closeVoice()
+        runCurrent()
+        assertNull(vm.state.value.voice)
+        assertEquals(0, b.speechInputs)
     }
 
     @Test
