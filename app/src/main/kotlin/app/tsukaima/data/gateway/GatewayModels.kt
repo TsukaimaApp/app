@@ -37,6 +37,8 @@ data class TranscriptMessage(
  * One row of `process.list`: a command the agent started in the background (`terminal` with `background: true`).
  * [id] is the process id `process.kill` takes (`proc_…`; the wire calls it `session_id`). [status] is `running` or
  * `exited`; an exited process stays listed for a while with its [exitCode]. [outputTail] is the end of its output.
+ * How old it is comes as [uptimeSeconds] on the legacy gateway and as [startedEpoch] (epoch seconds) on Hermes 1.0,
+ * whose rows carry no `uptime_seconds`.
  */
 @Serializable
 data class ProcessEntry(
@@ -44,6 +46,7 @@ data class ProcessEntry(
     val command: String = "",
     val status: String = "running",
     @SerialName("uptime_seconds") val uptimeSeconds: Long? = null,
+    @SerialName("started_epoch") val startedEpoch: Double? = null,
     @SerialName("output_tail") val outputTail: String? = null,
     @SerialName("exit_code") val exitCode: Int? = null,
     @SerialName("completion_reason") val completionReason: String? = null,

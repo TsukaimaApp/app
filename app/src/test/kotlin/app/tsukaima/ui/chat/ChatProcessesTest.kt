@@ -3,6 +3,7 @@ package app.tsukaima.ui.chat
 import app.tsukaima.data.api.HermesJson
 import app.tsukaima.data.gateway.Frame
 import app.tsukaima.data.gateway.GatewaySession
+import app.tsukaima.data.gateway.ProcessList
 import app.tsukaima.data.gateway.RpcException
 import app.tsukaima.data.gateway.RpcTransport
 import app.tsukaima.domain.chat.AgentStatus
@@ -239,5 +240,22 @@ class ChatProcessesTest {
         runCurrent()
         assertTrue(h.rows.isEmpty())
         assertEquals(1, h.transport.count("process.list"))
+    }
+
+    @Test
+    fun aHermes10RowWithOnlyStartedEpochGetsItsStartAndAgeOrder() {
+        // Hermes 1.0's process.list rows carry started_epoch (epoch seconds) and no uptime_seconds.
+        val list = HermesJson.decodeFromJsonElement(
+            ProcessList.serializer(),
+            obj(
+                """{"processes":[
+                {"session_id":"young","command":"sleep 9","status":"running","started_epoch":1799999990.5,"exited_at":null},
+                {"session_id":"old","command":"sleep 300","status":"running","started_epoch":1799999900.0}]}""",
+            ),
+        )
+        val rows = ChatProcesses.rows(list.processes, now = 1_800_000_000_000L)
+        assertEquals(listOf("old", "young"), rows.map { it.id })
+        assertEquals(1_799_999_900_000L, rows[0].since)
+        assertEquals(1_799_999_990_500L, rows[1].since)
     }
 }

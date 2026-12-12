@@ -139,7 +139,7 @@ internal class ChatProcesses(
         /**
          * `process.list` rows as the sheet's, read at [now]: running ones first, each group oldest first. A row
          * keeps the output the phone already has for it when that is longer than the server's tail, and its
-         * "stopping" mark.
+         * "stopping" mark. Its start is `uptime_seconds` before [now], else Hermes 1.0's `started_epoch`.
          */
         fun rows(entries: List<ProcessEntry>, now: Long, shown: List<ProcessRow> = emptyList()): List<ProcessRow> {
             val before = shown.associateBy { it.id }
@@ -150,7 +150,7 @@ internal class ChatProcesses(
                     id = e.id,
                     command = e.command,
                     running = e.status == RUNNING,
-                    since = e.uptimeSeconds?.let { now - it * 1000 },
+                    since = e.uptimeSeconds?.let { now - it * 1000 } ?: e.startedEpoch?.let { (it * 1000).toLong() },
                     tail = if (old != null && old.tail.length > tail.length && old.tail.endsWith(tail)) old.tail else tail,
                     exitCode = e.exitCode,
                     stopping = old?.stopping == true && e.status == RUNNING,

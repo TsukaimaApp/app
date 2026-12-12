@@ -181,8 +181,12 @@ internal class Uploader(
         const val UNREACHABLE = "Couldn’t reach Hermes to transcribe"
         const val REFUSED = "Hermes couldn’t transcribe that"
 
-        /** A 4xx `detail` with one of these means the server has no usable STT: retrying would not help. */
-        val FATAL_HINTS = listOf("not available", "disabled")
+        /**
+         * A 4xx `detail` with one of these means the server has no usable STT: retrying would not help. Hermes 1.0
+         * says so as "No STT provider available. …" and "No installed local STT backend is available.", which the
+         * older "not available" does not match.
+         */
+        val FATAL_HINTS = listOf("not available", "disabled", "no stt provider", "no installed local stt")
     }
 }
 

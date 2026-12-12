@@ -258,7 +258,9 @@ internal class ChatMedia(
      * image is decoded with its long side capped ([ChatBackend.decodeToolImage]), a reply's is not; `media:<path>` for
      * a server path, `media:sha256:<hex>` for an inline one, the digest memoised per URL instance) and its failure
      * rules: the server's refusal (403/404/413/415), a malformed or oversized image are [ImageResult.Unavailable]
-     * (cached), a dropped connection is [ImageResult.Retry] (not cached). Never touches [tool].
+     * (cached), a dropped connection is [ImageResult.Retry] (not cached). A path `/api/media` refuses with 403 or 415
+     * (outside its roots: a workspace file, another profile's cache) is read once more through [ChatBackend.download]
+     * under the same cap; it is Unavailable only when that refuses too. Never touches [tool].
      */
     suspend fun toolImage(tool: ChatItem.ToolCall): ImageResult {
         val raw = tool.imageUrl ?: return ImageResult.Unavailable
@@ -269,8 +271,11 @@ internal class ChatMedia(
                 if (!imageAllowed(source.url)) ImageResult.Unavailable
                 else cachedImage(TOOL_KEY + source.url, decode) { backend.fetchImage(source.url).getOrThrow() }
             is ToolImageSource.Local -> cachedImage(MEDIA_KEY + source.path, decode) {
-                val dataUrl = backend.media(source.path).getOrThrow()
-                withContext(io) { dataUrlBytes(dataUrl) }
+                val media = backend.media(source.path)
+                val code = (media.exceptionOrNull() as? ApiException)?.code
+                // `/api/media` serves only ~/.hermes/{images,screenshots,cache}: a path elsewhere is read as a file.
+                if (code == 403 || code == 415) downloadedImageBytes(source.path)
+                else withContext(io) { dataUrlBytes(media.getOrThrow()) }
             }
             is ToolImageSource.Inline ->
                 // Over the cap by its length alone (O(1), the same verdict every time): neither hashed nor decoded.
@@ -291,6 +296,20 @@ internal class ChatMedia(
         while (inlineKeys.size > DIGEST_MEMO) inlineKeys.removeFirst()
         return key
     }
+
+    /**
+     * The bytes of the file at [path] through `/api/files/download`, for a tool image `/api/media` refused (outside
+     * its roots, or not a type it serves): over [HermesApi.MEDIA_MAX_IMAGE_BYTES] → too large, by its declared size
+     * or before more than that is read. Its refusal is final like the media route's.
+     */
+    private suspend fun downloadedImageBytes(path: String): ByteArray =
+        backend.download(path).getOrThrow().use { d ->
+            withContext(io) {
+                val max = HermesApi.MEDIA_MAX_IMAGE_BYTES
+                if ((d.size ?: 0) > max || d.body.request(max + 1)) throw ImageTooLargeException(TOO_LARGE)
+                d.body.readByteArray()
+            }
+        }
 
     /**
      * The image bytes of a `data:` URL: a payload too long for [HermesApi.MEDIA_MAX_IMAGE_BYTES] → too large, before

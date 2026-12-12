@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import app.tsukaima.data.api.ApiException
 import app.tsukaima.data.api.AuthException
+import app.tsukaima.data.api.FileDownload
 import app.tsukaima.data.api.HermesApi
 import app.tsukaima.data.api.ImageTooLargeException
 import app.tsukaima.data.files.ImagePreview
@@ -25,6 +26,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import okio.Buffer
 import java.io.IOException
 import java.lang.reflect.Proxy
 
@@ -67,6 +69,14 @@ class ChatMediaTest {
         override suspend fun media(path: String): Result<String> {
             media += path
             return mediaResult(path)
+        }
+
+        /** Paths read through [download], the fallback for a tool image `/api/media` refuses; refused by default. */
+        val downloads = mutableListOf<String>()
+        var downloadResult: (String) -> Result<FileDownload> = { Result.failure(ApiException(403, "no")) }
+        override suspend fun download(path: String): Result<FileDownload> {
+            downloads += path
+            return downloadResult(path)
         }
     }
 
@@ -262,6 +272,8 @@ class ChatMediaTest {
             assertEquals(ImageResult.Unavailable, h.media.toolImage(tool))
             assertEquals(ImageResult.Unavailable, h.media.toolImage(tool)) // final: cached, not refetched
             assertEquals(1, b.media.size)
+            // A 403 or 415 tries the file route once; that refuses too, so the row's image is final.
+            assertEquals(if (code == 403 || code == 415) 1 else 0, b.downloads.size)
             assertEquals("$code leaves the row as it was", before, tool)
         }
         // A malformed data URL and an undecodable image are final too.
@@ -279,6 +291,49 @@ class ChatMediaTest {
         flaky.mediaResult = { Result.success("data:image/png;base64,AQID") }
         assertEquals(ImageResult.Loaded(Bitmap), hf.media.toolImage(vision("~/.hermes/images/a.png")))
         assertEquals(2, flaky.media.size)
+    }
+
+    @Test
+    fun anImageOutsideTheMediaRootsIsReadThroughTheFileRoute() = runTest {
+        // A chart the agent rendered in its workspace: /api/media refuses it (403 "Path outside media roots").
+        val chart = "~/workspace/out/chart.png"
+        for (code in listOf(403, 415)) {
+            val b = Backend().apply {
+                mediaResult = { Result.failure(ApiException(code, "no")) }
+                downloadResult = { Result.success(FileDownload("chart.png", "image/png", 3, Buffer().write(byteArrayOf(7, 8, 9)))) }
+            }
+            val h = Harness(this, b)
+            assertEquals(ImageResult.Loaded(Bitmap), h.media.toolImage(vision(chart)))
+            assertEquals(ImageResult.Loaded(Bitmap), h.media.toolImage(vision(chart))) // cached
+            assertEquals(listOf(chart), b.media)
+            assertEquals(listOf(chart), b.downloads)
+            assertEquals(listOf(listOf<Byte>(7, 8, 9)), b.decodedBytes)
+            assertEquals(listOf(true), b.capped)
+        }
+
+        // The file route is held to the media route's cap, by its declared size; over it is final.
+        val big = Backend().apply {
+            mediaResult = { Result.failure(ApiException(403, "no")) }
+            downloadResult = {
+                Result.success(FileDownload("big.png", "image/png", HermesApi.MEDIA_MAX_IMAGE_BYTES + 1, Buffer().write(byteArrayOf(1))))
+            }
+        }
+        val hb = Harness(this, big)
+        assertEquals(ImageResult.Unavailable, hb.media.toolImage(vision(chart)))
+        assertEquals(ImageResult.Unavailable, hb.media.toolImage(vision(chart)))
+        assertEquals(1, big.downloads.size)
+        assertEquals(0, big.decoded)
+
+        // A dropped connection on the file route is transient: a later call tries both routes again.
+        val flaky = Backend().apply {
+            mediaResult = { Result.failure(ApiException(403, "no")) }
+            downloadResult = { Result.failure(IOException("reset")) }
+        }
+        val hf = Harness(this, flaky)
+        assertEquals(ImageResult.Retry, hf.media.toolImage(vision(chart)))
+        flaky.downloadResult = { Result.success(FileDownload("chart.png", "image/png", null, Buffer().write(byteArrayOf(1)))) }
+        assertEquals(ImageResult.Loaded(Bitmap), hf.media.toolImage(vision(chart)))
+        assertEquals(2, flaky.downloads.size)
     }
 
     @Test
