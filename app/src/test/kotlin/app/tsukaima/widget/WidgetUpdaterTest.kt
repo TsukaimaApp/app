@@ -1,6 +1,8 @@
 package app.tsukaima.widget
 
 import android.app.Application
+import android.appwidget.AppWidgetManager
+import android.os.Bundle
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -29,7 +31,7 @@ import org.robolectric.annotation.Config
  * BeyondChatTest covers the pure [WidgetState] reducers; this covers what sits around them: an approval request id is
  * shown once until it is closed, `request.cancel`, `approval.cancelled` and an answer close only the approval they
  * name, only `approval` requests count, a reconnect does not keep a stale Working, at most 32 chat titles are kept,
- * and with the app lock on the widget hides the chat.
+ * with the app lock on the widget hides the chat, and a widget too short for all its rows drops them from the bottom.
  *
  * The flows are buffered and every emit is followed by `runCurrent()`, so the collectors have subscribed before
  * anything is sent and each frame is handled before the next one. The redraw collector also runs, but it is debounced
@@ -230,8 +232,10 @@ class WidgetUpdaterTest {
 
     private val backup = WidgetState(WidgetStatus.Idle, "Backup cron", "Moving the backup", connected = true)
 
-    private fun drawn(state: WidgetState, locked: Boolean): View =
-        StatusWidget.views(ctx, state, locked).apply(ctx, FrameLayout(ctx))
+    private fun drawn(state: WidgetState, locked: Boolean, rows: Int = 3): View =
+        StatusWidget.layout(ctx, state, locked, rows).apply(ctx, FrameLayout(ctx))
+
+    private fun View.shown(id: Int): Boolean = findViewById<View>(id).visibility == View.VISIBLE
 
     @Test
     fun `with the app lock on the widget hides the chat's title and detail`() {
@@ -254,5 +258,60 @@ class WidgetUpdaterTest {
         assertEquals("Backup cron", title.text.toString())
         assertEquals(View.VISIBLE, detail.visibility)
         assertEquals("Moving the backup", detail.text.toString())
+    }
+
+    @Test
+    fun `rows drop from the bottom as the widget gets shorter, and sooner with larger text`() {
+        assertEquals(1, StatusWidget.rowsFor(110f, 1f))
+        assertEquals(2, StatusWidget.rowsFor(StatusWidget.heightFor(2, 1f), 1f))
+        assertEquals(2, StatusWidget.rowsFor(StatusWidget.heightFor(3, 1f) - 1f, 1f))
+        assertEquals(3, StatusWidget.rowsFor(StatusWidget.heightFor(3, 1f), 1f))
+        assertEquals(3, StatusWidget.rowsFor(400f, 1f))
+        assertEquals(1, StatusWidget.rowsFor(StatusWidget.heightFor(2, 1f), 1.3f))
+        assertEquals(2, StatusWidget.rowsFor(StatusWidget.heightFor(3, 1f), 1.3f))
+        assertEquals("an unknown height is the full widget", 3, StatusWidget.rowsFor(0f, 1f))
+        assertTrue("every row fits above the bar at the smallest size", StatusWidget.heightFor(1, 1.3f) <= 110f)
+    }
+
+    @Test
+    fun `with two rows the title stays and the detail goes, or the detail moves up when there is no title`() {
+        val two = drawn(backup, locked = false, rows = 2)
+        assertTrue(two.shown(R.id.widget_line))
+        assertTrue(two.shown(R.id.widget_title))
+        assertEquals(View.GONE, two.findViewById<View>(R.id.widget_detail).visibility)
+        val locked = drawn(backup, locked = true, rows = 2)
+        assertEquals(View.GONE, locked.findViewById<View>(R.id.widget_title).visibility)
+        assertTrue(locked.shown(R.id.widget_detail))
+        val untitled = drawn(backup.copy(title = null), locked = false, rows = 2)
+        assertTrue(untitled.shown(R.id.widget_detail))
+        assertEquals("Moving the backup", untitled.findViewById<TextView>(R.id.widget_detail).text.toString())
+    }
+
+    @Test
+    fun `at its smallest size the widget shows only the status line`() {
+        // From Android 12 the views are one layout per row count; with no size given the smallest is applied.
+        val root = StatusWidget.views(ctx, backup, private = false, options = null).apply(ctx, FrameLayout(ctx))
+        assertTrue(root.shown(R.id.widget_line))
+        assertEquals("Hermes awaits", root.findViewById<TextView>(R.id.widget_line).text.toString())
+        assertEquals(View.GONE, root.findViewById<View>(R.id.widget_title).visibility)
+        assertEquals(View.GONE, root.findViewById<View>(R.id.widget_detail).visibility)
+    }
+
+    @Test
+    @Config(sdk = [29])
+    fun `before Android 12 the rows follow the height the launcher reports`() {
+        fun drawnAt(height: Int?): View {
+            val options = height?.let { Bundle().apply { putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, it) } }
+            return StatusWidget.views(ctx, backup, private = false, options = options).apply(ctx, FrameLayout(ctx))
+        }
+        val small = drawnAt(110)
+        assertTrue(small.shown(R.id.widget_line))
+        assertEquals(View.GONE, small.findViewById<View>(R.id.widget_title).visibility)
+        assertEquals(View.GONE, small.findViewById<View>(R.id.widget_detail).visibility)
+        listOf(200, null).forEach { height ->
+            val full = drawnAt(height)
+            assertTrue("$height", full.shown(R.id.widget_title))
+            assertTrue("$height", full.shown(R.id.widget_detail))
+        }
     }
 }
