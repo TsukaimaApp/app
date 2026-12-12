@@ -52,10 +52,12 @@ class MainActivity : ComponentActivity() {
         // intent, extras included, which would reopen that screen over the restored one (and the Voice one starts the mic).
         // Later intents come through onNewIntent.
         if (savedInstanceState == null) handleOpenScreen(intent)
+        // Read now, not once the DataStore settings load: a cold start's first frame already uses the chosen theme.
+        val cachedTheme = (application as TsukaimaApp).themeCache.read()
         setContent {
             val settings by container.settings.collectAsStateWithLifecycle()
-            // Until settings load, follow the system (the shell shows only the page background meanwhile).
-            val dark = isDarkTheme(settings?.theme)
+            // Until settings load, the cached theme (the shell shows only the page background meanwhile).
+            val dark = isDarkTheme(settings?.theme ?: cachedTheme)
             SystemBarIcons(dark)
             // The app lock: while it is on and the app is locked, the lock screen covers everything. The shell stays
             // composed under it (its navigation survives a lock), hidden from sight, touch and screen readers.

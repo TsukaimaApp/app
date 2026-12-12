@@ -1,5 +1,8 @@
 package app.tsukaima.data.prefs
 
+import android.app.UiModeManager
+import android.content.Context
+import android.content.SharedPreferences
 import app.tsukaima.domain.assist.AssistModel
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
@@ -12,6 +15,44 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
 enum class ThemeMode { Warm, Dark, System }
+
+/**
+ * The Theme setting, mirrored into a plain [SharedPreferences] file so the app can read it synchronously at process
+ * start. [SettingsStore] is a DataStore that loads asynchronously, so the first frame of a cold start used to follow
+ * the phone's night mode and then flip to the chosen theme. [app.tsukaima.TsukaimaApp] reads this cache before any
+ * activity starts and hands it to the system as the app's night mode ([nightMode], Android 12+, which also themes the
+ * starting window), and MainActivity draws with it until the settings load. The DataStore stays the source of truth:
+ * the app writes this cache each time the loaded theme differs from it. A missing or unknown value is [ThemeMode.System].
+ */
+class ThemeCache(context: Context) {
+    private val prefs: SharedPreferences = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    fun read(): ThemeMode = parse(prefs.getString(KEY, null))
+
+    /** Saves [mode]; true when it differed from the cached theme (the caller then applies the new night mode). */
+    fun write(mode: ThemeMode): Boolean {
+        if (read() == mode) return false
+        prefs.edit().putString(KEY, mode.name).apply()
+        return true
+    }
+
+    companion object {
+        private const val FILE = "theme_cache"
+        private const val KEY = "theme"
+
+        fun parse(name: String?): ThemeMode = ThemeMode.entries.firstOrNull { it.name == name } ?: ThemeMode.System
+
+        /**
+         * The [UiModeManager.setApplicationNightMode] value for [mode]. System maps to `MODE_NIGHT_AUTO`, which clears
+         * the app's override, so the app keeps following the phone (and `isSystemInDarkTheme` reports the phone's mode).
+         */
+        fun nightMode(mode: ThemeMode): Int = when (mode) {
+            ThemeMode.Warm -> UiModeManager.MODE_NIGHT_NO
+            ThemeMode.Dark -> UiModeManager.MODE_NIGHT_YES
+            ThemeMode.System -> UiModeManager.MODE_NIGHT_AUTO
+        }
+    }
+}
 
 /**
  * Where voice mode runs, both ways: [Phone] = the platform recogniser (live partials) and text-to-speech engine

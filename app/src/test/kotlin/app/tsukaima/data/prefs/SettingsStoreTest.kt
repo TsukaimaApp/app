@@ -183,4 +183,20 @@ class SettingsStoreTest {
         store.update { it.copy(assistModel = null) }
         assertNull(store.settings.first().assistModel)
     }
+
+    /** The cold-start theme comes from [ThemeCache]: every saved theme reads back, anything else is System. */
+    @Test
+    fun theThemeCacheReadsBackEverySavedThemeAndFallsBackToSystem() {
+        ThemeMode.entries.forEach { assertEquals(it, ThemeCache.parse(it.name)) }
+        assertEquals(ThemeMode.System, ThemeCache.parse(null))
+        assertEquals(ThemeMode.System, ThemeCache.parse("Sepia"))
+    }
+
+    /** Warm and Dark pin the app's night mode; System clears the override (AUTO), so the app follows the phone. */
+    @Test
+    fun theCachedThemeMapsToTheAppNightModeAndSystemFollowsThePhone() {
+        assertEquals(android.app.UiModeManager.MODE_NIGHT_NO, ThemeCache.nightMode(ThemeMode.Warm))
+        assertEquals(android.app.UiModeManager.MODE_NIGHT_YES, ThemeCache.nightMode(ThemeMode.Dark))
+        assertEquals(android.app.UiModeManager.MODE_NIGHT_AUTO, ThemeCache.nightMode(ThemeMode.System))
+    }
 }
