@@ -8,7 +8,8 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -43,6 +44,7 @@ private val ShareScrim = Color(0xFF272220).copy(alpha = 0.38f)
  * goes: **Continue last chat** ([onLastChat], only when [hasLastChat]) or **New chat** ([onNewChat], the filled button
  * when it is the only one). A tap on the scrim or Back calls [onDismiss].
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ShareCard(
     summary: String,
@@ -88,10 +90,11 @@ fun ShareCard(
                         modifier = Modifier.padding(bottom = 14.dp),
                     )
                 }
-                Row(
+                // Flows, so a large font puts "Continue last chat" on its own line instead of clipping its label.
+                FlowRow(
                     Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (hasLastChat) {
                         GhostButton("New chat", onNewChat)

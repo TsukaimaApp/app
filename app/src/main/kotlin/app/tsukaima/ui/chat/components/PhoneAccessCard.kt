@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import app.tsukaima.domain.device.Capability
 import app.tsukaima.domain.device.DeviceChoice
 import app.tsukaima.domain.device.DevicePrompt
+import app.tsukaima.domain.device.HealthMetric
 import app.tsukaima.ui.components.IconName
 import app.tsukaima.ui.components.MenuItem
 import app.tsukaima.ui.components.MenuSheet
@@ -39,6 +40,7 @@ import app.tsukaima.ui.theme.Dimens
 import app.tsukaima.ui.theme.TsukaimaShapes
 import app.tsukaima.ui.theme.TsukaimaType
 import app.tsukaima.ui.theme.tsukaima
+import java.util.Locale
 
 /**
  * Hermes asks this phone for something (the Hermes Mobile plugin's `mobile_*` tools): the approval card's sibling.
@@ -100,12 +102,14 @@ fun PhoneAccessCard(prompt: DevicePrompt, onChoice: (DeviceChoice) -> Unit, modi
             }
             prompt.facts.forEach { Text(it, style = TsukaimaType.caption, color = colors.ink2) }
         }
-        Row(
+        // Flows, so a large font moves the Deny/Allow pair (kept whole) under "Allow for…" instead of squeezing it.
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = "Allow for…",
@@ -118,8 +122,10 @@ fun PhoneAccessCard(prompt: DevicePrompt, onChoice: (DeviceChoice) -> Unit, modi
                     .padding(horizontal = 4.dp)
                     .wrapContentHeight(Alignment.CenterVertically),
             )
-            SecondaryButton("Deny", { onChoice(DeviceChoice.Deny) }, tone = Tone.Danger)
-            PrimaryButton("Allow", { onChoice(DeviceChoice.Once) }, icon = IconName.Check)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                SecondaryButton("Deny", { onChoice(DeviceChoice.Deny) }, tone = Tone.Danger)
+                PrimaryButton("Allow", { onChoice(DeviceChoice.Once) }, icon = IconName.Check)
+            }
         }
     }
     MenuSheet(
@@ -132,10 +138,17 @@ fun PhoneAccessCard(prompt: DevicePrompt, onChoice: (DeviceChoice) -> Unit, modi
     )
 }
 
-/** "Always for these" for several kinds of data, "Always for steps" for one. */
+/**
+ * "Always for these" for several kinds of data, "Always for heart rate" for one. The one kind is named from its grant
+ * key (`health.read:heart_rate`), not the chip: chips can be several words ("Resting heart rate") or a logged entry
+ * ("Body fat 21.5 %").
+ */
 internal fun alwaysLabel(prompt: DevicePrompt): String =
     when {
         prompt.capability != Capability.Health -> "Always for " + prompt.tool.lowercase().replace(" · ", ": ")
-        prompt.keys.size == 1 -> "Always for " + prompt.chips.first().substringBefore(' ').lowercase()
+        prompt.keys.size == 1 -> {
+            val metric = HealthMetric.ofWire(prompt.keys.single().substringAfter(':'))
+            "Always for " + (metric?.label?.lowercase(Locale.ENGLISH) ?: prompt.chips.first().lowercase())
+        }
         else -> "Always for these"
     }

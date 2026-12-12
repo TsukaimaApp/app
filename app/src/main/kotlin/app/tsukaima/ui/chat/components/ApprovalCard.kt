@@ -16,6 +16,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -96,6 +98,7 @@ internal fun decisionLabel(choice: ApprovalChoice?): String = when (choice) {
  * records that it was answered); null shows a neutral "Answered". When not [answerable] (the app has no id that
  * binds the answer to this request) every button is disabled and the card points to the dashboard.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ApprovalCard(
     item: ChatItem.Approval,
@@ -177,12 +180,14 @@ fun ApprovalCard(
                 modifier = Modifier.padding(top = 6.dp),
             )
         }
-        Row(
+        // Flows, so a large font moves the Deny/Approve pair (kept whole) under the caption instead of squeezing it.
+        FlowRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(top = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
         ) {
             if (!item.answered && !answerable) {
                 Text(
@@ -212,8 +217,10 @@ fun ApprovalCard(
                         .wrapContentHeight(Alignment.CenterVertically),
                 )
             }
-            SecondaryButton("Deny", onDeny, tone = Tone.Danger, enabled = answerable && !item.answered)
-            PrimaryButton("Approve", onApprove, icon = IconName.Check, enabled = answerable && !item.answered && !blocked)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                SecondaryButton("Deny", onDeny, tone = Tone.Danger, enabled = answerable && !item.answered)
+                PrimaryButton("Approve", onApprove, icon = IconName.Check, enabled = answerable && !item.answered && !blocked)
+            }
         }
     }
     MenuSheet(
@@ -248,3 +255,11 @@ private fun ApprovalLightPreview() = ApprovalPreview(dark = false)
 @Preview(name = "ApprovalCard dark")
 @Composable
 private fun ApprovalDarkPreview() = ApprovalPreview(dark = true)
+
+@Preview(name = "ApprovalCard 360dp", widthDp = 360)
+@Composable
+private fun ApprovalNarrowPreview() = ApprovalPreview(dark = false)
+
+@Preview(name = "ApprovalCard 360dp, font 1.5x", widthDp = 360, fontScale = 1.5f)
+@Composable
+private fun ApprovalLargeFontPreview() = ApprovalPreview(dark = false)
