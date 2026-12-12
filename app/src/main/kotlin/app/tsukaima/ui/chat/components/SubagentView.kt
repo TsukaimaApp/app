@@ -20,7 +20,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -28,16 +27,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.SubagentStatus
 import app.tsukaima.ui.chat.SubagentWatch
 import app.tsukaima.ui.components.ButtonSize
+import app.tsukaima.ui.components.DialogWindowChrome
 import app.tsukaima.ui.components.IconName
 import app.tsukaima.ui.components.SecondaryButton
 import app.tsukaima.ui.components.Tone
@@ -65,9 +63,7 @@ fun SubagentView(
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { window ->
-            SideEffect { window.setDimAmount(0f) }
-        }
+        DialogWindowChrome()
         val colors = MaterialTheme.tsukaima
         val running = item.status == SubagentStatus.Running
         Column(

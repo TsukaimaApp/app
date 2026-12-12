@@ -18,18 +18,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.markdown.Markdown
+import app.tsukaima.ui.components.DialogWindowChrome
 import app.tsukaima.ui.components.IconName
 import app.tsukaima.ui.components.TsukaimaIcon
 import app.tsukaima.ui.theme.Dimens
@@ -49,9 +47,7 @@ fun SelectTextView(item: ChatItem, onClose: () -> Unit) {
         onDismissRequest = onClose,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { window ->
-            SideEffect { window.setDimAmount(0f) }
-        }
+        DialogWindowChrome()
         val colors = MaterialTheme.tsukaima
         Column(
             Modifier

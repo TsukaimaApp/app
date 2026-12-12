@@ -2,6 +2,7 @@ package app.tsukaima.ui.components
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -18,13 +20,16 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import app.tsukaima.ui.theme.TsukaimaShapes
 import app.tsukaima.ui.theme.TsukaimaTheme
 import app.tsukaima.ui.theme.TsukaimaType
@@ -52,10 +57,28 @@ fun ConfirmDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
-        (LocalView.current.parent as? DialogWindowProvider)?.window?.let { window ->
-            SideEffect { window.setDimAmount(0f) }
-        }
+        DialogWindowChrome()
         ConfirmDialogContent(title, body, confirmText, onConfirm, onDismiss, danger, content)
+    }
+}
+
+/**
+ * Window setup shared by the full-screen Compose dialogs (`decorFitsSystemWindows = false`): drops the platform dim
+ * (each dialog draws its own scrim or page) and tints the status and navigation bar icons for the theme. Compose's
+ * dialog window never sets its own bar appearance, so without this it keeps the activity theme's white icons, which
+ * vanish on the light theme's cream page. Call it first inside the `Dialog` content.
+ */
+@Composable
+internal fun DialogWindowChrome() {
+    val dark = MaterialTheme.tsukaima.isDark
+    (LocalView.current.parent as? DialogWindowProvider)?.window?.let { window ->
+        SideEffect {
+            window.setDimAmount(0f)
+            WindowCompat.getInsetsController(window, window.decorView).apply {
+                isAppearanceLightStatusBars = !dark
+                isAppearanceLightNavigationBars = !dark
+            }
+        }
     }
 }
 
@@ -74,7 +97,9 @@ internal fun ConfirmDialogContent(
         Modifier
             .fillMaxSize()
             .background(colors.scrim)
-            .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+            .clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = "Dismiss", onClick = onDismiss)
+            // The dialog window never resizes for the keyboard: centre the card in the space above it.
+            .imePadding()
             .padding(28.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -84,8 +109,10 @@ internal fun ConfirmDialogContent(
                 .fillMaxWidth()
                 .floatShadow(TsukaimaShapes.card)
                 .background(colors.surfaceRaised, TsukaimaShapes.card)
-                // Swallow taps so they do not fall through to the scrim.
-                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = {})
+                // Swallow taps so they do not fall through to the scrim, without a click action for TalkBack to
+                // announce; the merge boundary keeps the title and body out of the scrim's Dismiss node.
+                .pointerInput(Unit) { detectTapGestures { } }
+                .semantics(mergeDescendants = true) {}
                 .padding(22.dp),
         ) {
             Text(title, style = TsukaimaType.titleSmall, color = colors.ink1)
