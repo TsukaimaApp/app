@@ -179,7 +179,8 @@ class ConnectionManagerBaselineTest {
         val cm = manager(pollMs = 50)
         cm.start()
         await { cm.authRequired.first { it } }
-        val rejected = cm.hermes.value
+        // refreshNow() flips authRequired before it publishes the poll, so wait for the state that goes with it.
+        val rejected = await { cm.hermes.first { it.reachable && it.lastSeenAt != null } }
         assertTrue("the server answered: not offline", rejected.reachable)
         assertTrue(rejected.lastSeenAt != null)
         assertFalse(rejected.gatewayStatus() == AgentStatus.Offline)
