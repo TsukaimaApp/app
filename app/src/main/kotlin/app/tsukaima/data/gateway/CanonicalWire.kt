@@ -101,8 +101,25 @@ class CanonicalWire(
      */
     private val settled = ConcurrentHashMap.newKeySet<String>()
 
-    /** Owner tokens of guarded model picks (`confirmation_required`), by "session|model|provider". */
+    /**
+     * Owner tokens of guarded model picks (`confirmation_required`), by "session|model|provider": from a pick's own
+     * receipt, or from the `session.updated` of a pick deferred mid-turn that the gateway asked about at the turn's end.
+     */
     private val modelTokens = ConcurrentHashMap<String, String>()
+
+    /**
+     * Per session, the `admission_id` of the oldest message this client sent that no `message.start` followed yet
+     * (its receipt said `queued`). A Stop that finds no turn running withdraws it with `prompt.cancel`: the user
+     * stopped the message just sent, before its turn was claimed or its first event arrived.
+     */
+    private val admissions = ConcurrentHashMap<String, String>()
+
+    /**
+     * Per session, a `compress` mutation that got no answer (the socket dropped, the call timed out): the user's next
+     * Compact of the same focus sends it again exactly, same `request_id` and fences, so the gateway answers with the
+     * stored receipt instead of summarizing a second time. Dropped once answered, refused, or seen in `session.updated`.
+     */
+    private val compressions = ConcurrentHashMap<String, JsonObject>()
 
     /**
      * Images uploaded with `image.attach_bytes` and not sent yet, per session, as the `{path, mime}` entries the
@@ -143,6 +160,8 @@ class CanonicalWire(
                 if (event.type == "session.info") revisions[sid] = revision
                 if (event.type == "session.updated" && (payload.string("session_id") ?: sid) == sid) raise(revisions, sid, revision)
             }
+            if (event.type == "message.start") admissions.remove(sid)
+            if (event.type == "session.updated") updated(sid, payload)
         }
         val kind = OPEN[event.type]
         val promptId = payload.string("prompt_id")
@@ -163,6 +182,24 @@ class CanonicalWire(
             return listOf(Frame.Event("request.cancel", sid, event.seq, cancel, event.generation))
         }
         return listOf(event)
+    }
+
+    /**
+     * A mutation's outcome, sent to every viewer. A model pick deferred mid-turn and held at the turn's end for
+     * the user's confirmation names its owner token here only: kept like a receipt's, for the confirmed resend.
+     * A compress seen here is answered, so a later Compact is a new one.
+     */
+    private fun updated(sid: String, payload: JsonObject) {
+        when (payload.string("operation")) {
+            "compress" -> compressions.remove(sid)
+            "model" -> {
+                val pick = payload["payload"] as? JsonObject ?: return
+                val confirm = payload.string("confirm")
+                if (payload.string("status") == "confirmation_required" && confirm != null) {
+                    modelTokens["$sid|${pick.string("model")}|${pick.string("provider")}"] = confirm
+                }
+            }
+        }
     }
 
     /**
@@ -211,7 +248,7 @@ class CanonicalWire(
         describe(send)
         return when (method) {
             "session.create" -> create(params, timeoutMs, send)
-            "image.attach_bytes" -> send(method, params, timeoutMs).also { result ->
+            "image.attach_bytes" -> attach(sid, method, params, timeoutMs, send).also { result ->
                 val path = result.string("path")
                 val mime = result.string("mime")
                 if (path != null && mime != null) {
@@ -220,6 +257,7 @@ class CanonicalWire(
             }
             // The gateway renders no PDF pages; the caller attaches the PDF as a file instead.
             "pdf.attach" -> throw PdfPagesUnavailable()
+            "file.attach" -> attach(sid, method, params, timeoutMs, send)
             "session.resume" -> resume(params, timeoutMs, send)
             "session.events.since" -> {
                 val epoch = replayEpochs.remove(sid)
@@ -227,7 +265,7 @@ class CanonicalWire(
             }
             "prompt.submit" -> submit(sid, params, timeoutMs, send)
             "session.interrupt" -> interrupt(sid, params, timeoutMs, send)
-            "session.steer" -> send(method, params.plus("execution_generation", generation(sid, params, send)), timeoutMs)
+            "session.steer" -> steer(sid, params, timeoutMs, send)
             "session.title" -> mutate(sid, params, "rename", obj("title" to params["title"]), false, timeoutMs, send)
             "session.archive" -> mutate(sid, params, "archive", obj("archived" to params["archived"]), false, timeoutMs, send)
             "session.delete" -> mutate(sid, params, "delete", EMPTY, true, timeoutMs, send)
@@ -333,18 +371,69 @@ class CanonicalWire(
         return receipt.also {
             // Sent: only images uploaded while the call ran stay for the next message.
             staged.computeIfPresent(sid) { _, list -> (list - images.toSet()).ifEmpty { null } }
+            // The receipt names its session in `ref`; a claimed one names its turn's generation, a queued one its admission.
+            if ((it["ref"] as? JsonObject)?.string("session_id") == sid) {
+                it.long("execution_generation")?.let { generation -> raise(generations, sid, generation) }
+                val admission = it.string("admission_id")
+                if (admission != null && it.string("status") == "queued") admissions.putIfAbsent(sid, admission)
+            }
         }
     }
 
     /**
      * Stop names the running turn. The messages queued behind it run next, as the gateway orders them
-     * ([RpcTransport.stopKeepsQueue]); the old wire dropped them.
+     * ([RpcTransport.stopKeepsQueue]); the old wire dropped them. A turn claimed since the last event this client
+     * saw refuses the old generation (`stale_generation`): read again and stopped once more. When nothing was
+     * running, the stop is meant for the message just sent, still waiting for its turn: that one is withdrawn
+     * (`prompt.cancel` also stops it if it was claimed meanwhile).
      */
     private suspend fun interrupt(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
-        send("session.interrupt", params.plus("execution_generation", generation(sid, params, send)), timeoutMs)
+        suspend fun attempt() = send("session.interrupt", params.plus("execution_generation", generation(sid, params, send)), timeoutMs)
+        val handle = try {
+            attempt()
+        } catch (e: RpcException) {
+            if (e.message != "stale_generation") throw e
+            refresh(sid, params, send)
+            attempt()
+        }
+        if (handle.string("execution_state") == "idle") {
+            admissions.remove(sid)?.let { id ->
+                send("prompt.cancel", profiled(params, obj("session_id" to JsonPrimitive(sid), "admission_id" to JsonPrimitive(id))), timeoutMs)
+            }
+        }
         // The receipt names the turn's state, not a status; a refusal would have been an error.
         return buildJsonObject { put("status", "interrupted") }
     }
+
+    /**
+     * Steer names the running turn. A turn that ended before the steer arrived refuses it (`stale_generation`) and
+     * nothing reached an agent, so it is answered `rejected` and the chat sends the text as a message. A `rejected`
+     * without `delivered: false` may have reached the agent: sending it again could run it twice, so it fails.
+     */
+    private suspend fun steer(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+        val receipt = try {
+            send("session.steer", params.plus("execution_generation", generation(sid, params, send)), timeoutMs)
+        } catch (e: RpcException) {
+            if (e.message != "stale_generation") throw e
+            return obj("status" to JsonPrimitive("rejected"), "delivered" to JsonPrimitive(false))
+        }
+        val undelivered = (receipt["delivered"] as? JsonPrimitive)?.booleanOrNull == false
+        if (receipt.string("status") == "rejected" && !undelivered) throw IOException("the agent did not take it")
+        return receipt
+    }
+
+    /**
+     * An upload sent before the chat's resume after a reconnect: this socket holds no subscription to the session
+     * yet, and the gateway refuses it (`permission_denied`, nothing written). Resumed here once and sent again.
+     */
+    private suspend fun attach(sid: String, method: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject =
+        try {
+            send(method, params, timeoutMs)
+        } catch (e: RpcException) {
+            if (e.message != "permission_denied") throw e
+            refresh(sid, params, send)
+            send(method, params, timeoutMs)
+        }
 
     private suspend fun branch(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
         // The gateway cuts a branch at a stored row, not at a count of rows; without the row it would copy the whole chat.
@@ -444,14 +533,17 @@ class CanonicalWire(
     /**
      * One `session.mutate`. A fence the gateway refuses (`revision_conflict`, `stale_generation`: this client
      * missed an update) wrote nothing: the fences are read again from a fresh snapshot and the edit is sent once
-     * more, under a new request id.
+     * more, under a new request id. Not a compress: each new request id summarizes the chat again, a call of
+     * minutes, so its refusal is the caller's to show; and one that got no answer is sent again exactly
+     * ([compressions]).
      */
     private suspend fun mutate(
         sid: String, source: JsonObject, operation: String, payload: JsonObject, fenced: Boolean, timeoutMs: Long, send: RawSend,
     ): JsonObject {
+        val compress = operation == "compress"
         if (revisions[sid] == null || (fenced && generations[sid] == null)) refresh(sid, source, send)
         suspend fun attempt(): JsonObject {
-            val request = profiled(source, buildJsonObject {
+            val request = compressions[sid]?.takeIf { compress && it["payload"] == payload } ?: profiled(source, buildJsonObject {
                 put("session_id", sid)
                 put("request_id", newId())
                 put("expected_revision", revisions[sid] ?: throw IOException("Open the chat again before changing it"))
@@ -459,12 +551,21 @@ class CanonicalWire(
                 put("operation", operation)
                 put("payload", payload)
             })
-            return send("session.mutate", request, timeoutMs).also(::adopt)
+            // Kept until the gateway answers: a drop or a timeout (a cancellation) leaves it for the next Compact.
+            if (compress) compressions[sid] = request
+            val receipt = try {
+                send("session.mutate", request, timeoutMs)
+            } catch (e: RpcException) {
+                if (compress) compressions.remove(sid, request)
+                throw e
+            }
+            if (compress) compressions.remove(sid, request)
+            return receipt.also(::adopt)
         }
         return try {
             attempt()
         } catch (e: RpcException) {
-            if (e.message !in FENCE_REFUSALS) throw e
+            if (e.message !in FENCE_REFUSALS || compress) throw e
             refresh(sid, source, send)
             attempt()
         }
