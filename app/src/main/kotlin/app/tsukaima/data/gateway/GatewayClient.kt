@@ -57,6 +57,12 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * A plain-http [baseUrl] that [cleartextAllowed] refuses ([CleartextGuard]) is never connected to: the attempt
  * stops before the ticket is fetched, as after an auth failure, until the next [connect].
+ *
+ * Hermes refusing the socket (HTTP 403 on the upgrade, or close 4513) sets [refused] and waits [refusedBackoffMs]
+ * before the next attempt instead of the usual [backoffMs] (D21), a longer wait for each refusal in a row: the same
+ * answer is likely coming back until the URL or the credentials change ([disconnect], which clears the flag) or the
+ * user returns to the app ([retryNow]). The steps start at 30 s rather than at the longest wait because 4513 is also
+ * what a gateway that is restarting answers (`gateway_absent`).
  */
 class GatewayClient(
     private val client: OkHttpClient,
@@ -67,6 +73,8 @@ class GatewayClient(
     private val heartbeatMs: Long = 15_000,
     private val deadlineMs: Long = 45_000,
     private val backoffMs: List<Long> = listOf(1_000L, 2_000L, 5_000L, 10_000L),
+    /** The waits after Hermes refused the socket ([refused]), one per refusal in a row, instead of [backoffMs]. */
+    private val refusedBackoffMs: List<Long> = listOf(30_000L, 60_000L, 120_000L, 300_000L),
     private val ticketTimeoutMs: Long = 15_000,
     private val logger: (String, Throwable?) -> Unit = { _, _ -> },
     private val cleartextAllowed: (HttpUrl) -> Boolean = TrustedHost::allowsCleartext,
@@ -76,10 +84,20 @@ class GatewayClient(
     init {
         require(heartbeatMs > 0 && deadlineMs > 0 && ticketTimeoutMs > 0) { "intervals must be positive" }
         require(backoffMs.isNotEmpty()) { "backoffMs must not be empty" }
+        require(refusedBackoffMs.isNotEmpty() && refusedBackoffMs.all { it > 0 }) { "refusedBackoffMs must be positive" }
     }
 
     private val _state = MutableStateFlow(ConnectionState.Disconnected)
     val state: StateFlow<ConnectionState> = _state.asStateFlow()
+
+    private val _refused = MutableStateFlow(false)
+
+    /**
+     * True while the last attempt ended in Hermes refusing the socket (HTTP 403 on the upgrade, or close 4513): the
+     * offline bar says so, and the next attempt waits [refusedBackoffMs]. Cleared when a socket opens, when an attempt
+     * fails any other way, and by [disconnect]; [connect] leaves it (the poll loop calls it on every round).
+     */
+    val refused: StateFlow<Boolean> = _refused.asStateFlow()
 
     private val _events = MutableSharedFlow<Frame.Event>(
         replay = 0, extraBufferCapacity = 1024, onBufferOverflow = BufferOverflow.DROP_OLDEST,
@@ -120,6 +138,9 @@ class GatewayClient(
     private var lastInboundAt = 0L
     private var retries = 0
 
+    /** Refusals in a row ([refused]); picks the step of [refusedBackoffMs]. Reset once a session is ready. */
+    private var refusals = 0
+
     /** [Input.Dropped.reason] of the last drop, so an outage logs each distinct close code or HTTP status once. */
     private var lastDropReason: String? = null
     private var ticketJob: Job? = null
@@ -135,9 +156,10 @@ class GatewayClient(
         class Opened(val epoch: Long) : Input
         class Message(val epoch: Long, val text: String) : Input
         /** The socket went away; [reason] and [error] only feed the log line (never the ws URL, which holds the ticket). */
-        class Dropped(val epoch: Long, val reason: String, val error: Throwable? = null) : Input
+        class Dropped(val epoch: Long, val reason: String, val error: Throwable? = null, val refused: Boolean = false) : Input
         class Tick(val epoch: Long) : Input
         class Retry(val epoch: Long) : Input
+        data object RetryNow : Input
     }
 
     init {
@@ -164,6 +186,7 @@ class GatewayClient(
                 (leftover as? Input.Send)?.reply?.completeExceptionally(GatewayClosedException())
             }
             wanted.value = false
+            _refused.value = false
             socket?.cancel()
             socket = null
             liveSocket = null
@@ -177,6 +200,12 @@ class GatewayClient(
         wanted.value = true
         post(Input.Connect)
     }
+
+    /**
+     * Cuts a [refused] client's long wait short: the next attempt starts now (the app came to the foreground, or the
+     * user signed in again). A no-op unless the client is waiting out a refusal; an ordinary backoff is left alone.
+     */
+    fun retryNow() = post(Input.RetryNow)
 
     /** Closes with 1000, fails pending requests with [GatewayClosedException], stops reconnecting (idempotent). */
     fun disconnect() {
@@ -330,10 +359,15 @@ class GatewayClient(
                     logger("gateway: connection lost (${input.reason})", input.error)
                 }
                 lastDropReason = input.reason
-                drop()
+                drop(refused = input.refused)
             }
             is Input.Tick -> if (current(input.epoch)) onTick()
             is Input.Retry -> if (current(input.epoch) && wanted.value) startAttempt(ConnectionState.Reconnecting)
+            Input.RetryNow -> if (wanted.value && _refused.value && retryJob?.isActive == true) {
+                cancelJobs()
+                retries = 0
+                startAttempt(ConnectionState.Reconnecting)
+            }
         }
     }
 
@@ -376,6 +410,7 @@ class GatewayClient(
     }
 
     private fun onOpened() {
+        _refused.value = false // the upgrade went through; a 4513 close that follows sets it again
         lastInboundAt = clock()
         sendInternal("client.capabilities", buildJsonObject { put("server_requests", true) })
         val e = epoch
@@ -403,6 +438,7 @@ class GatewayClient(
                     if (frame.type == READY_EVENT) wire.onReady(frame.payload)
                     if (frame.type == READY_EVENT && _state.value != ConnectionState.Connected) {
                         retries = 0
+                        refusals = 0
                         liveSocket = socket
                         _state.value = ConnectionState.Connected
                     }
@@ -449,19 +485,28 @@ class GatewayClient(
         socket?.send(JsonRpc.encodeRequest("g${internalIds.incrementAndGet()}", method, params))
     }
 
-    /** The current socket (or attempt) is gone: fail in-flight requests, then back off or stop. */
-    private fun drop() {
+    /**
+     * The current socket (or attempt) is gone: fail in-flight requests, then back off or stop. [refused]: Hermes
+     * refused it, so the wait is [refusedBackoffMs]; any other end clears [GatewayClient.refused].
+     */
+    private fun drop(refused: Boolean = false) {
         val e = ++epoch
         cancelJobs()
         socket = null
         liveSocket = null
         failPending()
+        _refused.value = refused && wanted.value
         if (!wanted.value) {
             _state.value = ConnectionState.Disconnected
             return
         }
         _state.value = ConnectionState.Reconnecting
-        val wait = backoffMs[retries.coerceAtMost(backoffMs.lastIndex)]
+        val wait = if (refused) {
+            refusedBackoffMs[refusals++.coerceAtMost(refusedBackoffMs.lastIndex)]
+        } else {
+            refusals = 0
+            backoffMs[retries.coerceAtMost(backoffMs.lastIndex)]
+        }
         retries++
         retryJob = scope.launch {
             delay(wait)
@@ -477,6 +522,8 @@ class GatewayClient(
         liveSocket = null
         failPending()
         retries = 0
+        refusals = 0
+        _refused.value = false
         _state.value = ConnectionState.Disconnected
     }
 
@@ -501,14 +548,15 @@ class GatewayClient(
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(NORMAL_CLOSE_CODE, null)
-            post(Input.Dropped(epoch, "closed $code $reason"))
+            post(Input.Dropped(epoch, "closed $code $reason", refused = code == REFUSED_CLOSE_CODE))
         }
 
         override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
-            post(Input.Dropped(epoch, "closed $code $reason"))
+            post(Input.Dropped(epoch, "closed $code $reason", refused = code == REFUSED_CLOSE_CODE))
 
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-            post(Input.Dropped(epoch, "failure" + (response?.code?.let { " HTTP $it" } ?: ""), t))
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = post(
+            Input.Dropped(epoch, "failure" + (response?.code?.let { " HTTP $it" } ?: ""), t, refused = response?.code == REFUSED_HTTP_CODE),
+        )
     }
 
     private companion object {
@@ -516,6 +564,10 @@ class GatewayClient(
         const val READY_EVENT = "gateway.ready"
         const val NORMAL_CLOSE_CODE = 1000
         const val HEARTBEAT_CLOSE_CODE = 4000
+
+        /** Hermes refusing the socket (D21): its close code, and the upgrade's HTTP status. */
+        const val REFUSED_CLOSE_CODE = 4513
+        const val REFUSED_HTTP_CODE = 403
 
         /** The gateway's reply to an answer for a prompt that is gone (it timed out, or another client answered). */
         const val ALREADY_RESOLVED = "already_resolved"

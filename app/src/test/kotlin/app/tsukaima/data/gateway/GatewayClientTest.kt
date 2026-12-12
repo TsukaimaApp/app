@@ -103,6 +103,8 @@ class GatewayClientTest {
         heartbeatMs: Long = 15_000,
         deadlineMs: Long = 45_000,
         backoffMs: List<Long> = listOf(20L),
+        // Hermes refusing the socket waits longer (D21); short here so an outage test still reconnects quickly.
+        refusedBackoffMs: List<Long> = listOf(20L),
         ticket: suspend () -> String = { "tk-${ticketCounter.incrementAndGet()}" },
         baseUrl: () -> String = { serverUrl() },
         ticketTimeoutMs: Long = 15_000,
@@ -117,6 +119,7 @@ class GatewayClientTest {
         heartbeatMs = heartbeatMs,
         deadlineMs = deadlineMs,
         backoffMs = backoffMs,
+        refusedBackoffMs = refusedBackoffMs,
         cleartextAllowed = cleartextAllowed,
         logger = logger,
     ).also { gateways += it }

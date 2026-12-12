@@ -178,12 +178,14 @@ private fun MarksLightPreview() = MarksPreview(dark = false)
 private fun MarksDarkPreview() = MarksPreview(dark = true)
 
 /**
- * The status line's place while Hermes cannot be reached: "Offline", and with [savedAt] (epoch millis) how old the
- * transcript on screen is ("saved copy from 14:02"). A tap is the status line's ([onClick]).
+ * The status line's place while Hermes cannot be reached: "Offline" ("Hermes refused the connection" when [refused],
+ * D21), and with [savedAt] (epoch millis) how old the transcript on screen is ("saved copy from 14:02"). A tap is the
+ * status line's ([onClick]).
  */
 @Composable
-fun OfflineBar(savedAt: Long?, onClick: () -> Unit, modifier: Modifier = Modifier) {
+fun OfflineBar(savedAt: Long?, onClick: () -> Unit, modifier: Modifier = Modifier, refused: Boolean = false) {
     val colors = MaterialTheme.tsukaima
+    val label = if (refused) "Hermes refused the connection" else "Offline"
     val context = LocalContext.current
     val copy = remember(savedAt) {
         savedAt?.let { savedCopyText(it, System.currentTimeMillis(), ZoneId.systemDefault(), DateFormat.is24HourFormat(context)) }
@@ -196,7 +198,7 @@ fun OfflineBar(savedAt: Long?, onClick: () -> Unit, modifier: Modifier = Modifie
             .background(colors.surfaceRaised)
             .border(1.dp, colors.warn.copy(alpha = 0.45f), TsukaimaShapes.row)
             .clickable(role = Role.Button, onClickLabel = "Server status", onClick = onClick)
-            .clearAndSetSemantics { contentDescription = listOfNotNull("Offline", copy).joinToString(", ") }
+            .clearAndSetSemantics { contentDescription = listOfNotNull(label, copy).joinToString(", ") }
             .defaultMinSize(minHeight = Dimens.hit)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -205,7 +207,7 @@ fun OfflineBar(savedAt: Long?, onClick: () -> Unit, modifier: Modifier = Modifie
         TsukaimaIcon(IconName.CloudOff, contentDescription = null, size = 18.dp, tint = colors.warn)
         Text(
             text = buildAnnotatedString {
-                append("Offline")
+                append(label)
                 if (copy != null) withStyle(SpanStyle(color = colors.ink2)) { append(" · $copy") }
             },
             style = TsukaimaType.ui,

@@ -92,6 +92,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
@@ -260,9 +261,12 @@ fun ChatScreen(
     startVoice: Boolean = false,
     /** Phone access: its open request shows as a card above the composer, whichever chat is open. */
     devices: DeviceController? = null,
+    /** Hermes refused the chat socket ([app.tsukaima.data.gateway.GatewayClient.refused]): the offline bar says so (D21). */
+    refused: StateFlow<Boolean>? = null,
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val phonePrompt = devices?.state?.collectAsStateWithLifecycle()?.value?.prompt
+    val socketRefused = refused?.collectAsStateWithLifecycle()?.value == true
     // While resumed, this chat's live session is "on screen": its approvals show here, not as notifications.
     val live = state.chat.liveSessionId
     if (visibleSession != null) {
@@ -360,6 +364,7 @@ fun ChatScreen(
         // The same request in voice mode: its compact card sits above the voice controls (D10).
         phonePrompt = phonePrompt,
         onPhoneChoice = { choice -> devices?.answer(choice) },
+        refused = socketRefused,
         // Built once per view model: a new instance on every state emission would recompose every transcript row.
         actions = remember(vm) { ChatActions(
             onInput = vm::setInput,
@@ -503,6 +508,8 @@ fun ChatContent(
     /** The same phone access request for the voice screen, which shows it as a compact card ([VoiceScreen]). */
     phonePrompt: DevicePrompt? = null,
     onPhoneChoice: (DeviceChoice) -> Unit = {},
+    /** Hermes refused the chat socket: the offline bar shows, saying so. */
+    refused: Boolean = false,
 ) {
     val search = rememberSaveable(saver = ChatSearchState.Saver) { ChatSearchState() }
     val overflow = overflowItems(state, actions, onSearch = { search.open = true })
@@ -547,7 +554,7 @@ fun ChatContent(
                 onPhoneChoice = onPhoneChoice,
             )
         } else {
-            ChatColumn(state, showMenu, onDrawer, onStatus, actions, listState, overflow, composerFocus, search, aboveComposer)
+            ChatColumn(state, showMenu, onDrawer, onStatus, actions, listState, overflow, composerFocus, search, aboveComposer, refused)
         }
     }
     ChatSheets(state, actions, overflow)
@@ -565,6 +572,7 @@ private fun ChatColumn(
     composerFocus: FocusRequester,
     search: ChatSearchState,
     aboveComposer: @Composable () -> Unit,
+    refused: Boolean,
 ) {
     val colors = MaterialTheme.tsukaima
     val found = remember(state.chat.items, search.query, search.open) { if (search.open) ChatSearch.matches(state.chat.items, search.query) else emptyList() }
@@ -600,9 +608,10 @@ private fun ChatColumn(
         // Commands the agent left running: the chip takes the context meter's place on the line.
         val chip: (@Composable () -> Unit)? =
             if (state.runningProcesses > 0) ({ ProcessChip(state.runningProcesses, actions.onProcesses) }) else null
-        if (state.offline) {
-            // No Hermes: the line says so, and how old the transcript on screen is when it is the phone's copy.
-            OfflineBar(savedAt = state.savedAt, onClick = onStatus)
+        if (state.offline || refused) {
+            // No Hermes: the line says so (or that Hermes refused the socket, which its status poll does not see), and
+            // how old the transcript on screen is when it is the phone's copy.
+            OfflineBar(savedAt = state.savedAt, onClick = onStatus, refused = refused)
         } else if (state.reasoningPickable) {
             ReasoningStatusLine(
                 effort = state.chat.reasoningEffort,

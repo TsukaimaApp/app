@@ -153,6 +153,7 @@ fun TsukaimaNavHost(
                     locked = locked,
                 ),
                 devices = container.devices,
+                refused = container.gateway.refused,
             )
         }
         composable(Route.Cron.path) {

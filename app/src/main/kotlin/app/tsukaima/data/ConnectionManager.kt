@@ -204,9 +204,13 @@ class ConnectionManager(
     /**
      * Starts polling and gateway management (idempotent). The first call also starts the one long-lived
      * collector of [GatewayClient.serverRequests], which [stop] does not cancel. If a background loop is
-     * running it is kept and switched to the foreground interval, polling at once.
+     * running it is kept and switched to the foreground interval, polling at once. Back in the foreground, a gateway
+     * waiting out Hermes's refusal tries again now ([GatewayClient.retryNow], D21).
      */
-    override fun start() = run(pollMs)
+    override fun start() {
+        run(pollMs)
+        gateway.retryNow()
+    }
 
     /**
      * Like [start], for the foreground service while the app is in the background: keeps the gateway
@@ -335,13 +339,17 @@ class ConnectionManager(
         }
     }
 
-    /** Called after a successful sign-in (or sign-out): clears [authRequired] and re-syncs the gateway now. */
+    /**
+     * Called after a successful sign-in (or sign-out): clears [authRequired] and re-syncs the gateway now. New
+     * credentials may be what Hermes refused, so a gateway waiting out a refusal tries again now ([GatewayClient.retryNow]).
+     */
     fun clearAuthRequired() {
         synchronized(lock) {
             authEpoch++
             _authRequired.value = false
         }
         wake.trySend(Unit)
+        gateway.retryNow()
     }
 
     /**
