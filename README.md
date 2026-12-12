@@ -234,6 +234,7 @@ every Android 10+ phone is 64-bit ARM.
 - [`docs/protocol/README.md`](docs/protocol/README.md): auth, WebSocket RPC and REST endpoints.
 - [`docs/voice.md`](docs/voice.md): voice mode, live voice and the assistant slot in detail.
 - [`docs/building.md`](docs/building.md): release signing and the smoke test.
+- [`docs/state-machines.md`](docs/state-machines.md): how explicit state machines are written, and their catalogue.
 - [`design/`](design/): the design handoff, starting at `design/HANDOFF.md`.
 - [`site/`](site/): the source of [tsukaima.app](https://tsukaima.app).
 

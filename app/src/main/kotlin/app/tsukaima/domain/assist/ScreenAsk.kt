@@ -32,6 +32,24 @@ sealed interface ScreenAskEffect {
  * The rule for when the picture of the screen leaves the phone: never on the gesture alone. A finished circle sends
  * that part; a spoken turn sent without a circle takes the whole screen with it; after that the picture has gone
  * and only a corrected frame sends again. A blank picture and a closed sheet send nothing.
+ *
+ * State machine: ScreenAsk (docs/state-machines.md#screenask)
+ *
+ * Decider form: past-tense methods return the [ScreenAskEffect] to run, null when the event is refused. Conversion to
+ * a pure `next(state, event)` is pending (sm-w06). Rows (start rows come from the constructor; `f`, `g` are frames):
+ *
+ *     (start) --captured = false--> None
+ *     (start) --captured, blank--> Unreadable
+ *     (start) --captured, not blank--> Held
+ *     Held --circled(f)--> Sent(part, f) [SendPart(f, interruptRunning = false)]
+ *     Sent(part, f) --circled(g), g != f--> Sent(part, g) [SendPart(g, interruptRunning = true)]
+ *     Held --spoke--> Sent(whole) [AttachWhole]
+ *     any --closed--> None
+ *     Refused: circled(f) in Sent(part, f); circled in Sent(whole); spoke in Sent;
+ *       circled and spoke in None and Unreadable.
+ *     Threading: unguarded; its holder (AssistScreen in assist/AssistActivity.kt) calls it on the main thread.
+ *
+ * Pinned by ScreenAskTableTest.
  */
 class ScreenAsk(captured: Boolean, blank: Boolean) {
     private val _state = MutableStateFlow<ScreenAskState>(

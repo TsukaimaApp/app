@@ -40,6 +40,20 @@ sealed interface NotificationCommand {
  *
  * [prefs] (Settings → Notifications) is read per decision: a kind switched off is never posted, but its
  * bookkeeping (transitions, snapshots, cancellations) carries on, so switching it back on does not replay old news.
+ *
+ * State machine: NotificationCoordinator (docs/state-machines.md#notificationcoordinator)
+ *
+ * A decision table with per-kind bookkeeping, not one machine: the list above stands for the other kinds. Only the
+ * gateway-down tracking ([onGatewayStatus], state `gatewayDown`: Up, or Down(Stopped | Offline)) is tabulated.
+ * The event is the polled status; "posts" means in the background with Alerts on, otherwise nothing is posted:
+ *
+ *     Up --Stopped | Offline--> Down(that) [Post gateway alert]
+ *     Down(a) --the other of Stopped | Offline--> Down(that) [Post gateway alert]
+ *     Down(a) --a again--> Down(a)
+ *     Down(a) --anything else (null, Idle, a turn)--> Up [Cancel GATEWAY_ID]
+ *     Up --anything else--> Up
+ *     Refused: none; every poll is recorded, in the foreground too, so returning to a known-down gateway is quiet.
+ *     Threading: [onGatewayStatus] is @Synchronized on the coordinator, like the rest of its bookkeeping.
  */
 class NotificationCoordinator(
     private val answered: Set<String>,

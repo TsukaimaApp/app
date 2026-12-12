@@ -444,3 +444,7 @@ Design: `specs/2026-12-09-device-assistant-design.md`; plan: `plans/2026-12-09-d
   untrusted launch never starts live voice; a typed model name must be one word that is not a flag.
 - **Not verified:** everything on a device. Whether `onHandleScreenshot` arrives before 0.7 s on the user's phone,
   the drawing, and whether the live voice obeys the instruction to delegate.
+
+## State machines (2026-12-12)
+
+- Ruling (2026-12-12): explicit state machines follow `docs/state-machines.md` (a `Step(state, effects)` result, the `State machine:` KDoc marker, transition-table tests, the catalogue kept in sync by `StateMachineCatalogueTest`); `ChatReducer` stays a reducer — cost if wrong: docs and test helpers only, no production code depends on it yet.

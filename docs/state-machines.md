@@ -1,0 +1,204 @@
+# State machines
+
+How Tsukaima writes an explicit state machine, and a catalogue of the ones that exist. Agents find every marked
+machine with `rg 'State machine:' app/src/main`. `StateMachineCatalogueTest` keeps the catalogue below and those
+markers in sync.
+
+## How to write one
+
+**When.** Make a lifecycle explicit when two or more flags, nullables or jobs encode one lifecycle, when an async
+result can land in the wrong state, or when a confirmed bug came from an illegal combination of flags. Lone toggles,
+Compose-local open/closed flags and stateless predicates stay as they are.
+
+**Shape.** An Android-free machine lives in `domain/<area>/<Name>.kt`. A UI-only one may sit next to its composable
+as an `internal object`, but it is still pure.
+
+- `sealed interface <Name>State`: each `data object` / `data class` has a one-line KDoc saying what is true in it.
+  Data that belongs to one phase lives in that state.
+- `sealed interface <Name>Event`: past-tense facts (`Circled`, `TicketReady`, `Dropped`).
+- `sealed interface <Name>Effect`: imperative verbs (`SendPart`, `Post`, `Cancel`, `StartTimer`).
+- `object <Name> { fun next(state, event, …): Step<State, Effect> }`: pure, with no coroutines, Android, IO, clock
+  or randomness; those are passed in (`now`, `flair`).
+- [`Step`](../app/src/main/kotlin/app/tsukaima/domain/Step.kt) is `Step(state, effects)`. The same state with no
+  effects means the event was ignored or refused; every refusal is listed in the KDoc table. The holder runs the
+  effects in list order.
+
+**Generation guard.** An async result carries the token it was issued under (generation, epoch or send id), and the
+machine drops a result whose token is stale. Call it a generation guard everywhere.
+
+**Holder.** Exactly one `MutableStateFlow<State>` (or one `var state` inside an actor or single-threaded scope) and
+one `dispatch(event)` that computes the `Step`, publishes the state, then runs the effects in an exhaustive `when`.
+No mirrored copies (`_state.value = machine.state.value`). Jobs live in the holder, keyed to the state that started
+them, and are cancelled when that state is left. The KDoc states the threading model in one of three forms:
+
+- "runs in [scope], single-threaded; fields unguarded";
+- "actor with sealed Input and epoch";
+- "one lock guards X; never taken by a callback".
+
+**Projections.** What the UI shows (status labels, tones, voice phases, captions) is a pure function or extension
+val of the machine state, never stored beside it. A predicate over a sealed type is declared once, public, in that
+type's file: three private copies of "waiting" once drifted apart.
+
+**KDoc marker.** The machine's main declaration KDoc opens with the rule in plain words, then the literal marker
+line `State machine: <Name> (docs/state-machines.md#<anchor>)`, then the table: one `From --event--> To [effects]`
+per line, then `Refused:` and `Threading:` lines. Wire names go in backticks.
+
+**Tests.** `<Name>Test.kt` in the mirror package. The helpers in `app/src/test/kotlin/app/tsukaima/domain/
+TransitionTable.kt` give `Row(from, event, to, effects)`, `assertTable(next, rows)` (the failure names each wrong
+row) and `assertCovers(states, events, rows, stateKind, eventKind)` (every state and event pair has a row, a
+transition or a declared refusal). Every line of the KDoc table is a row. Each confirmed bug also gets its own
+sentence-named regression test.
+
+### Sketch of the target shape
+
+A toy, not code from the app:
+
+```kotlin
+/** What the door is doing. */
+sealed interface DoorState {
+    /** Shut; a code opens it. */
+    data object Shut : DoorState
+    /** Open since [since]; closes by itself after [HOLD_MS]. */
+    data class Open(val since: Long) : DoorState
+}
+
+sealed interface DoorEvent {
+    data class CodeEntered(val ok: Boolean, val now: Long) : DoorEvent
+    data class TimerFired(val now: Long) : DoorEvent
+}
+
+sealed interface DoorEffect {
+    data object Unlatch : DoorEffect
+    data object Latch : DoorEffect
+}
+
+/**
+ * The door opens only for a right code and shuts itself after [HOLD_MS].
+ *
+ * State machine: Door (docs/state-machines.md#door)
+ *
+ *     Shut --CodeEntered(ok)--> Open(now) [Unlatch]
+ *     Open --TimerFired, held HOLD_MS--> Shut [Latch]
+ *     Refused: CodeEntered(not ok) in Shut; CodeEntered in Open; TimerFired in Shut or before HOLD_MS.
+ *     Threading: runs in the holder's scope, single-threaded; fields unguarded.
+ */
+object Door {
+    const val HOLD_MS = 5_000L
+
+    fun next(state: DoorState, event: DoorEvent): Step<DoorState, DoorEffect> = when {
+        state is DoorState.Shut && event is DoorEvent.CodeEntered && event.ok ->
+            Step(DoorState.Open(event.now), listOf(DoorEffect.Unlatch))
+        state is DoorState.Open && event is DoorEvent.TimerFired && event.now - state.since >= HOLD_MS ->
+            Step(DoorState.Shut, listOf(DoorEffect.Latch))
+        else -> Step(state)
+    }
+}
+```
+
+[ScreenAsk](#screenask) is the closest machine in the app today, but it is in decider form (a class with
+past-tense methods returning an effect or null), not this shape; converting it is sm-w06.
+
+## Catalogue
+
+One row per machine. `Marker` is `yes` when the file carries the marker line, `pending` when the entry is
+catalogued but its file has not been given the marker yet. The test reads this table.
+
+| Machine | Anchor | File | Form | Marker |
+|---|---|---|---|---|
+| ScreenAsk | screenask | app/src/main/kotlin/app/tsukaima/domain/assist/ScreenAsk.kt | decider; conversion pending (sm-w06) | yes |
+| ChatReducer | chatreducer | app/src/main/kotlin/app/tsukaima/domain/chat/ChatReducer.kt | reducer | pending |
+| NotificationCoordinator | notificationcoordinator | app/src/main/kotlin/app/tsukaima/notifications/NotificationCoordinator.kt | decision table / per-kind bookkeeping | yes |
+| GatewayClient | gatewayclient | app/src/main/kotlin/app/tsukaima/data/gateway/GatewayClient.kt | actor with sealed Input and epoch; publishes ConnectionState | pending |
+| AgentStatus | agentstatus | app/src/main/kotlin/app/tsukaima/domain/chat/AgentStatus.kt | projection | pending |
+
+### ScreenAsk
+
+When the picture of the screen leaves the phone in the assistant sheet.
+
+- File: `domain/assist/ScreenAsk.kt`. Holder: `AssistScreen` in `assist/AssistActivity.kt`, which still mirrors
+  `ScreenAsk.state` into its own flow and rebuilds the machine on every `hold()`.
+- States: `None`, `Held`, `Sent(part, frame)`, `Unreadable`. Events (methods): `circled(frame)`, `spoke()`,
+  `closed()`. Effects: `SendPart(frame, interruptRunning)`, `AttachWhole`.
+- Form: decider. The transition table is in the class KDoc; conversion to `next(state, event)` is sm-w06.
+- Tests: `ScreenAskTest`, `ScreenAskTableTest`.
+
+### ChatReducer
+
+The pure fold of gateway frames and local UI actions into `ChatState`.
+
+- File: `domain/chat/ChatReducer.kt`. Holder: `ChatViewModel` and its helpers, which run the RPCs and report each
+  half back (`onSubmitted` then `onSubmitAccepted`, `onStopRequested` then `onStopAck`).
+- Form: reducer, `(ChatState, input) -> ChatState`, effects left to the caller. It stays a reducer and is not
+  migrated to `Step`. Impure inputs (`now`, `flair`) are passed in.
+- Tests: `ChatReducerTest`, `ChatReducerBaselineTest`, the `Recorded*Test` fixtures.
+- Marker: pending.
+
+### NotificationCoordinator
+
+The decisions behind every notification, free of Android and coroutines.
+
+- File: `notifications/NotificationCoordinator.kt`. Holder: `NotificationHub`.
+- Form: a decision table with per-kind bookkeeping (approvals, connection operations, task done, gateway, cron,
+  pairing), not one machine. Only the gateway-down tracking is tabulated in the KDoc; the KDoc bullet list covers
+  the rest.
+- Threading: every bookkeeping method is `@Synchronized` on the coordinator.
+- Tests: `NotificationCoordinatorTest`.
+
+### GatewayClient
+
+The long-lived chat WebSocket and the `ConnectionState` it publishes.
+
+- File: `data/gateway/GatewayClient.kt`; states in `data/gateway/ConnectionState.kt`: `Disconnected`,
+  `Connecting`, `Connected`, `Reconnecting`.
+- Form: actor with a sealed `Input` (`Connect`, `Disconnect`, `Send`, `TicketReady`, `TicketFailed`, `Opened`,
+  `Message`, `Dropped`, `Tick`, `Retry`) and an epoch. Every socket and timer input carries the epoch it was created
+  in, so late callbacks from a dead socket are dropped: the generation guard.
+- Threading: actor-confined state, inputs handled one at a time in arrival order.
+- Tests: `GatewayClientTest`.
+- Marker: pending.
+
+### AgentStatus
+
+What the agent is doing, as shown in the chat status line, and the predicates derived from it.
+
+- File: `domain/chat/AgentStatus.kt`. Produced by `ChatReducer`; read by the chat, voice and live voice screens.
+- Form: projection. Each status carries its own label and tone; `running` and `turnLive` are extension vals
+  declared once in this file. `voicePhase` in `domain/voice/VoiceState.kt` is a further projection.
+- Tests: `AgentStatusTest`.
+- Marker: pending.
+
+## Pending conversions
+
+Implicit machines found in the audit and not converted yet. The ids are audit ids, 2026-12 polish pass. Each later
+unit deletes its row here and adds its catalogue entry above in the same commit.
+
+| Id | Title | Note |
+|---|---|---|
+| sm-w02 | One public AgentStatus.awaitsUser (Connection included) used by reducer, voice, live voice and the sheet | |
+| sm-w03 | Gateway prompt lifecycle: no silent loss after a reconnect (CanonicalWire PromptBook + re-attach) | sm-b01 fixed in place |
+| sm-w04 | Explicit attachments on the 1.0 wire: drop CanonicalWire.staged | sm-b02 fixed in place |
+| sm-w05 | AssistSheet phase: explicit SheetPhase for AssistActivity | sm-b04, sm-b05 fixed in place |
+| sm-w06 | ScreenAsk as a pure reducer with delivery; VM ScreenHandoff and typed AssistNote | |
+| sm-w07 | Selection frames normalised to 0..1; no coerceIn crash after rotation | |
+| sm-w08 | Assistant model apply state (attempted vs applied) | |
+| sm-w11 | Media playback: VideoPhase reducer and two-way exclusivity | |
+| sm-w12 | Device request queue with per-request leases (DeviceQueue) | sm-b14 fixed in place |
+| sm-w13 | Live session stage: LiveStage reducer, LiveEvent.Lost, mute re-apply | |
+| sm-w14 | Live delegation: the old turn's end never settles a capped delegation | |
+| sm-w15 | Chat reducer fixes: restored status, failed echoes, fallback exit | |
+| sm-w16 | Status screen gateway action and refresh | |
+| sm-w17 | Connection manager account scoping: auth epoch, account pointers, wake drain, per-URL poll | |
+| sm-w18 | Drawer list and search: one superseding load per server | |
+| sm-w19 | Cron editor session id and a single load slot | |
+| sm-w20 | Settings: account op guard, connection-test result per URL, per-section loaded state | |
+| sm-w21 | Background hand-off: decision under lock, deferred stopService | |
+| sm-w22 | Widget approvals per id | |
+| sm-w24 | Small UI guards: code copy crash, connection env, reasoning cast, subagent tail and draft, Settings single-top | |
+| sm-w25 | VM helpers: ChatReconnector flush reconnect, single EditMode | |
+| sm-w26 | ChatViewModel: loss during the open's tail, conditional rename rollback | |
+| sm-w27 | Voice and assist small fixes: fence predicate, language change while transcribing, cold-start screenshot | |
+| sm-w28 | Optional, L: VoiceController MicState and speech-queue reducer | |
+| sm-w29 | Optional, L: live delegation sealed state | |
+
+sm-w09 (AppLock away period), sm-w10 (composer send-menu gate) and sm-w23 (phone alarms lock and boot reschedule)
+landed as fixes and are not listed.
