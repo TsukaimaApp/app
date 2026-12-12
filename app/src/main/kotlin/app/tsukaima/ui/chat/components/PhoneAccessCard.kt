@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import app.tsukaima.domain.device.Capability
 import app.tsukaima.domain.device.DeviceChoice
 import app.tsukaima.domain.device.DevicePrompt
+import app.tsukaima.domain.device.DevicePrompts
 import app.tsukaima.domain.device.HealthMetric
 import app.tsukaima.ui.components.IconName
 import app.tsukaima.ui.components.MenuItem
@@ -142,9 +143,18 @@ fun PhoneAccessCard(prompt: DevicePrompt, onChoice: (DeviceChoice) -> Unit, modi
  * "Always for these" for several kinds of data, "Always for heart rate" for one. The one kind is named from its grant
  * key (`health.read:heart_rate`), not the chip: chips can be several words ("Resting heart rate") or a logged entry
  * ("Body fat 21.5 %").
+ *
+ * Other capabilities are named from their grant keys too, in Settings' words ([DevicePrompts.grantLabel]), not from
+ * the tool: one key can cover more than the tool asked for, and the choice must say so. Setting an alarm grants
+ * `alarms.manage`, which also lets Hermes cancel alarms unasked, so it reads "Always for alarms: set and cancel",
+ * never "Always for alarms: set".
  */
 internal fun alwaysLabel(prompt: DevicePrompt): String =
     when {
+        prompt.capability != Capability.Health && prompt.keys.isNotEmpty() ->
+            "Always for " + prompt.keys.sorted().joinToString(", ") { key ->
+                DevicePrompts.grantLabel(key).replaceFirstChar { it.lowercase(Locale.ENGLISH) }
+            }
         prompt.capability != Capability.Health -> "Always for " + prompt.tool.lowercase().replace(" · ", ": ")
         prompt.keys.size == 1 -> {
             val metric = HealthMetric.ofWire(prompt.keys.single().substringAfter(':'))

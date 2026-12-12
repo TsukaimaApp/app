@@ -54,14 +54,34 @@ class AlwaysLabelTest {
     }
 
     @Test
-    fun `other capabilities are named by their tool`() {
+    fun `other capabilities are named by their grant key, in Settings' words`() {
         assertEquals(
-            "Always for calendar: read",
+            "Always for calendar: read events",
             alwaysLabel(prompt(listOf("Work"), setOf("calendar.read"), tool = "Calendar · read", capability = Capability.Calendar)),
         )
         assertEquals(
-            "Always for alarms: set",
+            "Always for location: current position",
+            alwaysLabel(prompt(emptyList(), setOf("location.read"), tool = "Location · read", capability = Capability.Location)),
+        )
+    }
+
+    @Test
+    fun `setting an alarm says the always choice also lets Hermes cancel alarms`() {
+        assertEquals(
+            "Always for alarms: set and cancel",
             alwaysLabel(prompt(listOf("7:00"), setOf("alarms.manage"), tool = "Alarms · set", capability = Capability.Alarms)),
+        )
+        assertEquals(
+            "Always for alarms: set and cancel",
+            alwaysLabel(prompt(listOf("Tea"), setOf("alarms.manage"), tool = "Alarms · cancel", capability = Capability.Alarms)),
+        )
+    }
+
+    @Test
+    fun `a capability without grant keys falls back to its tool`() {
+        assertEquals(
+            "Always for contacts: look up",
+            alwaysLabel(prompt(listOf("Ann"), emptySet(), tool = "Contacts · look up", capability = Capability.Contacts)),
         )
     }
 }
