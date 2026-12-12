@@ -39,14 +39,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import app.tsukaima.ui.components.IconName
 import app.tsukaima.ui.components.TsukaimaIcon
 import app.tsukaima.ui.theme.Dimens
 import app.tsukaima.ui.theme.TsukaimaShapes
 import app.tsukaima.ui.theme.TsukaimaType
 import app.tsukaima.ui.theme.tsukaima
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
@@ -62,13 +66,30 @@ internal object AudioPlayback {
     var durationMs by mutableLongStateOf(0L)
         private set
 
-    /** Plays [file] as [forPath] from its start; false when it cannot be played (not audio the phone knows). */
-    fun start(forPath: String, file: File): Boolean {
+    /**
+     * Counts [start] and [stop] calls, all made on the main thread. A start whose prepare finishes after the count
+     * moved on (another card started, or [stop] ran because the chat left the screen) drops its player instead of
+     * sounding over the newer state.
+     */
+    private var generation = 0
+
+    /**
+     * Plays [file] as [forPath] from its start; false when it cannot be played (not audio the phone knows). The
+     * prepare, which reads and probes the whole file, runs on [Dispatchers.IO] so a large clip does not stall the UI.
+     * A start overtaken while it prepared (see [generation]) is not a failure: it releases its player and returns
+     * true. A cancelled caller gets its player released too, and the cancellation rethrown.
+     */
+    suspend fun start(forPath: String, file: File): Boolean {
         stop()
+        val mine = generation
         val p = MediaPlayer()
         return try {
             p.setDataSource(file.path)
-            p.prepare()
+            withContext(Dispatchers.IO) { p.prepare() }
+            if (mine != generation) {
+                p.release()
+                return true
+            }
             p.setOnCompletionListener {
                 playing = false
                 runCatching { it.seekTo(0) }
@@ -79,6 +100,9 @@ internal object AudioPlayback {
             durationMs = p.duration.toLong().coerceAtLeast(0)
             playing = true
             true
+        } catch (e: CancellationException) {
+            p.release()
+            throw e
         } catch (e: Exception) { // IOException, IllegalStateException: an unsupported or broken file
             Log.w("Tsukaima", "audio: cannot play", e)
             p.release()
@@ -103,6 +127,7 @@ internal object AudioPlayback {
     }
 
     fun stop() {
+        generation++
         player?.let { p -> runCatching { p.stop() }; p.release() }
         player = null
         path = null
@@ -141,12 +166,15 @@ private fun ProgressLine(fraction: Float, modifier: Modifier = Modifier) {
 
 /**
  * Plays an audio file the agent delivered, in its card: the round button fetches the file on the first tap
- * ([file], null when it cannot be fetched) and then plays and pauses it; the line and "0:44 / 2:10" follow.
+ * ([file], null when it cannot be fetched) and then plays and pauses it; the line and "0:44 / 2:10" follow. A fetch
+ * that finishes after the app left the screen does not start playing: the chat's ON_STOP stop() had nothing to stop
+ * yet, and the tap scope keeps running while the activity is stopped.
  */
 @Composable
 fun AudioStrip(path: String, name: String, file: suspend (String) -> File?, modifier: Modifier = Modifier) {
     val colors = MaterialTheme.tsukaima
     val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var loading by remember(path) { mutableStateOf(false) }
     var failed by remember(path) { mutableStateOf(false) }
     val mine = AudioPlayback.path == path
@@ -171,8 +199,10 @@ fun AudioStrip(path: String, name: String, file: suspend (String) -> File?, modi
             failed = false
             scope.launch {
                 val fetched = file(path)
+                // Skipped in the background is not a failure: the card just offers "Tap to play" again.
+                failed = fetched == null ||
+                    (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !AudioPlayback.start(path, fetched))
                 loading = false
-                failed = fetched == null || !AudioPlayback.start(path, fetched)
             }
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -246,7 +276,8 @@ fun VideoFrame(path: String, name: String, file: suspend (String) -> File?, modi
                             if (fetched == null) failed = true else local = fetched
                         }
                     }
-                },
+                }
+                .semantics { contentDescription = "Video: $name" },
             contentAlignment = Alignment.Center,
         ) {
             if (shown != null) {
