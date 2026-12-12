@@ -90,8 +90,10 @@ class GatewayService : Service() {
          * The foreground service type for a phone on API level [sdk]. `dataSync` is for a transfer that ends; from
          * Android 15 the system stops it after six hours in a day, and the connection to Hermes has no end. From
          * Android 14, where the type exists, the service runs as `specialUse` (no time limit; the manifest names
-         * the use). Below that types carry no limit and `dataSync` stays.
+         * the use). Below that types carry no limit and `dataSync` stays. InlinedApi is suppressed because lint cannot
+         * follow the guard through [sdk]; the constant is an inlined int, chosen only from UPSIDE_DOWN_CAKE.
          */
+        @android.annotation.SuppressLint("InlinedApi")
         internal fun foregroundType(sdk: Int): Int =
             if (sdk >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
             else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC

@@ -1,6 +1,7 @@
 package app.tsukaima.device
 
 import android.content.Context
+import androidx.core.content.edit
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.aggregate.AggregateMetric
 import androidx.health.connect.client.aggregate.AggregationResult
@@ -190,8 +191,10 @@ class PrefsDeviceStore(context: Context) : DeviceStore {
     }
 
     override fun save(state: DeviceState) {
-        prefs.edit().putString("device_id", state.deviceId).putString("token", state.token)
-            .remove("health").putStringSet("enabled", state.enabled.map { it.name }.toSet()).putStringSet("always", state.always).apply()
+        prefs.edit {
+            putString("device_id", state.deviceId).putString("token", state.token)
+                .remove("health").putStringSet("enabled", state.enabled.map { it.name }.toSet()).putStringSet("always", state.always)
+        }
     }
 
     private fun random(bytes: Int): String = ByteArray(bytes).also { java.security.SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it) }

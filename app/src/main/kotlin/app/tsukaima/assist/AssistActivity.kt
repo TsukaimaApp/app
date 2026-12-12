@@ -23,6 +23,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.get
+import androidx.core.graphics.scale
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -336,7 +338,7 @@ class AssistScreen : ViewModel() {
         }
         bitmap = copy
         val blank = copy != null &&
-            ScreenShot.isBlank(ScreenShot.samplePoints(copy.width, copy.height).map { (x, y) -> copy.getPixel(x, y) }.toIntArray())
+            ScreenShot.isBlank(ScreenShot.samplePoints(copy.width, copy.height).map { (x, y) -> copy[x, y] }.toIntArray())
         ask = ScreenAsk(captured = copy != null, blank = blank)
         _shot.value = copy?.takeUnless { blank }?.asImageBitmap()
         _thumbnail.value = null
@@ -382,7 +384,7 @@ class AssistScreen : ViewModel() {
         // Scaled and compressed when it is read, which the sender does off the main thread.
         val bytes by lazy {
             val (w, h) = AssistSheetPolicy.scale(source.width, source.height)
-            val scaled = if (w == source.width && h == source.height) source else Bitmap.createScaledBitmap(source, w, h, true)
+            val scaled = if (w == source.width && h == source.height) source else source.scale(w, h)
             ByteArrayOutputStream().also { scaled.compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
         }
         return object : PickedFile {

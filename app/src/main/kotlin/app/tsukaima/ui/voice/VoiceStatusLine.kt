@@ -84,7 +84,7 @@ private fun liveLine(phase: VoicePhase, status: AgentStatus, live: LiveInfo): Vo
  * at the leading edge (the assist sheet).
  */
 @Composable
-fun VoiceStatusLine(line: VoiceLine, fontSize: TextUnit = 16.sp, modifier: Modifier = Modifier, centred: Boolean = true) {
+fun VoiceStatusLine(line: VoiceLine, modifier: Modifier = Modifier, fontSize: TextUnit = 16.sp, centred: Boolean = true) {
     val colors = MaterialTheme.tsukaima
     val visual = statusVisual(line.tone, line.pulsing, colors)
     Row(

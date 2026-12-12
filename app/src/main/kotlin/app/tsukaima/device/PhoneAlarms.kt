@@ -13,6 +13,7 @@ import android.media.RingtoneManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.edit
 import app.tsukaima.R
 import app.tsukaima.data.api.HermesJson
 import app.tsukaima.domain.device.AlarmBook
@@ -121,7 +122,7 @@ class PrefsAlarmBook(private val context: Context) : AlarmBook {
                 put("weekdays", JsonArray(a.weekdays.map(::JsonPrimitive)))
             } as JsonObject
         })
-        prefs.edit().putString("alarms", json.toString()).apply()
+        prefs.edit { putString("alarms", json.toString()) }
     }
 }
 

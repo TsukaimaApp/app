@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-    <!-- "Share my location" in the composer's attach sheet: asked for when it is first used, read once per use. -->
+    <!-- "Share my location" in the composer's attach sheet, and Phone access → Location: asked for when first used, read once per use. -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-feature android:name="android.hardware.location" android:required="false" />
@@ -24,8 +24,6 @@
     <!-- Phone access: each is asked when its switch in Settings is turned on, never before. -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.WRITE_CALENDAR" />
-    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
-    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <!-- Alarms and timers Hermes sets ring at their exact time, and are scheduled again after a restart. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />

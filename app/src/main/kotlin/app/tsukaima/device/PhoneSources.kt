@@ -98,7 +98,8 @@ class SystemLocator(private val context: Context) : Locator {
         context.has(Manifest.permission.ACCESS_FINE_LOCATION) || context.has(Manifest.permission.ACCESS_COARSE_LOCATION)
 
     // The permission is checked first ([granted]), in a form lint does not follow; a SecurityException is caught too.
-    @android.annotation.SuppressLint("MissingPermission")
+    // FUSED_PROVIDER is the inlined string "fused", used only from API 31 (S); lint flags it before the takeIf.
+    @android.annotation.SuppressLint("MissingPermission", "InlinedApi")
     override suspend fun current(): LocationFix? {
         if (!granted()) return null
         val manager = context.getSystemService(LocationManager::class.java) ?: return null
