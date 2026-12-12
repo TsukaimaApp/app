@@ -349,7 +349,7 @@ fun ChatScreen(
         showMenu = showMenu,
         onDrawer = onMenu,
         onStatus = onStatus,
-        aboveComposer = { if (phonePrompt != null && devices != null) PhoneAccessCard(phonePrompt, devices::answer) },
+        aboveComposer = { if (phonePrompt != null) devices?.let { PhoneAccessCard(phonePrompt, it::answer) } },
         // Built once per view model: a new instance on every state emission would recompose every transcript row.
         actions = remember(vm) { ChatActions(
             onInput = vm::setInput,
@@ -972,7 +972,9 @@ internal fun messageItems(state: ChatUiState, actions: ChatActions): List<MenuIt
 private fun ChatSheets(state: ChatUiState, actions: ChatActions, overflow: List<MenuItem>) {
     val dismiss = { actions.onMenu(null) }
     // A sheet's items are built only while it is the open one: this runs on every emission (each streamed delta).
-    PickerSheet(state.menu == ChatMenu.Model, dismiss, "Model", if (state.menu == ChatMenu.Model) modelNodes(state, actions) else emptyList())
+    // The model tree reads only these keys, so a streamed delta reuses it instead of rebuilding every node.
+    val models = if (state.menu == ChatMenu.Model) remember(state.models, state.model, state.provider, actions) { modelNodes(state, actions) } else emptyList()
+    PickerSheet(state.menu == ChatMenu.Model, dismiss, "Model", models)
     MenuSheet(state.menu == ChatMenu.Workspace, dismiss, if (state.menu == ChatMenu.Workspace) workspaceItems(state, actions) else emptyList())
     MenuSheet(state.menu == ChatMenu.Overflow && overflow.isNotEmpty(), dismiss, overflow)
     MenuSheet(state.menu == ChatMenu.Reasoning, dismiss, if (state.menu == ChatMenu.Reasoning) reasoningItems(state, actions) else emptyList())

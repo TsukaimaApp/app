@@ -7,8 +7,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
@@ -45,7 +45,7 @@ sealed interface PickerNode {
 }
 
 /**
- * Bottom sheet for a tree of choices (provider → model → flavor): each level is a scrollable list, a header
+ * Bottom sheet for a tree of choices (provider → model → flavor): each level is a lazy scrolling list, a header
  * with a back arrow names the group being browsed, and a leaf pick hides the sheet before firing, exactly once
  * per visibility (like [MenuSheet]). The browsed path resets whenever the sheet is shown.
  */
@@ -99,8 +99,9 @@ fun PickerSheet(
                     modifier = Modifier.weight(1f).padding(vertical = 12.dp),
                 )
             }
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                level.forEachIndexed { index, node ->
+            // Lazy: a provider can list hundreds of models, and only the visible rows need composing.
+            LazyColumn {
+                itemsIndexed(level) { index, node ->
                     when (node) {
                         is PickerNode.Group -> TsukaimaRow(
                             title = node.label,
