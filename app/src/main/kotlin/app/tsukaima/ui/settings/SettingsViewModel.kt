@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -39,6 +40,7 @@ import app.tsukaima.data.api.ToolsetDto
 import app.tsukaima.data.prefs.CredentialStore
 import app.tsukaima.data.prefs.NotificationPrefs
 import app.tsukaima.data.prefs.ServerUrl
+import app.tsukaima.data.prefs.Settings
 import app.tsukaima.data.prefs.SettingsStore
 import app.tsukaima.data.prefs.ThemeMode
 import app.tsukaima.data.prefs.VoiceProcessing
@@ -47,6 +49,7 @@ import app.tsukaima.device.DeviceUiState
 import app.tsukaima.domain.device.Capability
 import app.tsukaima.diagnostics.CrashRecord
 import app.tsukaima.domain.voice.VoiceLanguage
+import java.io.IOException
 import java.util.Locale
 
 /** One pending or approved pairing entry, flattened from the API's loosely typed objects. */
@@ -412,7 +415,7 @@ class SettingsViewModel(
         val previous = profileWrite
         val write = viewModelScope.launch {
             previous?.join()
-            settings.update { it.copy(profile = name, model = null, modelProvider = null) }
+            persist { it.copy(profile = name, model = null, modelProvider = null) }
         }
         profileWrite = write
         loadJob?.cancel()
@@ -425,10 +428,29 @@ class SettingsViewModel(
     /** The latest profile write; never cancelled with [loadJob]. */
     private var profileWrite: Job? = null
 
+    /** Saves a settings change in the background; see [persist]. */
+    private fun save(block: (Settings) -> Settings) {
+        viewModelScope.launch { persist(block) }
+    }
+
+    /**
+     * Writes a settings change. A failed write (disk full, an I/O error) is logged and toasted instead of crashing
+     * the app; the screen keeps showing the new value until it is reopened. Only [IOException] is caught, so
+     * cancellation and programming errors still propagate.
+     */
+    private suspend fun persist(block: (Settings) -> Settings) {
+        try {
+            settings.update(block)
+        } catch (e: IOException) {
+            Log.w("Tsukaima", "settings: saving failed", e)
+            toast("Couldn’t save the setting")
+        }
+    }
+
     /** Saves the model with its provider: a new chat sends both, so a stale provider must not ride along. */
     fun setModel(provider: String, model: String) {
         _state.update { it.copy(model = model) }
-        viewModelScope.launch { settings.update { it.copy(model = model, modelProvider = provider) } }
+        save { it.copy(model = model, modelProvider = provider) }
     }
 
     /** Optimistic; reverted if the server refuses. */
@@ -464,7 +486,7 @@ class SettingsViewModel(
     /** Turns one kind of notification on or off ([NotificationPrefs]); the coordinator reads it per decision. */
     fun setNotifications(block: (NotificationPrefs) -> NotificationPrefs) {
         _state.update { it.copy(notifications = block(it.notifications)) }
-        viewModelScope.launch { settings.update { it.copy(notifications = block(it.notifications)) } }
+        save { it.copy(notifications = block(it.notifications)) }
     }
 
     /** Pairing approvals/revokes in flight, by entry: a second tap while one runs is ignored. Main thread only. */
@@ -511,11 +533,11 @@ class SettingsViewModel(
     }
 
     fun setTheme(mode: ThemeMode) {
-        viewModelScope.launch { settings.update { it.copy(theme = mode) } }
+        save { it.copy(theme = mode) }
     }
 
     fun setMaterialYou(on: Boolean) {
-        viewModelScope.launch { settings.update { it.copy(materialYou = on) } }
+        save { it.copy(materialYou = on) }
     }
 
     /** The Language sheet opens: (re)loads its options off the main thread (the TTS engine's list may have come in). */
@@ -529,19 +551,19 @@ class SettingsViewModel(
     /** Saves the voice language (null = system default); the next recogniser run and utterance use it. */
     fun setVoiceLanguage(tag: String?) {
         _state.update { it.copy(voiceLanguage = tag) }
-        viewModelScope.launch { settings.update { it.copy(voiceLanguage = tag) } }
+        save { it.copy(voiceLanguage = tag) }
     }
 
     /** Saves where voice mode recognises speech and speaks replies; the next voice session uses it. */
     /** The app lock switch; the screen has already asked the user to prove who they are before switching it on. */
     fun setAppLock(on: Boolean) {
         _state.update { it.copy(appLock = on) }
-        viewModelScope.launch { settings.update { it.copy(appLock = on) } }
+        save { it.copy(appLock = on) }
     }
 
     fun setAppLockAfter(seconds: Int) {
         _state.update { it.copy(appLockAfterSeconds = seconds) }
-        viewModelScope.launch { settings.update { it.copy(appLockAfterSeconds = seconds) } }
+        save { it.copy(appLockAfterSeconds = seconds) }
     }
 
     /** The phone's prompt did not confirm the user, so the lock stays as it was. */
@@ -549,19 +571,19 @@ class SettingsViewModel(
 
     fun setOfflineSendMinutes(minutes: Int) {
         _state.update { it.copy(offlineSendMinutes = minutes) }
-        viewModelScope.launch { settings.update { it.copy(offlineSendMinutes = minutes) } }
+        save { it.copy(offlineSendMinutes = minutes) }
     }
 
     fun setVoiceProcessing(mode: VoiceProcessing) {
         _state.update { it.copy(voiceProcessing = mode) }
-        viewModelScope.launch { settings.update { it.copy(voiceProcessing = mode) } }
+        save { it.copy(voiceProcessing = mode) }
     }
 
     /** Saves whether voice mode may use the server's GPT-Live engine; the next voice session uses it. */
     /** A pick from the list, or null for "Same as new chats". */
     fun setAssistModel(pick: AssistModel?) {
         _state.update { it.copy(assistModel = pick) }
-        viewModelScope.launch { settings.update { it.copy(assistModel = pick) } }
+        save { it.copy(assistModel = pick) }
     }
 
     /** A name typed by the user: sent to Hermes as typed (trimmed); a blank one changes nothing. */
@@ -573,12 +595,12 @@ class SettingsViewModel(
 
     fun setReadScreen(on: Boolean) {
         _state.update { it.copy(readScreen = on) }
-        viewModelScope.launch { settings.update { it.copy(readScreen = on) } }
+        save { it.copy(readScreen = on) }
     }
 
     fun setLiveVoice(on: Boolean) {
         _state.update { it.copy(liveVoice = on) }
-        viewModelScope.launch { settings.update { it.copy(liveVoice = on) } }
+        save { it.copy(liveVoice = on) }
     }
 
     /**
@@ -673,20 +695,26 @@ class SettingsViewModel(
     /**
      * "Save report to Downloads": builds the report and writes it as `tsukaima-report-<date>-<time>.txt` into the
      * phone's Downloads, for when the share sheet cannot reach where the report should go. Unlike a share it needs no
-     * screen, so it finishes after the screen was left too. With [fromCrash] the recorded crash is forgotten once the
-     * file is written. A tap while a report is being built is ignored.
+     * screen, so it finishes after the screen was left too: the work runs [NonCancellable], so leaving Settings while
+     * logcat runs still toasts the outcome (the toast is app-wide). With [fromCrash] the recorded crash is forgotten
+     * once the file is written, in the same non-cancellable block (not through [dismissCrash], whose own launch would
+     * never run on a cleared ViewModel). A tap while a report is being built is ignored.
      */
     fun saveReportFile(fromCrash: Boolean = false) {
         if (_state.value.reporting) return
         _state.update { it.copy(reporting = true) }
         viewModelScope.launch {
-            val name = reportFileName(clock())
-            val saved = withContext(io) { runCatching { saveReport(name, buildReport()) } }
-            saved.onSuccess {
-                if (fromCrash) dismissCrash()
-                toast("Report saved to Downloads: $name")
-            }.onFailure { toast("Couldn’t save the report") }
-            _state.update { it.copy(reporting = false) }
+            withContext(NonCancellable) {
+                val name = reportFileName(clock())
+                val saved = withContext(io) {
+                    runCatching { saveReport(name, buildReport()) }.onSuccess { if (fromCrash) runCatching(clearCrash) }
+                }
+                saved.onSuccess {
+                    if (fromCrash) _state.update { it.copy(lastCrash = null) }
+                    toast("Report saved to Downloads: $name")
+                }.onFailure { toast("Couldn’t save the report") }
+                _state.update { it.copy(reporting = false) }
+            }
         }
     }
 

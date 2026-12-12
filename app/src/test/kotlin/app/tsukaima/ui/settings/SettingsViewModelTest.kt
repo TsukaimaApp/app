@@ -1,6 +1,8 @@
 package app.tsukaima.ui.settings
 
+import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.datastore.preferences.core.Preferences
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -45,6 +47,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.io.File
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class SettingsViewModelTest {
@@ -222,6 +225,29 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun saveReportStillToastsAndForgetsTheCrashWhenSettingsIsLeftWhileItRuns() = runBlocking<Unit> {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val cleared = java.util.concurrent.atomic.AtomicInteger()
+        val vm = SettingsViewModel(
+            repo, store, creds, connection,
+            toast = { toasts += it },
+            buildReport = { gate.await(); "REPORT" },
+            clock = { 1_796_775_000_000L },
+            lastCrash = { crash },
+            clearCrash = { cleared.incrementAndGet() },
+        ).also { vms += it }
+        vm.await { it.lastCrash != null }
+
+        vm.saveReportFile(fromCrash = true)
+        vm.viewModelScope.coroutineContext[Job]?.cancel() // Back while logcat runs: the nav entry clears the ViewModel
+        gate.countDown()
+
+        val name = reportFileName(1_796_775_000_000L)
+        withTimeout(STORE_TIMEOUT_MS) { while ("Report saved to Downloads: $name" !in toasts) kotlinx.coroutines.delay(10) }
+        assertEquals(1, cleared.get()) // the banner does not come back on the next visit
+    }
+
+    @Test
     fun reportFileNameCarriesTheLocalDateAndTime() {
         assertEquals("tsukaima-report-20261209-142233.txt", reportFileName(1_796_826_153_000L, java.time.ZoneId.of("UTC")))
     }
@@ -391,6 +417,75 @@ class SettingsViewModelTest {
         vm.setLiveVoice(false)
         assertFalse(awaitStore { !it.liveVoice }.liveVoice)
         vm.await { !it.liveVoice }
+    }
+
+    /** A ViewModel that has had its first settings emission, so writes through it are safe; see [STORE_TIMEOUT_MS]. */
+    private suspend fun seededVm(): SettingsViewModel {
+        store.update { it.copy(theme = ThemeMode.Dark) }
+        return vm().also { it.await { s -> s.theme == ThemeMode.Dark } }
+    }
+
+    @Test
+    fun appLockAndItsDelayPersist() = runBlocking<Unit> {
+        val vm = seededVm()
+        vm.setAppLock(true)
+        vm.setAppLockAfter(300)
+        awaitStore { it.appLock && it.appLockAfterSeconds == 300 }
+        vm.await { it.appLock && it.appLockAfterSeconds == 300 }
+    }
+
+    @Test
+    fun offlineSendMinutesPersistsEvenAtZero() = runBlocking<Unit> {
+        val vm = seededVm()
+        vm.setOfflineSendMinutes(0)
+        assertEquals(0, awaitStore { it.offlineSendMinutes == 0 }.offlineSendMinutes)
+        vm.await { it.offlineSendMinutes == 0 }
+    }
+
+    @Test
+    fun materialYouPersists() = runBlocking<Unit> {
+        val vm = seededVm()
+        vm.setMaterialYou(true)
+        assertTrue(awaitStore { it.materialYou }.materialYou)
+    }
+
+    @Test
+    fun aFailedSettingsWriteToastsInsteadOfCrashing() = runBlocking<Unit> {
+        val disk = PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(tempDir.root, "full.preferences_pb") })
+        SettingsStore(disk).update { it.copy(theme = ThemeMode.Dark) }
+        val full = object : DataStore<Preferences> {
+            override val data = disk.data
+            override suspend fun updateData(transform: suspend (t: Preferences) -> Preferences): Preferences =
+                throw IOException("disk full")
+        }
+        val vm = SettingsViewModel(repo, SettingsStore(full), creds, connection, toast = { toasts += it }).also { vms += it }
+        vm.await { it.theme == ThemeMode.Dark }
+
+        vm.setAppLock(true)
+        withTimeout(STORE_TIMEOUT_MS) { while (toasts.isEmpty()) kotlinx.coroutines.delay(10) }
+        vm.setProfile("research") // its write runs in its own job
+        withTimeout(STORE_TIMEOUT_MS) { while (toasts.size < 2) kotlinx.coroutines.delay(10) }
+        assertEquals(listOf("Couldn’t save the setting", "Couldn’t save the setting"), toasts.toList())
+        assertEquals("default", SettingsStore(disk).settings.first().profile) // nothing was saved
+    }
+
+    @Test
+    fun signInWithoutAPasswordAsksForItAndSendsNothing() = runBlocking<Unit> {
+        val vm = vm()
+        vm.setServerUrl(hostPort()); vm.setUsername("alice"); vm.setPassword("")
+        val result = vm.signIn()
+        assertTrue(result.isFailure)
+        assertEquals("Enter your password", vm.state.value.signInError)
+        assertTrue("nothing was sent", requests.isEmpty())
+    }
+
+    @Test
+    fun testConnectionRefusesAnUnparseableUrlWithoutAsking() = runBlocking<Unit> {
+        val vm = vm()
+        vm.setServerUrl("::not a url")
+        vm.testConnection()
+        vm.await { it.testResult == "Enter a valid server URL" && !it.testing }
+        assertTrue("nothing was sent", requests.isEmpty())
     }
 
     @Test
