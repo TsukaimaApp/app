@@ -119,10 +119,12 @@ fun SubagentView(
                     Text(body, style = TsukaimaType.caption.copy(fontFamily = TsukaimaType.mono.fontFamily), color = colors.ink2)
                 }
             }
+            // Held outside the field's condition (sm-b40): a connection blip hides the field, and a half-typed
+            // message must still be there when it comes back.
+            var draft by rememberSaveable(item.id) { mutableStateOf("") }
+            // Not saved: after a rotation the answer of a send in flight has no one to clear it.
+            var sending by remember(item.id) { mutableStateOf(false) }
             if (running && canAct) {
-                var draft by rememberSaveable(item.id) { mutableStateOf("") }
-                // Not saved: after a rotation the answer of a send in flight has no one to clear it.
-                var sending by remember(item.id) { mutableStateOf(false) }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

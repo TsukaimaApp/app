@@ -2,6 +2,7 @@ package app.tsukaima.data.gateway
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -151,6 +152,23 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
      */
     suspend fun subagentTail(sessionId: String, subagentId: String): SubagentTail =
         decode("subagent.tail", rpc("subagent.tail", subagentParams(sessionId, subagentId)))
+
+    /**
+     * The delegated children Hermes still holds for live session [sessionId] (`subagent.list`, the same on Hermes 0.23
+     * and 1.0's gateway), one row each as the server sends it (`subagent_id`, `goal`, `status`, `model`, `tool_count`,
+     * `last_tool`, …): what a chat that missed their events shows them from. Null when the server cannot say: a
+     * gateway without the method (-32601), a session it does not hold for this connection (4001), or a reply with no
+     * `subagents` list.
+     */
+    suspend fun subagents(sessionId: String): List<JsonObject>? {
+        val result = try {
+            rpc("subagent.list", idParams(sessionId))
+        } catch (e: RpcException) {
+            if (e.code == METHOD_NOT_FOUND || e.code == SESSION_NOT_OWNED) return null
+            throw e
+        }
+        return (result["subagents"] as? JsonArray)?.mapNotNull { it as? JsonObject }
+    }
 
     /** Stops one child without stopping the turn (`subagent.interrupt`); false when it is no longer running. */
     suspend fun subagentInterrupt(sessionId: String, subagentId: String): Boolean =
@@ -451,6 +469,12 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
 
         /** `slash.exec`: "use command.dispatch for this command". */
         private const val USE_DISPATCH = 4018
+
+        /** JSON-RPC "method not found": a server older than the method. */
+        private const val METHOD_NOT_FOUND = -32601
+
+        /** `subagent.list`: "session not found or not owned by this transport". */
+        private const val SESSION_NOT_OWNED = 4001
 
         /** `pdf.attach` renders pages with `pdftoppm`, which the server allows 120 s; plus upload and queueing. */
         const val PDF_TIMEOUT_MS = 180_000L

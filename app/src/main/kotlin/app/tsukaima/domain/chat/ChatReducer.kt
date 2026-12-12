@@ -148,7 +148,7 @@ object ChatReducer {
      * every row that was on screen keeps its id, so the list keeps its scroll anchor and each row its open state.
      * Tool rows already share their key ([fromHistory]); a user or assistant message takes the id its row had in
      * [before] (matched by the persisted row id, or, for the message directly above a tool row, by that tool row). With [carry], rows the history never holds — pending side notes, server notices,
-     * command outputs and the todo checklist — are kept where they were: after the nearest row above them that survived, else last.
+     * command outputs, the todo checklist and running subagents — are kept where they were: after the nearest row above them that survived, else last.
      * User echoes the history does not hold yet (queued, an unread steer, a send with no row) are kept too, last.
      */
     fun rebuild(history: List<ChatItem>, before: List<ChatItem>, carry: Boolean = true): List<ChatItem> {
@@ -186,8 +186,9 @@ object ChatReducer {
         val lastKept = before.indexOfLast { it.id in kept }
         var anchor: String? = null
         for (item in before) {
+            // A running child: the history never holds its row and its events may not come again (sw:2).
             val carried = item is ChatItem.SideNote && item.pending || item is ChatItem.Notice || item is ChatItem.Todos ||
-                item is ChatItem.CommandNote
+                item is ChatItem.CommandNote || item is ChatItem.Subagent && item.status == SubagentStatus.Running
             when {
                 items.any { it.id == item.id } -> anchor = item.id
                 carried -> {
@@ -829,6 +830,42 @@ object ChatReducer {
         )
         val items = if (existing != null) s.items.replace(existing) { row } else s.items + row
         return s.copy(items = items)
+    }
+
+    /**
+     * `subagent.list` rows ([rows]: `subagent_id`, `goal`, `status`, `model`, `tool_count`, `last_tool`): the children
+     * Hermes still holds for the live session, read after a bind, because the events a closed or rebound chat missed
+     * never come again (sw:2). A child that has a row keeps its goal, progress line, summary and position, takes the
+     * roster's model and tool count, and ends when the roster says it ended (a row that already ended stays ended, as in
+     * [onSubagent]). A child without a row gets one, last; its progress line is its last tool until its events bring
+     * more. Rows the roster does not list are left alone: it may leave out children the events show.
+     */
+    fun onSubagentRoster(s: ChatState, rows: List<JsonObject>): ChatState {
+        var items = s.items
+        for (p in rows) {
+            val subagentId = p.string("subagent_id")?.takeIf { it.isNotBlank() } ?: continue
+            val existing = items.firstOrNull { it is ChatItem.Subagent && (it.id == "sub-$subagentId" || it.subagentId == subagentId) } as? ChatItem.Subagent
+            val wire = p.string("status")?.lowercase()
+            val status = when {
+                existing != null && existing.status != SubagentStatus.Running -> existing.status
+                wire == "completed" -> SubagentStatus.Done
+                wire in SUBAGENT_FAILED -> SubagentStatus.Failed
+                else -> SubagentStatus.Running // running or queued: listed only while Hermes holds it
+            }
+            val row = ChatItem.Subagent(
+                id = existing?.id ?: "sub-$subagentId",
+                goal = existing?.goal?.takeIf { it.isNotBlank() } ?: p.string("goal").orEmpty(),
+                status = status,
+                detail = existing?.detail ?: p.string("last_tool")?.takeIf { it.isNotBlank() },
+                summary = existing?.summary,
+                position = existing?.position,
+                subagentId = subagentId,
+                model = p.string("model")?.takeIf { it.isNotBlank() } ?: existing?.model,
+                toolCount = (p["tool_count"] as? JsonPrimitive)?.intOrNull ?: existing?.toolCount,
+            )
+            items = if (existing != null) items.replace(existing) { row } else items + row
+        }
+        return if (items == s.items) s else s.copy(items = items)
     }
 
     /**
