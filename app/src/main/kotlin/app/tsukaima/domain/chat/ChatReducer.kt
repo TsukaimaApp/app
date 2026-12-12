@@ -396,20 +396,39 @@ object ChatReducer {
      * `session.events.since(lastSeq)` replay stays a true delta. The local id counter is never reset: the transcript
      * (and the ids its rows had) outlives the bind, so a counter from 0 would mint `a-l1` again beside the kept one,
      * a duplicate list key. A null [storedId] keeps the known one. A new live id
-     * also drops a pending Stop ([ChatState.stopRequested]): the stopped turn's end will never come from it.
+     * also drops a pending Stop ([ChatState.stopRequested]): the stopped turn's end will never come from it. The same
+     * live id after a drop reopens the reply the drop cut ([reopenCutReply]).
      */
     fun onSessionBound(state: ChatState, liveId: String, storedId: String?): ChatState {
         val ids = state.copy(liveSessionId = liveId, storedSessionId = storedId ?: state.storedSessionId)
-        return if (state.liveSessionId == liveId) ids
+        return if (state.liveSessionId == liveId) reopenCutReply(ids)
         else ids.copy(lastSeq = NO_SEQ, stopRequested = false, todoRevision = -1, compacting = false, fallback = false)
+    }
+
+    /**
+     * A same-live re-attach while [AgentStatus.Offline]: [onConnectionLost] closed the reply that was streaming, and
+     * the server's replay brings the rest of it as `message.delta`s with no new `message.start`. Opened again, the cut
+     * bubble takes them; closed, they started a second bubble below a truncated copy (Hermes 0.23 and legacy RPC
+     * sessions). Only the turn's last bubble opened by the stream (`a-`), with no stored row and no tool row or request
+     * card below it. A resume that finds the turn over closes it again ([onConnectionRestored]).
+     */
+    private fun reopenCutReply(s: ChatState): ChatState {
+        if (s.status != AgentStatus.Offline) return s
+        val index = s.items.indexOfLast { it is ChatItem.AssistantMessage }
+        if (index <= s.items.indexOfLast { it.isSent() }) return s
+        val cut = s.items[index] as ChatItem.AssistantMessage
+        if (cut.streaming || cut.rowId != null || !cut.id.startsWith("a-")) return s
+        if (s.items.subList(index + 1, s.items.size).any { it is ChatItem.ToolCall || it.isRequest() }) return s
+        return s.copy(items = s.items.replace(cut) { cut.copy(streaming = true) })
     }
 
     fun onConnectionLost(state: ChatState): ChatState =
         // What the server compresses meanwhile is not known: the state returns with its next status line.
         state.copy(items = finalizeStreaming(state.items), status = AgentStatus.Offline, compacting = false)
 
+    /** Back from [AgentStatus.Offline] with no turn running: a reply [reopenCutReply] opened again is closed. */
     fun onConnectionRestored(state: ChatState): ChatState =
-        if (state.status == AgentStatus.Offline) state.copy(status = AgentStatus.Idle) else state
+        if (state.status == AgentStatus.Offline) state.copy(items = finalizeStreaming(state.items), status = AgentStatus.Idle) else state
 
     fun humanName(tool: String): String = when (tool) {
         "terminal" -> "shell command"
@@ -467,14 +486,19 @@ object ChatReducer {
                     status = AgentStatus.Replying,
                 )
             }
-            "message.complete" -> withUsage(
-                if (p.string("status") == "error" && p.string("text").isNullOrEmpty()) {
-                    // A failed turn with nothing to show: end it as an error, not as a silent empty reply.
-                    turnFailed(s, ev.seq, p.string("error") ?: p.string("message"))
-                } else {
-                    withServingModel(withPersistedTurn(onMessageComplete(s, p, ev.seq), p["persisted_turn"] as? JsonObject), p["usage"])
-                },
-                p["usage"],
+            "message.complete" -> withTurnWarning(
+                withUsage(
+                    if (p.string("status") == "error" && p.string("text").isNullOrEmpty()) {
+                        // A failed turn with nothing to show: end it as an error, not as a silent empty reply.
+                        turnFailed(s, ev.seq, failureReason(p))
+                    } else {
+                        val ended = withServingModel(withPersistedTurn(onMessageComplete(s, p, ev.seq), p["persisted_turn"] as? JsonObject), p["usage"])
+                        // A failed turn that still had text: its tools that never finished failed with it.
+                        if (p.string("status") == "error") ended.copy(items = abortTurn(ended.items)) else ended
+                    },
+                    p["usage"],
+                ),
+                p, ev.seq,
             )
             "session.usage" -> withUsage(s, p["usage"])
             "status.update" -> onStatusUpdate(s, p, ev.seq)
@@ -928,6 +952,26 @@ object ChatReducer {
         else -> null
     }
 
+    /**
+     * Why a `message.complete {status: "error"}` failed: its `error` (or `message`), else Hermes 1.0's
+     * `failure_reason` or `error_surface.code` (`context_overflow`, `disk_full`, …; the gateway's settlement sends no
+     * `error`), shown with spaces. Null when it names none.
+     */
+    private fun failureReason(p: JsonObject): String? =
+        p.string("error")?.takeIf { it.isNotBlank() } ?: p.string("message")?.takeIf { it.isNotBlank() }
+            ?: (p.string("failure_reason") ?: (p["error_surface"] as? JsonObject)?.string("code"))
+                ?.takeIf { it.isNotBlank() }?.replace('_', ' ')
+
+    /**
+     * `message.complete.warning`: why the turn ended as it did, as a warning [ChatItem.Notice] below its reply. Hermes
+     * sends it for a turn a gateway restart or shutdown cut (it will not run again: send it again), a reply the full
+     * disk would not let it save, and a history write that failed.
+     */
+    private fun withTurnWarning(s: ChatState, p: JsonObject, seq: Long?): ChatState {
+        val warning = p.string("warning")?.trim()?.takeIf { it.isNotEmpty() } ?: return s
+        return notice(s, seq, warning.removePrefix(WARNING_MARK).removePrefix("\uFE0F").trim(), warning = true)
+    }
+
     /** Abnormal turn end: [abortTurn], then "Something went wrong[: reason]" as the reply. */
     private fun turnFailed(s: ChatState, seq: Long?, reason: String?): ChatState {
         val (counted, id) = nextId(s, seq, "e")
@@ -961,10 +1005,16 @@ object ChatReducer {
     /**
      * `message.interim {text, already_streamed}`: commentary the agent wrote beside its tool calls. When it was
      * not streamed as `message.delta`s it becomes a completed reply of its own, closing the streaming bubble, so
-     * the next tool or reply lands below it. Already-streamed text is in the bubble already: ignored.
+     * the next tool or reply lands below it. Already-streamed text is in the bubble already, but the interim seals it:
+     * Hermes goes on with another model call (a stall nudge, a verify or LSP stop gate) and its reasoning and text
+     * are a new segment. The bubble is closed, so they open one of their own instead of running on into it, and
+     * `message.complete` (the last call's text) fills that one, not the sealed answer.
      */
     private fun onInterim(s: ChatState, p: JsonObject, seq: Long?): ChatState {
-        if ((p["already_streamed"] as? JsonPrimitive)?.booleanOrNull == true) return s
+        if ((p["already_streamed"] as? JsonPrimitive)?.booleanOrNull == true) {
+            val sealed = liveAssistant(s.items)?.takeIf { it.text.isNotEmpty() } ?: return s
+            return s.copy(items = s.items.replace(sealed) { sealed.copy(streaming = false) })
+        }
         val text = p.string("text")?.takeIf { it.isNotBlank() } ?: return s
         val live = liveAssistant(s.items)
         if (live != null && live.text.isEmpty()) {
@@ -988,6 +1038,10 @@ object ChatReducer {
     private fun onMessageComplete(s: ChatState, p: JsonObject, seq: Long?): ChatState {
         val final = stripControlToken(p.string("text").orEmpty())
         val current = liveAssistant(s.items)
+        // The final repeats a reply this turn already shows: it settles where it is, never painted a second time.
+        if (final.isNotEmpty() && current?.text.isNullOrEmpty() && alreadyShown(s.items, final, p, bubbleOpen = current != null)) {
+            return s.copy(items = finalizeStreaming(s.items), status = AgentStatus.Idle)
+        }
         if (current != null) {
             val items = s.items.replace(current) { current.copy(text = final.ifEmpty { current.text }, streaming = false) }
             return s.copy(items = items, status = AgentStatus.Idle)
@@ -999,6 +1053,26 @@ object ChatReducer {
             items = opened.items.replace(fresh) { fresh.copy(text = final, streaming = false) },
             status = AgentStatus.Idle,
         )
+    }
+
+    /**
+     * Whether a turn end's [final] text is a reply of this turn already on screen. Hermes says so with
+     * `response_reused` (the line the model wrote beside a housekeeping call such as `memory` or `todo`, kept as the
+     * final when the follow-up call returned nothing) or `response_previewed` (a sealed interim); the bubble may sit
+     * above that tool row. Without a flag only the turn's last text bubble counts, with no bubble open ([bubbleOpen]:
+     * a `message.start` since, maybe another turn's) and nothing after it but side rows (an interim sealed it): equal
+     * text across a tool row may be the model saying it twice.
+     */
+    private fun alreadyShown(items: List<ChatItem>, final: String, p: JsonObject, bubbleOpen: Boolean): Boolean {
+        val text = final.trim()
+        val turnStart = items.indexOfLast { it.isSent() } + 1
+        val shown = (turnStart until items.size).lastOrNull { (items[it] as? ChatItem.AssistantMessage)?.text?.trim() == text }
+            ?: return false
+        if (p.bool("response_reused") == true || p.bool("response_previewed") == true) return true
+        if (bubbleOpen) return false
+        return items.subList(shown + 1, items.size).none {
+            it is ChatItem.ToolCall || it.isRequest() || (it as? ChatItem.AssistantMessage)?.text?.isNotEmpty() == true
+        }
     }
 
     /**

@@ -326,6 +326,31 @@ class ChatReducerTest {
     }
 
     @Test
+    fun aSameLiveReconnectWhileTheTurnRunsContinuesTheCutReplyInOneBubble() {
+        val cut = ChatReducer.onConnectionLost(
+            ChatReducer.onSubmitted(live, "explain", "u-1", flair).feed(
+                ev("message.start", seq = 1),
+                ev("message.delta", """{"text":"Here is the first ha"}""", 2),
+            ),
+        )
+        // The server re-attached the same live session with the turn still running (ChatReconnector.bindResumed).
+        val resumed = ChatReducer.onSessionBound(cut, sid, null).copy(status = AgentStatus.Thinking("x"))
+        val s = resumed.feed(
+            ev("message.delta", """{"text":"lf of the answer."}""", 3),
+            ev("message.complete", """{"text":"Here is the first half of the answer."}""", 4),
+        )
+
+        val replies = s.items.filterIsInstance<ChatItem.AssistantMessage>()
+        assertEquals(listOf("Here is the first half of the answer."), replies.map { it.text })
+        assertFalse(replies.single().streaming)
+
+        // The turn ended while the socket was down: the resume finds it over and the cut reply stays closed.
+        val over = ChatReducer.onConnectionRestored(ChatReducer.onSessionBound(cut, sid, null))
+        assertEquals(cut.items, over.items)
+        assertEquals(AgentStatus.Idle, over.status)
+    }
+
+    @Test
     fun turnErrorAppendsMessage() {
         val s = live.feed(
             ev("message.start", seq = 1),
@@ -369,6 +394,47 @@ class ChatReducerTest {
         val texted = live.feed(ev("message.complete", """{"text":"Error: boom","status":"error","error":"boom"}""", 1))
         assertEquals("Error: boom", (texted.items.last() as ChatItem.AssistantMessage).text)
         assertEquals(AgentStatus.Idle, texted.status)
+    }
+
+    @Test
+    fun aFailedTurnWithNoTextNamesTheFailureReasonOrErrorSurfaceHermesOneSendsInsteadOfAnError() {
+        val reason = live.feed(
+            ev("message.complete", """{"text":"","status":"error","failure_reason":"context_overflow","error_surface":{"layer":"provider","code":"unknown","retryable":false}}""", 1),
+        )
+        assertEquals("Something went wrong: context overflow", (reason.items.last() as ChatItem.AssistantMessage).text)
+        val surface = live.feed(
+            ev("message.complete", """{"text":"","status":"error","error_surface":{"layer":"billing","code":"usage_window","retryable":true}}""", 1),
+        )
+        assertEquals("Something went wrong: usage window", (surface.items.last() as ChatItem.AssistantMessage).text)
+    }
+
+    @Test
+    fun aFailedTurnWithTextFailsTheToolThatWasStillRunning() {
+        val s = live.feed(
+            ev("message.start", seq = 1),
+            ev("tool.start", """{"tool_id":"t1","name":"terminal","context":"sleep 60"}""", 2),
+            ev("message.complete", """{"text":"Error: provider went away","status":"error"}""", 3),
+        )
+        assertEquals(ToolStatus.Failed, (s.items.single { it.id == "t1" } as ChatItem.ToolCall).status)
+        assertEquals("Error: provider went away", (s.items.last() as ChatItem.AssistantMessage).text)
+    }
+
+    @Test
+    fun aTurnEndWarningShowsAsAWarningNoticeBelowTheReply() {
+        val restart = "Gateway restarting: this turn was interrupted and will not be run again. " +
+            "Send your message again once Hermes reconnects."
+        val s = ChatReducer.onSubmitted(live, "deploy it", "u-1", flair).feed(
+            ev("message.start", seq = 1),
+            ev("message.delta", """{"text":"Starting the deploy"}""", 2),
+            ev("message.complete", """{"text":"Starting the deploy","status":"interrupted","warning":"$restart"}""", 3),
+        )
+        assertEquals("Starting the deploy", (s.items[1] as ChatItem.AssistantMessage).text)
+        assertEquals(ChatItem.Notice("n-3", restart, warning = true), s.items.last())
+        assertEquals(AgentStatus.Idle, s.status)
+
+        // A blank warning adds nothing.
+        val quiet = live.feed(ev("message.complete", """{"text":"ok","status":"complete","warning":" "}""", 1))
+        assertTrue(quiet.items.none { it is ChatItem.Notice })
     }
 
     @Test
@@ -595,10 +661,14 @@ class ChatReducerTest {
     }
 
     @Test
-    fun interimAfterStreamedTextIsAppendedClosedAndAlreadyStreamedIgnored() {
+    fun interimAfterStreamedTextIsAppendedClosedAndAlreadyStreamedSealsTheBubble() {
         val streamed = live.feed(ev("message.start", seq = 1), ev("message.delta", """{"text":"Checking."}""", 2))
-        // already_streamed: the text is in the bubble already.
-        assertEquals(streamed.copy(lastSeq = 3), streamed.feed(ev("message.interim", """{"text":"Checking.","already_streamed":true}""", 3)))
+        // already_streamed: the text is in the bubble already; the interim only closes it.
+        val sealed = streamed.feed(ev("message.interim", """{"text":"Checking.","already_streamed":true}""", 3))
+        assertEquals(
+            streamed.copy(lastSeq = 3, items = streamed.items.map { (it as ChatItem.AssistantMessage).copy(streaming = false) }),
+            sealed,
+        )
         val s = streamed.feed(ev("message.interim", """{"text":"Now the logs.","already_streamed":false}""", 3))
         assertEquals(listOf("Checking.", "Now the logs."), s.items.map { (it as ChatItem.AssistantMessage).text })
         assertTrue(s.items.none { (it as ChatItem.AssistantMessage).streaming })
@@ -660,6 +730,61 @@ class ChatReducerTest {
         assertEquals("First, the config.", only.text)
         assertEquals("think", only.reasoning)
         assertFalse(only.streaming)
+    }
+
+    @Test
+    fun aSealedInterimKeepsTheAnswerAndTheNudgedContinuationGetsABubbleOfItsOwn() {
+        val s = ChatReducer.onSubmitted(live, "why is it slow?", "u-1", flair).feed(
+            ev("message.start", seq = 1),
+            ev("message.delta", """{"text":"I'll now check the service logs."}""", 2),
+            // Hermes' stall guard seals the streamed answer and nudges the model on.
+            ev("message.interim", """{"text":"I'll now check the service logs.","already_streamed":true}""", 3),
+            ev("reasoning.delta", """{"text":"The user wants the logs."}""", 4),
+            ev("message.delta", """{"text":"Checking now."}""", 5),
+            ev("message.complete", """{"text":"Checking now.","status":"complete"}""", 6),
+        )
+        val replies = s.items.filterIsInstance<ChatItem.AssistantMessage>()
+        assertEquals(listOf("I'll now check the service logs.", "Checking now."), replies.map { it.text })
+        assertEquals(listOf(null, "The user wants the logs."), replies.map { it.reasoning })
+        assertTrue(replies.none { it.streaming })
+    }
+
+    @Test
+    fun aFinalThatRepeatsTheSealedInterimSettlesInItsBubble() {
+        val s = ChatReducer.onSubmitted(live, "status?", "u-1", flair).feed(
+            ev("message.start", seq = 1),
+            ev("message.delta", """{"text":"All green."}""", 2),
+            ev("message.interim", """{"text":"All green.","already_streamed":true}""", 3),
+            ev("message.complete", """{"text":"All green.","status":"complete","persisted_turn":{"user_row_id":1,"final_assistant_row_id":2}}""", 4),
+        )
+        val reply = s.items.filterIsInstance<ChatItem.AssistantMessage>().single()
+        assertEquals("All green.", reply.text)
+        assertEquals(2L, reply.rowId)
+        assertEquals(AgentStatus.Idle, s.status)
+    }
+
+    @Test
+    fun aReplyHermesReusesAsTheFinalBesideAMemoryCallIsShownOnce() {
+        val said = "Got it, I'll remember that."
+        val reused = """{"text":"$said","status":"complete","response_previewed":true,"response_reused":true,
+            "persisted_turn":{"user_row_id":1,"final_assistant_row_id":3}}"""
+        val untilTool = ChatReducer.onSubmitted(live, "remember that I prefer tea", "u-1", flair).feed(
+            ev("message.start", seq = 1),
+            ev("message.delta", """{"text":"$said"}""", 2),
+            ev("message.interim", """{"text":"$said","already_streamed":true}""", 3),
+            ev("tool.start", """{"tool_id":"m1","name":"memory","context":"prefers tea"}""", 4),
+            ev("tool.complete", """{"tool_id":"m1","name":"memory","result":{"success":true}}""", 5),
+        )
+
+        val s = untilTool.feed(ev("message.complete", reused, 6))
+        assertEquals(listOf("u-1", "a-1", "m1"), s.items.map { it.id })
+        assertEquals(3L, (s.items[1] as ChatItem.AssistantMessage).rowId)
+        assertEquals(AgentStatus.Idle, s.status)
+
+        // The follow-up call streamed only reasoning: that bubble keeps it and stays without text.
+        val thought = untilTool.feed(ev("reasoning.delta", """{"text":"Saved."}""", 6), ev("message.complete", reused, 7))
+        assertEquals(listOf(said), thought.items.filterIsInstance<ChatItem.AssistantMessage>().map { it.text }.filter { it.isNotEmpty() })
+        assertTrue(thought.items.filterIsInstance<ChatItem.AssistantMessage>().none { it.streaming })
     }
 
     private fun prompt(id: String, method: String, params: String) =
