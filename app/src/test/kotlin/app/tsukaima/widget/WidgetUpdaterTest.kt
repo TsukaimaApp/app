@@ -1,0 +1,185 @@
+package app.tsukaima.widget
+
+import android.app.Application
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import app.tsukaima.R
+import app.tsukaima.data.api.HermesJson
+import app.tsukaima.data.gateway.ConnectionState
+import app.tsukaima.data.gateway.Frame
+import app.tsukaima.data.prefs.Settings
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+/**
+ * [WidgetUpdater] keeps the widget's state from the gateway's events and requests, and [StatusWidget.views] draws it.
+ * BeyondChatTest covers the pure [WidgetState] reducers; this covers what sits around them: an approval request id is
+ * shown once until the approvals are closed, `request.cancel` and `approval.cancelled` close them, only `approval`
+ * requests count, at most 32 chat titles are kept, and with the app lock on the widget hides the chat.
+ *
+ * The flows are buffered and every emit is followed by `runCurrent()`, so the collectors have subscribed before
+ * anything is sent and each frame is handled before the next one. The redraw collector also runs, but it is debounced
+ * on virtual time and [StatusWidget.render] finds no placed widgets under Robolectric, so it draws nothing.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class WidgetUpdaterTest {
+    private val ctx: Application = RuntimeEnvironment.getApplication()
+
+    private fun obj(json: String) = HermesJson.parseToJsonElement(json).jsonObject
+
+    /** A started [WidgetUpdater] on a connected gateway, with helpers that send one frame and let it be handled. */
+    private inner class Rig(private val test: TestScope) {
+        private val events = MutableSharedFlow<Frame.Event>(extraBufferCapacity = 8)
+        private val requests = MutableSharedFlow<Frame.ServerRequest>(extraBufferCapacity = 8)
+        val updater = WidgetUpdater(
+            ctx, test.backgroundScope, events, requests,
+            MutableStateFlow(ConnectionState.Connected), MutableStateFlow<Settings?>(Settings()),
+        ).also { it.start() }
+
+        init {
+            test.runCurrent()
+        }
+
+        val state: WidgetState get() = updater.state.value
+
+        fun event(type: String, session: String = "s1", payload: String = "{}") {
+            assertTrue(events.tryEmit(Frame.Event(type, session, 1, obj(payload))))
+            test.runCurrent()
+        }
+
+        fun request(id: String, method: String, params: String) {
+            assertTrue(requests.tryEmit(Frame.ServerRequest(id, method, obj(params))))
+            test.runCurrent()
+        }
+
+        fun approval(id: String, session: String = "s1", command: String = "ls") =
+            request(id, "approval", """{"session_id":"$session","command":"$command"}""")
+    }
+
+    @Test
+    fun `an approval shows the chat's title and command, and the same request id is shown only once`() = runTest {
+        val rig = Rig(this)
+        rig.event("session.title", payload = """{"title":"T"}""")
+        rig.approval("srq-1")
+        assertEquals(WidgetState(WidgetStatus.Approval, "T", "ls", connected = true), rig.state)
+
+        rig.event("message.complete", payload = """{"text":"done"}""")
+        assertEquals(WidgetState(WidgetStatus.Idle, "T", "done", connected = true), rig.state)
+
+        rig.approval("srq-1")
+        assertEquals(WidgetState(WidgetStatus.Idle, "T", "done", connected = true), rig.state)
+
+        rig.approval("srq-2", command = "rm -rf build")
+        assertEquals(WidgetState(WidgetStatus.Approval, "T", "rm -rf build", connected = true), rig.state)
+    }
+
+    @Test
+    fun `approval cancelled returns the widget to working and lets the same request id show again`() = runTest {
+        val rig = Rig(this)
+        rig.event("session.title", payload = """{"title":"T"}""")
+        rig.approval("srq-2")
+        assertEquals(WidgetStatus.Approval, rig.state.status)
+
+        rig.event("approval.cancelled")
+        assertEquals(WidgetState(WidgetStatus.Working, "T", null, connected = true), rig.state)
+
+        rig.approval("srq-2")
+        assertEquals(WidgetState(WidgetStatus.Approval, "T", "ls", connected = true), rig.state)
+    }
+
+    @Test
+    fun `request cancel also closes the approvals`() = runTest {
+        val rig = Rig(this)
+        rig.approval("srq-1")
+        assertEquals(WidgetStatus.Approval, rig.state.status)
+
+        rig.event("request.cancel", payload = """{"id":"srq-1"}""")
+        assertEquals(WidgetState(WidgetStatus.Working, null, null, connected = true), rig.state)
+
+        rig.approval("srq-1")
+        assertEquals(WidgetStatus.Approval, rig.state.status)
+    }
+
+    @Test
+    fun `closing the approvals from the app returns the widget to working`() = runTest {
+        val rig = Rig(this)
+        rig.approval("srq-1")
+        rig.updater.closeApprovals()
+        assertEquals(WidgetState(WidgetStatus.Working, null, null, connected = true), rig.state)
+
+        rig.approval("srq-1")
+        assertEquals(WidgetStatus.Approval, rig.state.status)
+    }
+
+    @Test
+    fun `a request that is not an approval leaves the widget as it is and does not use up its id`() = runTest {
+        val rig = Rig(this)
+        rig.event("session.title", payload = """{"title":"T"}""")
+        rig.event("message.complete", payload = """{"text":"done"}""")
+        val before = rig.state
+
+        rig.request("srq-9", "clarify", """{"session_id":"s1","question":"Which folder?"}""")
+        assertEquals(before, rig.state)
+
+        rig.approval("srq-9")
+        assertEquals(WidgetState(WidgetStatus.Approval, "T", "ls", connected = true), rig.state)
+    }
+
+    @Test
+    fun `only the 32 latest chat titles are kept`() = runTest {
+        val rig = Rig(this)
+        for (i in 0..32) rig.event("session.title", session = "s$i", payload = """{"title":"Chat $i"}""")
+
+        rig.approval("srq-a", session = "s0", command = "a")
+        assertEquals(WidgetState(WidgetStatus.Approval, null, "a", connected = true), rig.state)
+
+        rig.approval("srq-b", session = "s1", command = "b")
+        assertEquals(WidgetState(WidgetStatus.Approval, "Chat 1", "b", connected = true), rig.state)
+
+        rig.approval("srq-c", session = "s32", command = "c")
+        assertEquals(WidgetState(WidgetStatus.Approval, "Chat 32", "c", connected = true), rig.state)
+    }
+
+    private val backup = WidgetState(WidgetStatus.Idle, "Backup cron", "Moving the backup", connected = true)
+
+    private fun drawn(state: WidgetState, locked: Boolean): View =
+        StatusWidget.views(ctx, state, locked).apply(ctx, FrameLayout(ctx))
+
+    @Test
+    fun `with the app lock on the widget hides the chat's title and detail`() {
+        val root = drawn(backup, locked = true)
+        val title = root.findViewById<TextView>(R.id.widget_title)
+        val detail = root.findViewById<TextView>(R.id.widget_detail)
+        assertEquals(View.GONE, title.visibility)
+        assertEquals("", title.text.toString())
+        assertEquals(View.VISIBLE, detail.visibility)
+        assertEquals("Open Tsukaima to see your chats", detail.text.toString())
+        assertEquals("Hermes awaits", root.findViewById<TextView>(R.id.widget_line).text.toString())
+    }
+
+    @Test
+    fun `with the app lock off the widget shows the chat's title and detail`() {
+        val root = drawn(backup, locked = false)
+        val title = root.findViewById<TextView>(R.id.widget_title)
+        val detail = root.findViewById<TextView>(R.id.widget_detail)
+        assertEquals(View.VISIBLE, title.visibility)
+        assertEquals("Backup cron", title.text.toString())
+        assertEquals(View.VISIBLE, detail.visibility)
+        assertEquals("Moving the backup", detail.text.toString())
+    }
+}
