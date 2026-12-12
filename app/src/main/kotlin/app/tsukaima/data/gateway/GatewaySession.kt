@@ -60,6 +60,17 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
         return decode("session.resume", rpc("session.resume", params))
     }
 
+    /**
+     * Re-subscribes this socket to session [sessionId] without reading its transcript (`omit_messages`), for
+     * [SessionWatcher] on Hermes 1.0 only: the snapshot's `running`, `pending` and `open_requests` (with its prompts,
+     * which [CanonicalWire] keeps answerable) as the gateway sends them.
+     */
+    suspend fun resumeQuiet(sessionId: String): JsonObject =
+        rpc("session.resume", buildJsonObject {
+            put("session_id", sessionId)
+            put("omit_messages", true)
+        })
+
     suspend fun history(sessionId: String): List<TranscriptMessage> =
         decode<HistoryResult>("session.history", rpc("session.history", idParams(sessionId))).messages
 

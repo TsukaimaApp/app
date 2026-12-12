@@ -668,7 +668,8 @@ class CanonicalWire(
         private val KINDS = setOf("approval", "clarify")
         private val SETTLED = setOf("approval.settled", "clarify.settled")
         private val APPROVAL_FIELDS = listOf("command", "description", "choices", "timeout_s", "edit")
-        private val RESUME_KEYS = setOf("session_id", "profile")
+        /** `omit_messages` only from [GatewaySession.resumeQuiet]; the chat's own resume never names it. */
+        private val RESUME_KEYS = setOf("session_id", "profile", "omit_messages")
 
         /** The old wire's create retry identity, sent by [GatewaySession.create]; the `request_id` here. */
         private const val CREATE_KEY = "idempotency_key"

@@ -215,6 +215,9 @@ class ChatViewModel(
 
     /** A probe has answered (positively or not); its verdict is kept for the VM's lifetime ([probeLive]). */
     private var liveProbed = false
+
+    /** The live id last passed to [ChatBackend.bindSession]: released when the chat goes. */
+    private var boundLive: String? = null
     private var liveProbe: Deferred<VoiceLiveStatusDto?>? = null
 
     private val chat get() = _state.value.chat
@@ -281,6 +284,7 @@ class ChatViewModel(
                     // Also when the circled part stopped waiting for the session ([sendScreenPart]) or a newer one went at once.
                     _state.update { if (it.assistNote == STILL_CONNECTING) it.copy(assistNote = null) else it }
                     backend.bindSession(live, stored)
+                    boundLive = live
                     attachments.onLiveSession(live)
                 }
             }
@@ -1257,6 +1261,7 @@ class ChatViewModel(
     fun exportFailed() = backend.toast("Couldn’t export the chat")
 
     override fun onCleared() {
+        boundLive?.let(backend::releaseSession) // the app watches the session again (SessionWatcher)
         voiceStart?.cancel()
         voice.dispose()
         // Shared copies still in the composer (or held for a retry) go with the chat.

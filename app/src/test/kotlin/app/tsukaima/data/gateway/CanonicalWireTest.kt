@@ -132,6 +132,17 @@ class CanonicalWireTest {
     }
 
     @Test
+    fun aQuietResumeOmitsTheMessagesAndTheChatsOwnResumeStaysAsItWas() = runBlocking {
+        val w = wire()
+        val g = Gateway { _, _ -> result("session.resume") }
+        w.request("session.resume", obj("""{"session_id":"$sid","omit_messages":true,"profile":"work"}"""), 1000, g.send)
+        assertEquals(obj("""{"session_id":"$sid","omit_messages":true,"profile":"work","display_projection":true}"""), g.params("session.resume"))
+        w.request("session.resume", obj("""{"session_id":"$sid","source":"tsukaima","lazy":false,"defer_history":false,"profile":"work"}"""), 1000, g.send)
+        // Byte for byte what the chat sent before the quiet resume existed: no `omit_messages`.
+        assertEquals("""{"session_id":"$sid","profile":"work","display_projection":true}""", g.params("session.resume").toString())
+    }
+
+    @Test
     fun aPromptOpenAtResumeIsOfferedAgainAndAnsweredWithTheGatewaysCall() = runBlocking {
         val w = wire()
         val snapshot = recorded["snapshot_with_prompt"]!!.jsonObject

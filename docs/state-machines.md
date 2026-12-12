@@ -113,6 +113,7 @@ catalogued but its file has not been given the marker yet. The test reads this t
 | VideoPhase | videophase | app/src/main/kotlin/app/tsukaima/ui/chat/components/VideoPhase.kt | Step machine (UI-only, next to its composable) | yes |
 | GatewayOp | gatewayop | app/src/main/kotlin/app/tsukaima/ui/status/GatewayOp.kt | Step machine (UI-only, next to its view model) | yes |
 | LiveSession | livesession | app/src/main/kotlin/app/tsukaima/domain/livevoice/LiveSession.kt | Step machine | yes |
+| SessionWatch | sessionwatch | app/src/main/kotlin/app/tsukaima/data/gateway/SessionWatch.kt | Step machine (next to its holder) | yes |
 
 ### ScreenAsk
 
@@ -236,6 +237,25 @@ One live voice session, from the controller's construction to its single end.
   sm-b20); known residual: text the old turn emits after the new bubble is still spoken.
 - Threading: runs in the controller's scope, single-threaded; fields unguarded.
 - Tests: `LiveSessionTest`, `LiveVoiceStageTest`, `LiveVoiceLifecycleBaselineTest`, `LiveVoiceControllerTest`.
+
+### SessionWatch
+
+Sessions with a live turn that no open chat holds, resumed quietly on each Hermes 1.0 reconnect so their prompts and
+ends still reach the notifications (h:silent-failure-left-chats-unsubscribed-after-reconnect).
+
+- File: `data/gateway/SessionWatch.kt`, machine and holder. Holder: `SessionWatcher`, built in `AppContainer`. It hears
+  `message.start`, `tool.*`, `message.complete` and `error` on the gateway events plus the turn ends chats report,
+  `session_id` of every forwarded server request, and `gateway.ready` (one connection generation each).
+- States: `Away(watched, held)`, `Attached(watched, held, generation)`. Events: `TurnSeen`, `TurnEnded`, `Held`,
+  `Released`, `Connected(generation, canonical)`, `Lost`, `Resumed(asked, generation, sessionId, live, open)`,
+  `Refused`, `SignedOut`. Effects: `Resume(ids, generation)`, `CancelRun`, `Offer(request)`, `ReportEnd(id)`.
+- A chat holds its live id from `ChatBackend.bindSession` until `releaseSession` (the view model is cleared) or a bind
+  to another live id. The quiet resume is `GatewaySession.resumeQuiet` (`omit_messages`) through
+  `CanonicalWire.resume`, so its prompts stay answerable from a notification. Open prompts go back through
+  `ConnectionManager.reoffer`; `running: false` with no `pending` input reports one payload-less `message.complete`.
+  An RPC error drops the id; a drop or a timeout keeps it. At most 16 ids; a sign-out forgets them. Nothing on 0.23.
+- Threading: one lock guards the state and the run; effects are non-blocking and run under it.
+- Tests: `SessionWatchTest`, `ConnectionManagerTest`, `CanonicalWireTest`.
 
 ## Pending conversions
 

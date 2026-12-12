@@ -65,8 +65,15 @@ interface ChatBackend {
     val settings: StateFlow<Settings?>
     suspend fun updateSettings(block: (Settings) -> Settings)
 
-    /** This chat is bound to [live] (stored id [stored]): for notifications that only know the live id. */
+    /**
+     * This chat is bound to [live] (stored id [stored]): for notifications that only know the live id. The chat also
+     * holds [live] until [releaseSession] or a bind to another live id: its own reconnect resumes it, not the app's
+     * [app.tsukaima.data.gateway.SessionWatcher].
+     */
     suspend fun bindSession(live: String, stored: String?)
+
+    /** The chat bound to [live] is gone: the app watches that session again ([bindSession]). */
+    fun releaseSession(live: String) {}
     suspend fun modelOptions(): Result<ModelOptionsDto>
     suspend fun workspaces(): Result<WorkspacesDto>
     suspend fun renameSession(id: String, title: String): Result<Unit>
@@ -228,11 +235,29 @@ class ContainerChatBackend(private val c: AppContainer) : ChatBackend {
             Log.w("Tsukaima", "chat: saving settings failed", e)
         }
     }
+    /** The live id this backend's chat holds in [AppContainer.sessionWatch]; one chat per backend. */
+    private var held: String? = null
+
     override suspend fun bindSession(live: String, stored: String?) {
+        hold(live)
         if (stored == null) return
         c.sessionBindings.bind(live, stored)
         // Also the fallback for a notification whose live id is unknown (e.g. after a process restart).
         if (c.settings.value?.lastSessionId != stored) updateSettings { it.copy(lastSessionId = stored) }
+    }
+    @Synchronized
+    private fun hold(live: String) {
+        if (held == live) return
+        held?.let(c.sessionWatch::release)
+        c.sessionWatch.hold(live)
+        held = live
+    }
+
+    @Synchronized
+    override fun releaseSession(live: String) {
+        if (held != live) return
+        c.sessionWatch.release(live)
+        held = null
     }
     override suspend fun modelOptions() = c.repository.modelOptions()
     override suspend fun workspaces() = c.repository.workspaces()

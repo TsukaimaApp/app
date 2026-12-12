@@ -364,6 +364,22 @@ class ConnectionManagerTest {
     }
 
     @Test
+    fun aReofferedPromptIsEmittedOnlyWhenAskableAndNeitherAnsweredNorClosed() {
+        val cm = manager()
+        fun req(id: String, method: String, params: String = """{"session_id":"live-1"}""") =
+            app.tsukaima.data.gateway.Frame.ServerRequest(id, method, HermesJson.parseToJsonElement(params).jsonObject)
+        cm.closedRequestIds.add("prompt-closed")
+        assertTrue(cm.reoffer(req("prompt-a", "approval"), emptySet()))
+        assertFalse("answered", cm.reoffer(req("prompt-b", "approval"), setOf("prompt-b")))
+        assertFalse("withdrawn", cm.reoffer(req("prompt-closed", "approval"), emptySet()))
+        assertFalse("never routed: the router would answer it", cm.reoffer(req("srq-p", "preview.read"), emptySet()))
+        assertFalse("no askable question", cm.reoffer(req("prompt-q0", "clarify"), emptySet()))
+        assertTrue(cm.reoffer(req("prompt-q", "clarify", """{"session_id":"live-1","questions":[{"qid":"q","question":"Colour?"}]}"""), emptySet()))
+        assertTrue(cm.reoffer(req("srq-s", "secret"), emptySet()))
+        assertEquals(listOf("prompt-a", "prompt-q", "srq-s"), cm.serverRequests.replayCache.map { it.id })
+    }
+
+    @Test
     fun approvalsClarifyAndMaskedPromptsForwarded() = runBlocking<Unit> {
         val answers = java.util.concurrent.ConcurrentHashMap<String, kotlinx.serialization.json.JsonObject>()
         wsListener = object : WebSocketListener() {

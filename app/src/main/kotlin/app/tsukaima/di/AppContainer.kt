@@ -63,6 +63,7 @@ import app.tsukaima.data.gateway.CanonicalWire
 import app.tsukaima.data.gateway.Frame
 import app.tsukaima.data.gateway.GatewayClient
 import app.tsukaima.data.gateway.GatewaySession
+import app.tsukaima.data.gateway.SessionWatcher
 import app.tsukaima.data.prefs.CredentialStore
 import app.tsukaima.data.prefs.EncryptedCredentialStore
 import app.tsukaima.data.prefs.LazyCredentialStore
@@ -383,6 +384,22 @@ class AppContainer(context: Context) {
     /** The gateway's live events plus [missedTurnEnds]. */
     private val turnEvents = merge(gateway.events, missedTurnEnds)
 
+    /**
+     * Sessions with a live turn that no open chat holds, resumed quietly on each Hermes 1.0 reconnect so their prompts
+     * and ends still reach [notifications]. Chats hold theirs through [app.tsukaima.ui.chat.ChatBackend.bindSession].
+     */
+    val sessionWatch = SessionWatcher(
+        scope = appScope,
+        events = turnEvents,
+        serverRequests = connection.serverRequests,
+        connection = gateway.state,
+        canonical = { gateway.stopKeepsQueue },
+        resumeQuiet = gatewaySession::resumeQuiet,
+        offer = { connection.reoffer(it, answeredRequestIds) },
+        reportEnd = { missedTurnEnds.tryEmit(it) },
+        logger = { m, t -> Log.w(TAG, m, t) },
+    ).also { it.start() }
+
     /** Posts and cancels notifications for the five background events; started by the application. */
     val notifications = NotificationHub(
         scope = appScope,
@@ -471,6 +488,7 @@ class AppContainer(context: Context) {
      */
     fun signedOut() {
         notifications.signedOut()
+        sessionWatch.signedOut() // the account that left's sessions are not resumed on the next sign-in
         devices.signedOut() // phone access switches and grants were given for the account that left
         GatewayService.stop(appContext)
         visibleLiveSessionId.value = null

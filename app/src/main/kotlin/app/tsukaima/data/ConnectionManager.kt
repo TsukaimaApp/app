@@ -29,6 +29,7 @@ import app.tsukaima.data.gateway.KnownEvents
 import app.tsukaima.data.prefs.CredentialStore
 import app.tsukaima.data.prefs.Settings
 import app.tsukaima.domain.chat.AgentStatus
+import app.tsukaima.domain.chat.ClarifyAnswers
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -164,6 +165,18 @@ class ConnectionManager(
      * Shared by chat and notifications: [serverRequests] replays recent requests, and these must not come back.
      */
     val closedRequestIds: RecentIds get() = router.closed
+
+    /**
+     * Hands an open prompt that a quiet resume listed ([app.tsukaima.data.gateway.SessionWatcher]) to [serverRequests]
+     * again; true when emitted. Only what [router] would forward (an approval, a clarify with an askable question, a
+     * masked prompt), and never one in [answered] or [closedRequestIds]. Never routed: [router] would answer the rest.
+     */
+    fun reoffer(req: Frame.ServerRequest, answered: Set<String>): Boolean {
+        val askable = req.method == "approval" || req.method in ServerRequestRouter.SECRET_METHODS ||
+            (req.method == "clarify" && ClarifyAnswers.questions(req.params).isNotEmpty())
+        if (!askable || req.id in answered || closedRequestIds.contains(req.id)) return false
+        return _serverRequests.tryEmit(req)
+    }
 
     private val forwarding = AtomicBoolean(false)
     private val refreshMutex = Mutex()
