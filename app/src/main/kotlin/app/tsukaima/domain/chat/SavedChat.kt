@@ -72,7 +72,8 @@ object SavedChat {
             "tool" -> ChatItem.ToolCall(
                 s.id, s.name ?: "tool", s.context, args = null,
                 status = ToolStatus.entries.firstOrNull { it.name == s.status } ?: ToolStatus.Done,
-                // A cut or missing output is asked for again once Hermes is back ([ChatItem.ToolCall.outputPending]).
+                // A missing output is asked for again once Hermes is back ([ChatItem.ToolCall.outputPending]); a cut
+                // one stays cut until the history replaces the row.
                 output = s.output, exitCode = null, durationS = s.durationS, outputPending = s.output == null,
             )
             else -> null

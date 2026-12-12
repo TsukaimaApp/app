@@ -108,7 +108,8 @@ class LiveVoiceServiceTest {
     fun aRepeatedStartRefreshesTheNotification() {
         val controller = started()
         container.liveVoiceSeconds.value = 5 // same 10 s bucket: no update of its own
-        controller.withIntent(startIntent()).startCommand(0, 2)
+        controller.get().onStartCommand(startIntent(), 0, 2)
+        shadowOf(Looper.getMainLooper()).idle()
         val n = shadowOf(controller.get()).lastForegroundNotification
         assertEquals("0:05 · tap to return", n.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
     }
@@ -116,8 +117,9 @@ class LiveVoiceServiceTest {
     @Test
     fun theEndActionRequestsTheEnd() {
         val controller = started()
-        controller.withIntent(Intent(app, LiveVoiceService::class.java).setAction(LiveVoiceService.ACTION_END))
-            .startCommand(0, 2)
+        val end = Intent(app, LiveVoiceService::class.java).setAction(LiveVoiceService.ACTION_END)
+        controller.get().onStartCommand(end, 0, 2)
+        shadowOf(Looper.getMainLooper()).idle()
         assertEquals(1, ends.size)
     }
 

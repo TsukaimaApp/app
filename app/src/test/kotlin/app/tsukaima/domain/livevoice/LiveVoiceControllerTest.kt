@@ -8,6 +8,7 @@ import app.tsukaima.domain.voice.LiveInfo
 import app.tsukaima.domain.voice.VoicePhase
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +28,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class LiveVoiceControllerTest {
     private val scopes = mutableListOf<CoroutineScope>()
 

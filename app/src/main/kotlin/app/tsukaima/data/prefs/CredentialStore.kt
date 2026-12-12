@@ -3,8 +3,6 @@ package app.tsukaima.data.prefs
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.core.content.edit
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 
 interface CredentialStore {
     fun password(): String?
@@ -62,16 +60,20 @@ class EncryptedCredentialStore(context: Context) : CredentialStore {
         /**
          * security-crypto is deprecated upstream without a drop-in successor; it stays the specified store (moving
          * the stored credentials to another scheme is a migration of its own), so the deprecation is suppressed here
-         * and only here.
+         * and only here. The names are fully qualified rather than imported because an import directive is outside
+         * any declaration's @Suppress and would warn on every compile.
          */
         @Suppress("DEPRECATION")
-        fun encryptedPrefs(context: Context): SharedPreferences = EncryptedSharedPreferences.create(
-            context,
-            "tsukaima_creds",
-            MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build(),
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
+        fun encryptedPrefs(context: Context): SharedPreferences =
+            androidx.security.crypto.EncryptedSharedPreferences.create(
+                context,
+                "tsukaima_creds",
+                androidx.security.crypto.MasterKey.Builder(context)
+                    .setKeyScheme(androidx.security.crypto.MasterKey.KeyScheme.AES256_GCM)
+                    .build(),
+                androidx.security.crypto.EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                androidx.security.crypto.EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
+            )
     }
 }
 

@@ -2,6 +2,7 @@ package app.tsukaima.data
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -259,6 +260,7 @@ class ConnectionManager(
      * reconnect: [stop] bumped the generation); it keeps polling the public `/api/status`, but with no stored
      * password the gateway stays down until the next sign-in, which then connects without an app restart.
      */
+    @OptIn(ExperimentalCoroutinesApi::class)
     fun signOut() {
         synchronized(lock) {
             val running = pollJob?.isActive == true

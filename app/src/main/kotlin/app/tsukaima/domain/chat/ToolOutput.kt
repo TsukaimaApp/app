@@ -1,5 +1,6 @@
 package app.tsukaima.domain.chat
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -22,6 +23,7 @@ object ToolOutput {
     /** The result's main text, in the order tried. */
     private val TEXT_KEYS = listOf("output", "content", "stdout", "result", "text", "summary", "message")
 
+    @OptIn(ExperimentalSerializationApi::class)
     private val pretty = Json { prettyPrint = true; prettyPrintIndent = "  " }
 
     /**
