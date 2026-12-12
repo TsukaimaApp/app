@@ -176,15 +176,61 @@ class NotificationCoordinatorTest {
     }
 
     @Test
-    fun errorCompletionNotNotifiedAsDone() {
+    fun errorCompletionNotifiesCouldNotFinishWithTheReason() {
+        c.onEvent(event("session.title", payload = buildJsonObject {
+            put("session_id", "stored-1")
+            put("title", "Deploy blog")
+        }), foreground = true)
         val failed = buildJsonObject {
-            put("text", "")
+            put("text", "Half a reply")
+            put("status", "error")
+            put("error", "Provider returned 500\nDetails: upstream")
+        }
+        val spec = (c.onEvent(event("message.complete", payload = failed), foreground = false).single() as Post).spec
+        assertEquals("Deploy blog", spec.title)
+        assertEquals("Hermes couldn't finish: Provider returned 500", spec.text)
+        // The done notification's channel and id: the session's next one replaces it.
+        assertEquals(Channels.AGENT, spec.channel)
+        assertEquals(ApprovalNotifier.taskId("live-1"), spec.id)
+        assertEquals("Hermes finished the task", (c.onEvent(event("message.complete"), foreground = false).single() as Post).spec.text)
+    }
+
+    @Test
+    fun failedTurnReasonFallsBackToTheHermes10CodeAndIsOptional() {
+        val coded = buildJsonObject {
+            put("status", "error")
+            put("error_surface", buildJsonObject { put("code", "context_overflow") })
+        }
+        val spec = (c.onEvent(event("message.complete", payload = coded), foreground = false).single() as Post).spec
+        assertEquals("Hermes couldn't finish", spec.title)
+        assertEquals("Hermes couldn't finish: context overflow", spec.text)
+        val bare = buildJsonObject { put("status", "error") }
+        assertEquals("Hermes couldn't finish", (c.onEvent(event("message.complete", payload = bare), foreground = false).single() as Post).spec.text)
+        // A long reason is cut.
+        val long = buildJsonObject {
+            put("status", "error")
+            put("error", "x".repeat(500))
+        }
+        val text = (c.onEvent(event("message.complete", payload = long), foreground = false).single() as Post).spec.text
+        assertTrue(text, text.length < 160 && text.endsWith("…"))
+    }
+
+    @Test
+    fun errorEventOfASessionNotifiesCouldNotFinishInTheBackgroundOnly() {
+        val boom = buildJsonObject { put("message", "boom") }
+        listOf("error", "turn.error").forEach { type ->
+            assertTrue(c.onEvent(event(type, payload = boom), foreground = true).isEmpty())
+            val spec = (c.onEvent(event(type, payload = boom), foreground = false).single() as Post).spec
+            assertEquals("Hermes couldn't finish: boom", spec.text)
+            assertEquals(ApprovalNotifier.taskId("live-1"), spec.id)
+            // A gateway-wide error belongs to no chat.
+            assertTrue(c.onEvent(event(type, session = "", payload = boom), foreground = false).isEmpty())
+        }
+        val failed = buildJsonObject {
             put("status", "error")
             put("error", "boom")
         }
-        assertTrue(c.onEvent(event("message.complete", payload = failed), foreground = false).isEmpty())
-        assertTrue(c.onEvent(event("error", payload = buildJsonObject { put("message", "boom") }), foreground = false).isEmpty())
-        assertEquals(1, c.onEvent(event("message.complete"), foreground = false).size)
+        assertTrue(c.onEvent(event("message.complete", payload = failed), foreground = true).isEmpty())
     }
 
     @Test
@@ -319,6 +365,10 @@ class NotificationCoordinatorTest {
     fun repliesOffSuppressesTaskDone() {
         prefs = prefs.copy(replies = false)
         assertTrue(gated.onEvent(event("message.complete"), foreground = false).isEmpty())
+        // A failed turn is under the same switch.
+        val failed = buildJsonObject { put("status", "error") }
+        assertTrue(gated.onEvent(event("message.complete", payload = failed), foreground = false).isEmpty())
+        assertTrue(gated.onEvent(event("error", payload = buildJsonObject { put("message", "boom") }), foreground = false).isEmpty())
         prefs = prefs.copy(replies = true)
         assertEquals(1, gated.onEvent(event("message.complete"), foreground = false).size)
     }

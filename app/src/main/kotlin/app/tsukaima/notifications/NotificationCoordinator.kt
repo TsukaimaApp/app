@@ -11,6 +11,7 @@ import app.tsukaima.data.gateway.Frame
 import app.tsukaima.data.prefs.NotificationPrefs
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ConnectionAnswers
+import app.tsukaima.ui.chat.components.CommandText
 
 /** What to do with the notification shade. */
 sealed interface NotificationCommand {
@@ -30,8 +31,10 @@ sealed interface NotificationCommand {
  * - Connection operations (`connection.request`): "Hermes needs your attention", once per op id, on the same terms
  *   as approvals; cancelled by the `connection.update` that settles it.
  * - Task done: `message.complete` in the background, titled by the last title for that session (`session.title`;
- *   on Hermes 1.0 `session.info` / `session.updated`);
- *   not for a failed turn (`status: "error"`).
+ *   on Hermes 1.0 `session.info` / `session.updated`).
+ * - Turn failed: a `message.complete` with `status: "error"`, or the gateway's `error` / older `turn.error` event for a
+ *   session, in the background: "Hermes couldn't finish" and the reason ([failedTurn]), titled and switched (Replies)
+ *   like task done, under the same per-session id, so the session's next notification replaces it.
  * - Gateway: posted on the transition to Stopped/Offline only (and only in the background), cancelled when
  *   the gateway is back. The transition is tracked in the foreground too, so returning to a known-down
  *   gateway does not alert.
@@ -159,12 +162,16 @@ class NotificationCoordinator(
         }
         "message.complete" -> {
             val done = backgroundDone.remove(ev.sessionId)
-            if (foreground || ev.payload.str("status") == "error" || !prefs().replies) {
-                emptyList()
-            } else {
-                listOf(NotificationCommand.Post(ApprovalNotifier.forTaskDone(titles[ev.sessionId], ev.sessionId, done)))
+            when {
+                foreground || !prefs().replies -> emptyList()
+                ev.payload.str("status") == "error" -> listOf(NotificationCommand.Post(failedTurn(ev)))
+                else -> listOf(NotificationCommand.Post(ApprovalNotifier.forTaskDone(titles[ev.sessionId], ev.sessionId, done)))
             }
         }
+        // A turn that ended in an exception (or was refused) before its `message.complete` could be sent. One with no
+        // session is not a turn of any chat.
+        "error", "turn.error" ->
+            if (foreground || ev.sessionId.isEmpty() || !prefs().replies) emptyList() else listOf(NotificationCommand.Post(failedTurn(ev)))
         "connection.request" -> listOfNotNull(onConnectionRequest(ev, foreground, visibleSession))
         "connection.update" -> if ((ev.payload["settled"] as? JsonPrimitive)?.booleanOrNull == true) {
             listOfNotNull(ev.payload.str("op_id")?.let { NotificationCommand.Cancel(ApprovalNotifier.connectionId(it)) })
@@ -177,6 +184,25 @@ class NotificationCoordinator(
             .mapNotNull { srqByRequestId.remove(it) }
             .map(::close)
         else -> emptyList()
+    }
+
+    /**
+     * "Hermes couldn't finish" for a failed turn of [ev]'s session, on the task-done channel and id, titled like task
+     * done. The reason is the first line of the payload's `error` (or `message`), else Hermes 1.0's `failure_reason` or
+     * `error_surface.code` with spaces (as the chat shows it); never the reply text, which may be half a reply.
+     */
+    private fun failedTurn(ev: Frame.Event): NotificationSpec {
+        val p = ev.payload
+        val code = (p.str("failure_reason") ?: (p["error_surface"] as? JsonObject)?.str("code"))?.replace('_', ' ')
+        val reason = (p.str("error") ?: p.str("message") ?: code)
+            ?.let { CommandText.reveal(it).text.lineSequence().firstOrNull(String::isNotBlank)?.trim() }
+            ?.let { if (it.length <= REASON_MAX) it else it.take(REASON_MAX - 1).dropLastWhile(Char::isHighSurrogate) + "…" }
+        return NotificationSpec(
+            Channels.AGENT,
+            ApprovalNotifier.taskId(ev.sessionId),
+            titles[ev.sessionId] ?: COULDNT_FINISH,
+            reason?.let { "$COULDNT_FINISH: $it" } ?: COULDNT_FINISH,
+        )
     }
 
     /** A connection operation waits for the user: notified once per op id, like an approval (same switch). */
@@ -263,6 +289,11 @@ class NotificationCoordinator(
     private companion object {
         /** The one `process` status line that reports no finished work (`session_auto_continue.py`). */
         const val RESUMING = "Resuming"
+
+        const val COULDNT_FINISH = "Hermes couldn't finish"
+
+        /** A failure reason is cut to this many characters (with the "…") in a notification. */
+        const val REASON_MAX = 120
 
         /** `last_status` values of a failed run (Hermes `cron/jobs.py` `_record_run_outcome`; `ok` is success). */
         val FAILURE = setOf("error", "failed", "failure", "delivery_failed", "blocked_config", "timeout")

@@ -11,14 +11,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Baseline for a turn that FAILED while the app is in the background, pinned before the 'Hermes couldn't finish'
- * notification (D17, from h:silent-failure-failed-turn-no-background-notice) is added.
+ * A turn that FAILED while the app is in the background: the 'Hermes couldn't finish' notification (D17, from
+ * h:silent-failure-failed-turn-no-background-notice).
  *
- * Today [NotificationCoordinator.onEvent] posts nothing for any of the ways a turn fails ([app.tsukaima.domain.chat.ChatReducer]
+ * [NotificationCoordinator.onEvent] posts "Hermes couldn't finish" for each of the ways a turn fails ([app.tsukaima.domain.chat.ChatReducer]
  * ends a turn as failed on each of them): `message.complete` with `status: "error"` (with or without reply text or a
  * reason), the gateway's `error` event, and the older `turn.error`. In detail:
  *
- * - none of them posts or cancels anything, whatever the reason fields say, with Replies on;
+ * - each posts one "Hermes couldn't finish" notification in the background with Replies on, nothing in the foreground;
  * - a failed `message.complete` still uses up a finished background process's text, so the next good turn end has
  *   the plain "Hermes finished the task" text; an `error` event does not use it up;
  * - the session title stays known, and the next good turn end in the background posts the usual task-done
@@ -62,10 +62,13 @@ class NotificationCoordinatorFailedTurnBaselineTest {
     )
 
     @Test
-    fun `no shape of a failed turn posts anything in the background`() {
+    fun `every shape of a failed turn posts could not finish in the background`() {
         c.onEvent(title("Deploy blog"), foreground = true)
         failures.forEach { ev ->
-            assertEquals("${ev.type} ${ev.payload}", emptyList<NotificationCommand>(), c.onEvent(ev, foreground = false))
+            val spec = (c.onEvent(ev, foreground = false).single() as Post).spec
+            assertEquals("${ev.type} ${ev.payload}", "Deploy blog", spec.title)
+            assertTrue("${ev.type} ${ev.payload}", spec.text.startsWith(COULDNT_FINISH))
+            assertEquals(ApprovalNotifier.taskId(LIVE), spec.id)
         }
     }
 
@@ -75,15 +78,15 @@ class NotificationCoordinatorFailedTurnBaselineTest {
     }
 
     @Test
-    fun `a failed turn in the background posts nothing even with every notification kind on`() {
-        prefs = NotificationPrefs(replies = true, alerts = true, approvals = true, pairing = true)
+    fun `a failed turn in the background posts nothing with Replies off`() {
+        prefs = NotificationPrefs(replies = false, alerts = true, approvals = true, pairing = true)
         failures.forEach { ev -> assertTrue(c.onEvent(ev, foreground = false).isEmpty()) }
     }
 
     @Test
     fun `after a failed turn the next good turn end posts the usual task done on the agent channel`() {
         c.onEvent(title("Deploy blog"), foreground = true)
-        assertTrue(c.onEvent(complete(status = "error", text = null), foreground = false).isEmpty())
+        c.onEvent(complete(status = "error", text = null), foreground = false)
         val spec = (c.onEvent(complete(), foreground = false).single() as Post).spec
         assertEquals("Deploy blog", spec.title)
         assertEquals(TASK_DONE, spec.text)
@@ -94,14 +97,14 @@ class NotificationCoordinatorFailedTurnBaselineTest {
     @Test
     fun `a failed turn end uses up the finished background process text`() {
         c.onEvent(processFinished(), foreground = false)
-        assertTrue(c.onEvent(complete(status = "error", text = null), foreground = false).isEmpty())
+        c.onEvent(complete(status = "error", text = null), foreground = false)
         assertEquals(TASK_DONE, (c.onEvent(complete(), foreground = false).single() as Post).spec.text)
     }
 
     @Test
     fun `an error event does not use up the finished background process text`() {
         c.onEvent(processFinished(), foreground = false)
-        assertTrue(c.onEvent(event("error", payload = buildJsonObject { put("message", "boom") }), foreground = false).isEmpty())
+        c.onEvent(event("error", payload = buildJsonObject { put("message", "boom") }), foreground = false)
         assertEquals(
             "Background Process Finished: npm run build",
             (c.onEvent(complete(), foreground = false).single() as Post).spec.text,
@@ -119,5 +122,6 @@ class NotificationCoordinatorFailedTurnBaselineTest {
     private companion object {
         const val LIVE = "live-1"
         const val TASK_DONE = "Hermes finished the task"
+        const val COULDNT_FINISH = "Hermes couldn't finish"
     }
 }

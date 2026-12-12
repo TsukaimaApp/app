@@ -15,7 +15,7 @@ import org.junit.Test
  *
  * - in the background a live `message.complete` posts one task-done notification on the agent channel, one id per
  *   session, titled by that session's latest non-blank `session.title` (else "Hermes finished the task");
- * - nothing is posted in the foreground, nor for a failed turn (`status: "error"`);
+ * - nothing is posted in the foreground; a failed turn (`status: "error"`) posts "Hermes couldn't finish" instead (D17);
  * - a finished background process (`status.update` kind `process`) names the next turn end's text, once.
  */
 class NotificationCoordinatorTaskDoneBaselineTest {
@@ -96,10 +96,10 @@ class NotificationCoordinatorTaskDoneBaselineTest {
     }
 
     @Test
-    fun nothingIsPostedForAFailedTurnEndInTheBackground() {
+    fun aFailedTurnEndInTheBackgroundPostsCouldNotFinishNotTaskDone() {
         c.onEvent(title("Deploy blog"), foreground = true)
-        assertTrue(c.onEvent(complete(status = "error"), foreground = false).isEmpty())
-        assertTrue(c.onEvent(event("error", payload = buildJsonObject { put("message", "boom") }), foreground = false).isEmpty())
+        assertTrue(posted(c.onEvent(complete(status = "error"), foreground = false)).text.startsWith("Hermes couldn't finish"))
+        assertEquals("Hermes couldn't finish: boom", posted(c.onEvent(event("error", payload = buildJsonObject { put("message", "boom") }), foreground = false)).text)
     }
 
     @Test
