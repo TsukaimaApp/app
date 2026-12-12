@@ -5,11 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.union
@@ -89,7 +92,9 @@ fun AppShell(container: AppContainer) {
             container.toastState,
             Modifier
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
+                // The IME too: with edge-to-edge the keyboard is only an inset, so a toast raised while typing
+                // would otherwise sit under it. Without a keyboard this is just the navigation bar.
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
                 .padding(start = 16.dp, end = 16.dp, bottom = 84.dp),
         )
     }
@@ -221,13 +226,18 @@ private fun LoadedShell(container: AppContainer, vm: AppViewModel, firstSettings
         }
     }
     val screens: @Composable (Modifier) -> Unit = { modifier ->
+        // With the pane shown, the content is not at the start edge: the pane takes that inset, so padding it
+        // here too would leave an empty band beside the hairline (landscape nav bar or cutout on the left).
+        val insets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
         TsukaimaNavHost(
             container = container,
             navController = navController,
             startRoute = startRoute,
             showMenu = !wide,
             onMenu = vm::openDrawer,
-            modifier = modifier.windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout)),
+            modifier = modifier.windowInsetsPadding(
+                if (wide && !onboarding) insets.only(WindowInsetsSides.Vertical + WindowInsetsSides.End) else insets,
+            ),
         )
     }
 
