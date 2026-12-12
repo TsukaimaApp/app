@@ -6,6 +6,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -88,7 +92,8 @@ class CronViewModelTest {
         Dispatchers.resetMain()
     }
 
-    private fun vm(src: CronSource) = CronViewModel(src) { toasts += it }.also { created += it }
+    private fun vm(src: CronSource, changes: Flow<Unit> = emptyFlow()) =
+        CronViewModel(src, changes) { toasts += it }.also { created += it }
 
     @Test
     fun loadsJobsAndTargets() = runTest {
@@ -380,6 +385,44 @@ class CronViewModelTest {
         advanceUntilIdle()
         assertEquals(listOf("new"), vm.state.value.jobs.map { it.id })
         assertFalse(vm.state.value.loading)
+    }
+
+    @Test
+    fun aCronChangedTickReloadsTheListAndTheLatestLoadStillWins() = runTest {
+        // A channel the test closes at the end, so the tick collector finishes before tearDown cancels the VM.
+        val changes = Channel<Unit>(Channel.UNLIMITED)
+        val src = FakeSource().apply { jobs = listOf(job("a")) }
+        val vm = vm(src, changes.receiveAsFlow())
+        try {
+            advanceUntilIdle()
+            src.calls.clear()
+
+            // A scheduled run moved the job server-side: the open list picks it up without a pull to refresh.
+            src.jobs = listOf(job("a", paused = true))
+            changes.trySend(Unit)
+            advanceUntilIdle()
+            assertEquals(listOf("jobs"), src.calls)
+            assertTrue(vm.state.value.jobs.single().isPaused)
+
+            // A tick while a manual refresh is in flight cancels it: only the newer answer lands.
+            val older = CompletableDeferred<List<CronJobDto>>()
+            val newer = CompletableDeferred<List<CronJobDto>>()
+            src.jobGates += older
+            src.jobGates += newer
+            vm.refresh()
+            runCurrent()
+            changes.trySend(Unit)
+            runCurrent()
+            newer.complete(listOf(job("new")))
+            advanceUntilIdle()
+            older.complete(listOf(job("old")))
+            advanceUntilIdle()
+            assertEquals(listOf("new"), vm.state.value.jobs.map { it.id })
+            assertFalse(vm.state.value.loading)
+        } finally {
+            changes.close()
+            advanceUntilIdle()
+        }
     }
 
     @Test

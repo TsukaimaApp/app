@@ -5,12 +5,14 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonObject
@@ -109,9 +111,14 @@ data class CronUiState(
         get() = targets.ifEmpty { listOf(DeliveryTargetDto(LOCAL_TARGET, "Session only")) }
 }
 
-/** Cron list and editor state. [toast] shows a transient message (the app's ToastState). */
+/**
+ * Cron list and editor state. [toast] shows a transient message (the app's ToastState). Each of [changes] (the
+ * gateway's `cron.changed`: an edit elsewhere, a scheduled run, a Run now finishing) reloads the list through
+ * [refresh], so the last run, status and next run stay current without a pull to refresh.
+ */
 class CronViewModel(
     private val source: CronSource,
+    changes: Flow<Unit> = emptyFlow(),
     private val toast: (String) -> Unit = {},
 ) : ViewModel() {
     private val _state = MutableStateFlow(CronUiState())
@@ -136,6 +143,7 @@ class CronViewModel(
 
     init {
         refresh()
+        viewModelScope.launch { changes.collect { refresh() } }
     }
 
     fun refresh() {

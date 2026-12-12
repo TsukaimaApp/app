@@ -74,7 +74,8 @@ fun TsukaimaNavHost(
         popExitTransition = { fadeOut(fade) },
     ) {
         composable(Route.Onboarding.path) {
-            OnboardingScreen(onConnect = { navController.navigate(Route.Settings.path) })
+            // Single-top: a double tap must not stack two Settings screens (Back would land on the second).
+            OnboardingScreen(onConnect = { navController.navigate(Route.Settings.path) { launchSingleTop = true } })
         }
         composable(Route.Status.path) {
             val vm: StatusViewModel = viewModel(
@@ -84,7 +85,8 @@ fun TsukaimaNavHost(
                             HermesStatusSource(
                                 container.repository,
                                 container.connection,
-                                container.gateway.events.ticks(ServerChanges.PLATFORMS),
+                                // A new pairing request moves nothing platforms.changed watches; it has its own event.
+                                container.gateway.events.ticks(ServerChanges.PLATFORMS, ServerChanges.PAIRING),
                                 configuredUrl = { container.settings.value?.serverUrl.orEmpty() },
                                 cached = { container.chatStore.sessions() },
                             ),
@@ -97,7 +99,7 @@ fun TsukaimaNavHost(
                 vm = vm,
                 onMenu = onMenu,
                 showMenu = showMenu,
-                onSettings = { navController.navigate(Route.Settings.path) },
+                onSettings = { navController.navigate(Route.Settings.path) { launchSingleTop = true } },
                 onNewChat = { navController.navigateTop(Route.Chat.create()) },
                 onCron = { navController.navigateTop(Route.Cron.path) },
                 onContinue = { navController.navigateTop(Route.Chat.create(it)) },
@@ -250,7 +252,11 @@ internal fun startVoiceNow(requested: Boolean, lockOn: Boolean, locked: Boolean)
 @Composable
 private fun cronViewModel(container: AppContainer, owner: ViewModelStoreOwner? = null): CronViewModel {
     val factory = viewModelFactory {
-        initializer { CronViewModel(HermesCronSource(container.repository)) { container.toastState.show(it) } }
+        initializer {
+            CronViewModel(HermesCronSource(container.repository), container.gateway.events.ticks(ServerChanges.CRON)) {
+                container.toastState.show(it)
+            }
+        }
     }
     return if (owner == null) viewModel(factory = factory) else viewModel(owner, factory = factory)
 }
