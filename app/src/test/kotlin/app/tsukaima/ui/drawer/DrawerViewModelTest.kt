@@ -335,6 +335,75 @@ class DrawerViewModelTest {
     }
 
     @Test
+    fun aFailedShowOlderChatsGivesItsPageBackSoRefreshesAskForTheOldLength() = runTest {
+        val asked = mutableListOf<Int>()
+        var fail = false
+        val source = object : SessionsSource by FakeSessions(sessions) {
+            override suspend fun sessionsPage(chats: Int): Result<app.tsukaima.data.api.DrawerSessions> {
+                asked += chats
+                return if (fail) Result.failure(java.io.IOException("down")) else Result.success(app.tsukaima.data.api.DrawerSessions(sessions, more = true))
+            }
+        }
+        val vm = DrawerViewModel(source, settings)
+        fail = true
+        vm.loadMore()
+        assertFalse(vm.state.value.loadingMore)
+        assertTrue("the button stays for another try", vm.state.value.hasMore)
+        vm.refresh()
+        assertEquals(listOf(PAGE, 2 * PAGE, PAGE), asked)
+
+        fail = false
+        vm.loadMore()
+        assertEquals("the retry asks for one page more, not two", listOf(PAGE, 2 * PAGE, PAGE, 2 * PAGE), asked)
+    }
+
+    @Test
+    fun aServerSwitchDropsTheOldServersQueryHitsAndPendingSearch() = runTest {
+        val repo = FakeSessions(sessions).apply { hits = sessions.take(1) }
+        val vm = DrawerViewModel(repo, settings)
+        vm.setQuery("cron")
+        advanceUntilIdle()
+        assertEquals(listOf("a"), vm.state.value.searchResults?.map { it.id })
+
+        vm.setQuery("backup") // still inside the debounce when the server changes
+        settings.value = settings.value!!.copy(serverUrl = "http://other:9119")
+        advanceUntilIdle()
+        val s = vm.state.value
+        assertEquals("", s.query)
+        assertNull(s.searchResults)
+        assertFalse(s.searching)
+        assertFalse("the old query never reaches the new server", repo.calls.contains("search:backup"))
+    }
+
+    @Test
+    fun aRenameRefusalToastsTheServersReason() = runTest {
+        val refusal = app.tsukaima.data.api.ApiException.fromResponse(400, """{"detail":"Title 'Notes' is already in use by session s2"}""")
+        val source = object : SessionsSource by FakeSessions(sessions) {
+            override suspend fun rename(id: String, title: String): Result<Unit> =
+                if (title == "Notes") Result.failure(refusal) else Result.failure(java.io.IOException("timeout"))
+        }
+        val vm = DrawerViewModel(source, settings)
+        val toasts = mutableListOf<String>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { vm.errors.collect { toasts += it } }
+        vm.rename("a", "Notes")
+        vm.rename("a", "Anything")
+        assertEquals(
+            listOf("Couldn't rename the session: Title 'Notes' is already in use by session s2", "Couldn't rename the session"),
+            toasts,
+        )
+    }
+
+    @Test
+    fun theMenuUsesTheListRowOverASearchHitSoAPinnedChatOffersUnpin() {
+        val pinned = SessionDto(id = "c", title = "Paper triage", pinned = true)
+        val hit = SessionDto(id = "c", title = "Paper triage") // search rows carry no `pinned`
+        val onlyFound = SessionDto(id = "z", title = "Older chat")
+        val state = DrawerUiState(sessions = listOf(pinned), query = "paper", searchResults = listOf(hit, onlyFound))
+        assertTrue(state.byId.getValue("c").pinned)
+        assertEquals("a hit outside the loaded list still has a menu", onlyFound, state.byId["z"])
+    }
+
+    @Test
     fun aChatRowSaysWhereItCameFromAndWhenItWasLastUsed() {
         val now = 1_000_000_000L * 1000
         val telegram = SessionDto(id = "t", source = "telegram", startedAt = now / 1000.0 - 86_400 * 3, lastActive = now / 1000.0 - 7_200)

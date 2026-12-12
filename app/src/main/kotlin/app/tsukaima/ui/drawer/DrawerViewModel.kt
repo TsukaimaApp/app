@@ -22,6 +22,7 @@ import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import app.tsukaima.data.SessionsSource
+import app.tsukaima.data.api.ApiException
 import app.tsukaima.data.api.SessionDto
 import app.tsukaima.data.prefs.Settings
 
@@ -86,6 +87,12 @@ data class DrawerUiState(
 
     /** Every archived session, whatever the query: the count on the "Archived" row. */
     val archivedCount: Int by lazy { sessions.count { it.archived } }
+
+    /**
+     * Every row by id, for the long-press menu. A list row wins over a search hit for the same chat: the server's
+     * search rows carry no `pinned`, so a hit alone would offer "Pin" for a pinned chat.
+     */
+    val byId: Map<String, SessionDto> by lazy { (searchResults.orEmpty() + sessions).associateBy { it.id } }
 }
 
 /** Chats per "Show older chats" step (the server's cap for one request). */
@@ -152,6 +159,9 @@ class DrawerViewModel(
         viewModelScope.launch {
             settings.filterNotNull().map { it.serverUrl }.distinctUntilChanged().collect { url ->
                 serverUrl = url
+                // Another server's chats: the old query, its hits and a search still in flight mean nothing here.
+                searchJob?.cancel()
+                _state.update { it.copy(query = "", searchResults = null, searching = false, searchFailed = false) }
                 if (url.isEmpty()) {
                     refreshJob?.cancel()
                     _state.update { it.copy(sessions = emptyList(), loading = false) }
@@ -218,7 +228,8 @@ class DrawerViewModel(
     /** The session the main pane is showing (null for a new chat or a non-chat screen). */
     fun select(id: String?) = _state.update { it.copy(selectedId = id) }
 
-    fun rename(id: String, title: String) = mutate("Couldn't rename the session") { repo.rename(id, title) }
+    /** A refusal (title in use by another chat, over 100 characters) toasts the server's reason with the failure. */
+    fun rename(id: String, title: String) = mutate("Couldn't rename the session", withDetail = true) { repo.rename(id, title) }
 
     fun archive(id: String, archived: Boolean) = mutate(
         failure = if (archived) "Couldn't archive the session" else "Couldn't unarchive the session",
@@ -239,12 +250,18 @@ class DrawerViewModel(
         repo.delete(id).onSuccess { onDeleted(id) }
     }
 
-    /** Runs [block]; on success, if it removed the open session ([removes]), says so on [openSessionRemoved]. */
-    private fun mutate(failure: String, removes: String? = null, block: suspend () -> Result<Unit>) {
+    /**
+     * Runs [block]; on success, if it removed the open session ([removes]), says so on [openSessionRemoved]. On
+     * failure toasts [failure], followed by the server's `detail` when [withDetail] and the server gave one.
+     */
+    private fun mutate(failure: String, removes: String? = null, withDetail: Boolean = false, block: suspend () -> Result<Unit>) {
         viewModelScope.launch {
             block()
                 .onSuccess { if (removes != null && removes == _state.value.selectedId) _openSessionRemoved.trySend(removes) }
-                .onFailure { _errors.trySend(failure) }
+                .onFailure { e ->
+                    val detail = (e as? ApiException)?.detail?.takeIf { withDetail }
+                    _errors.trySend(if (detail == null) failure else "$failure: $detail")
+                }
             refreshJob?.cancel()
             load()
             _state.value.query.trim().takeIf { it.length >= MIN_SEARCH }?.let { search(it) }
@@ -259,6 +276,8 @@ class DrawerViewModel(
                 store.saveSessions(page.sessions)
             }
             .onFailure {
+                // A failed "Show older chats" gives its page back, so the next refresh and tap ask for the old length.
+                if (_state.value.loadingMore) chatLimit = (chatLimit - PAGE).coerceAtLeast(PAGE)
                 _state.update { it.copy(loading = false, loadingMore = false) }
                 if (!loadFailureReported && isReachable()) {
                     loadFailureReported = true
