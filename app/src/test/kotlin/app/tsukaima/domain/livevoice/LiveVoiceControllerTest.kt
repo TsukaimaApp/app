@@ -803,6 +803,100 @@ class LiveVoiceControllerTest {
         assertFalse(noResult in r.thinks)
     }
 
+    @Test fun aSocketDropMidReplyKeepsTheDelegationAndSpeaksTheReplayedRestWhole() = liveTest {
+        val r = rig()
+        user(r, "what is the weather")
+        delegate(r, "d1")
+        r.add(reply("a1", "It is sunny. It is n", streaming = true), AgentStatus.Replying)
+        settle()
+        assertEquals(listOf("It is sunny."), r.says)
+        // The socket dropped: ChatReducer.onConnectionLost finalized the bubble and set Offline.
+        r.replace(reply("a1", "It is sunny. It is n", streaming = false), AgentStatus.Offline)
+        settle()
+        advanceTimeBy(5_000)
+        runCurrent()
+        assertEquals(listOf("It is sunny."), r.says)
+        assertTrue(r.thinks.isEmpty())
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+        // A same-session resume: the turn runs on, the replay puts the rest of the reply in a new bubble.
+        r.status(AgentStatus.Replying)
+        settle()
+        assertEquals(listOf("It is sunny."), r.says)
+        r.add(reply("a2", "ice today. Bye", streaming = true))
+        settle()
+        assertEquals(listOf("It is sunny.", "It is nice today."), r.says)
+        r.replace(reply("a2", "ice today. Bye", streaming = false), AgentStatus.Idle)
+        settle()
+        assertEquals(listOf("It is sunny.", "It is nice today.", "Bye"), r.says)
+        assertFalse(noResult in r.thinks)
+        assertEquals(VoicePhase.Listening, r.state.phase)
+    }
+
+    @Test fun aReplyCutByADropWaitsForTheReplayWhenTheTurnEndedMeanwhile() = liveTest {
+        val r = rig()
+        user(r, "what is the weather")
+        delegate(r, "d1")
+        r.add(reply("a1", "It is sunny. It is n", streaming = true), AgentStatus.Replying)
+        settle()
+        r.replace(reply("a1", "It is sunny. It is n", streaming = false), AgentStatus.Offline)
+        settle()
+        // The resume finds the turn over; the replay of its last deltas comes a moment later.
+        r.status(AgentStatus.Idle)
+        settle()
+        assertEquals(listOf("It is sunny."), r.says)
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+        r.add(reply("a2", "ice today.", streaming = false))
+        settle()
+        assertEquals(listOf("It is sunny.", "It is nice today."), r.says)
+        assertFalse(noResult in r.thinks)
+        assertEquals(VoicePhase.Listening, r.state.phase)
+    }
+
+    @Test fun aRebuildAfterADropReseedsTheDelegationsCursor() = liveTest {
+        val r = rig(unconfined = true)
+        user(r, "what time is it")
+        delegate(r, "d1")
+        r.add(reply("a1", "It is noon. In Tokyo", streaming = true), AgentStatus.Replying)
+        r.replace(reply("a1", "It is noon. In Tokyo", streaming = false), AgentStatus.Offline)
+        settle()
+        assertEquals(listOf("It is noon."), r.says)
+        assertTrue(r.thinks.isEmpty())
+        val before = r.chat.value.items
+        r.controller.beginRebuild()
+        r.chat.value = r.chat.value.copy(
+            items = listOf(ChatItem.UserMessage("h0", "earlier"), ChatItem.UserMessage("h1", "what time is it"),
+                reply("h2", "It is noon. In Tokyo it is", streaming = true)),
+            status = AgentStatus.Replying,
+        )
+        r.controller.rebased(before)
+        settle()
+        assertEquals(listOf("It is noon."), r.says)
+        r.replace(reply("h2", "It is noon. In Tokyo it is late.", streaming = false), AgentStatus.Idle)
+        settle()
+        assertEquals(listOf("It is noon.", "In Tokyo it is late."), r.says)
+        assertFalse(noResult in r.thinks)
+        assertEquals(VoicePhase.Listening, r.state.phase)
+    }
+
+    @Test fun aDelegationGivesUpAfterTheOfflineGrace() = liveTest {
+        val r = rig()
+        user(r, "what time is it")
+        delegate(r, "d1")
+        r.status(AgentStatus.Thinking("hm"))
+        settle()
+        r.status(AgentStatus.Offline)
+        settle()
+        advanceTimeBy(LiveVoiceController.OFFLINE_SETTLE_MS - LiveVoiceController.TICK_MS)
+        runCurrent()
+        assertTrue(r.says.isEmpty())
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+        advanceTimeBy(LiveVoiceController.TICK_MS * 2)
+        runCurrent()
+        assertEquals(listOf("Sorry, I lost the connection to Hermes before the answer was done."), r.says)
+        assertTrue(r.thinks.isEmpty())
+        assertEquals(VoicePhase.Listening, r.state.phase)
+    }
+
     @Test fun literalDoubleMarkersAreKept() = liveTest {
         val r = rig()
         user(r, "what is two to the tenth")

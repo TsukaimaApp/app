@@ -96,6 +96,8 @@ class LiveVoiceController(
     private var deferredId: String? = null // a delegation waiting for the interrupted turn to end
     private var deferredJob: Job? = null
     private var rebuilding = false // between beginRebuild and rebased: the chat's items are not the ones fed so far
+    private var offlineSince: Long? = null // the chat went Offline during the active delegation (now() then)
+    private var resumedAt: Long? = null // the chat came back from Offline during the active delegation
 
     /**
      * How far one assistant message of the active delegation was spoken. Keyed by ordinal, not id, so a history
@@ -107,6 +109,15 @@ class LiveVoiceController(
 
         /** Raw chars of the message already spoken (through the last sentence, or all of it once flushed). */
         var consumed = 0
+
+        /**
+         * A socket drop finalized the message mid-reply (`ChatReducer.onConnectionLost`): a same-session resume
+         * replays the rest into the next bubble, so its unspoken tail is spoken with that bubble, not on its own.
+         */
+        var cut = false
+
+        /** The unspoken tail of a [cut] message before this one: spoken as the start of this message's text. */
+        var prefix = ""
     }
 
     private val seconds get() = _state.value.live?.seconds ?: 0
@@ -360,6 +371,8 @@ class LiveVoiceController(
         turnObserved = false
         lastToolLabel = null
         spokeAny = false
+        offlineSince = null
+        resumedAt = null
         cursors.clear()
         heard = ""
         _state.update { it.copy(heard = "") }
@@ -406,6 +419,14 @@ class LiveVoiceController(
         if (ended || rebuilding) return
         val c = chat.value
         val status = c.status
+        if (status == AgentStatus.Offline) return waitOffline(id, c)
+        offlineSince?.let { since ->
+            offlineSince = null
+            submittedAt += now() - since // the time away does not count toward the submit grace
+            resumedAt = now()
+        }
+        // Just back: a resume's replay may still bring the rest of a cut reply.
+        val resuming = resumedAt?.let { now() - it < RESUME_SETTLE_MS } == true
         // turnLive, not running: a turn paused on a request card is not finished.
         val live = status.turnLive
         if (live) turnObserved = true
@@ -415,12 +436,25 @@ class LiveVoiceController(
         }
         var ordinal = 0
         var streaming = false
+        var held = false
         for (i in itemsAtSubmit.coerceAtMost(c.items.size) until c.items.size) {
             val item = c.items[i]
             if (item is ChatItem.AssistantMessage) {
                 turnObserved = true
                 streaming = streaming || item.streaming
-                feedReply(id, cursorAt(ordinal++), item)
+                val cursor = cursorAt(ordinal++)
+                if (cursor.cut && !cursor.flushed) {
+                    if ((i + 1 until c.items.size).any { c.items[it] is ChatItem.AssistantMessage }) {
+                        // The replayed rest arrived in a new bubble: the tail is spoken with it, as one text.
+                        val tail = (cursor.prefix + item.text).substring(cursor.prefix.length + cursor.consumed)
+                        cursorAt(ordinal).apply { prefix = tail; consumed = -tail.length }
+                        cursor.consumed = item.text.length
+                        cursor.flushed = true
+                        continue
+                    }
+                    if (live || resuming) { held = true; continue }
+                }
+                feedReply(id, cursor, item)
             } else if (item.pendingRequest && handledRequests.add(item.id)) {
                 speak(id, WAITING_SAY)
                 think(id, WAITING_THINK)
@@ -431,11 +465,33 @@ class LiveVoiceController(
             clearDelegation()
             return
         }
-        if (!live && !streaming && (turnObserved || now() - submittedAt > SUBMIT_SETTLE_GRACE_MS)) {
+        if (!live && !streaming && !held && (turnObserved || now() - submittedAt > SUBMIT_SETTLE_GRACE_MS)) {
             // Settled; nothing spoken means a tool-only, failed or interrupted turn.
             if (!spokeAny) think(id, NO_RESULT)
             clearDelegation()
         }
+    }
+
+    /**
+     * The gateway socket dropped ([AgentStatus.Offline]; the reconnect is under way): Hermes runs the turn on and the
+     * resume replays or rebuilds it, so the delegation waits with its cursors as they are, neither flushing the reply
+     * the drop finalized mid-sentence nor settling. Those cut replies are marked so a same-session replay's
+     * continuation bubble carries their tail; a rebuild re-seeds the cursors anyway ([rebased]). Offline for
+     * [OFFLINE_SETTLE_MS], the delegation ends with an apology.
+     */
+    private fun waitOffline(id: String, c: ChatState) {
+        val since = offlineSince ?: now().also { t ->
+            offlineSince = t
+            var ordinal = 0
+            for (i in itemsAtSubmit.coerceAtMost(c.items.size) until c.items.size) {
+                val m = c.items[i] as? ChatItem.AssistantMessage ?: continue
+                val cursor = cursorAt(ordinal++)
+                if (!cursor.flushed && !m.streaming) cursor.cut = true // every reply that ended earlier was flushed
+            }
+        }
+        if (now() - since < OFFLINE_SETTLE_MS) return
+        speak(id, CONNECTION_DROPPED)
+        clearDelegation()
     }
 
     private fun cursorAt(ordinal: Int): ReplyCursor {
@@ -443,12 +499,15 @@ class LiveVoiceController(
         return cursors[ordinal]
     }
 
-    /** Speaks [m]'s new complete sentences (raw text chunked, then made plain), and its tail once it stopped. */
+    /**
+     * Speaks [m]'s new complete sentences (raw text chunked, then made plain), and its tail once it stopped. A cut
+     * message's tail ([ReplyCursor.prefix]) leads the text: [ReplyCursor.consumed] is negative until it is spoken.
+     */
     private fun feedReply(id: String, cursor: ReplyCursor, m: ChatItem.AssistantMessage) {
         if (cursor.flushed) return
-        for (chunk in cursor.chunker.feedPositions(m.text)) {
+        for (chunk in cursor.chunker.feedPositions(cursor.prefix + m.text)) {
             speakReply(id, chunk.text)
-            cursor.consumed = chunk.end
+            cursor.consumed = chunk.end - cursor.prefix.length
         }
         if (!m.streaming) {
             cursor.chunker.flush()?.let { speakReply(id, it) }
@@ -498,6 +557,8 @@ class LiveVoiceController(
 
     private fun clearDelegation() {
         delegationId = null
+        offlineSince = null
+        resumedAt = null
         tickJob?.cancel()
         tickJob = null
     }
@@ -607,6 +668,12 @@ class LiveVoiceController(
         /** The delegation loop's tick while a delegation is active. */
         const val TICK_MS = 200L
 
+        /** How long a delegation waits out an Offline chat before giving up (`ChatViewModel.LIVE_OFFLINE_GRACE_MS`). */
+        const val OFFLINE_SETTLE_MS = 30_000L
+
+        /** After the chat is back from Offline, how long a cut reply waits for the resume's replay to continue it. */
+        const val RESUME_SETTLE_MS = 3_000L
+
         private const val CONNECTING = "Connecting…"
         private const val CLOSE_REQUESTED = "close_requested"
         private const val START_FAILED = "start_failed"
@@ -615,6 +682,7 @@ class LiveVoiceController(
         private const val IGNORED_ERROR = "context_injection_incomplete"
         private const val NOT_SENT = "Sorry, I could not reach Hermes for that request."
         private const val SUBMIT_FAILED = "Sorry, that request did not reach Hermes."
+        private const val CONNECTION_DROPPED = "Sorry, I lost the connection to Hermes before the answer was done."
         private const val EMPTY_PROMPT = "Sorry, I did not catch that."
         private const val WAITING_SAY = "Hermes needs you to answer something on screen."
         private const val WAITING_THINK = "Hermes is waiting for the user to answer a request in the app."
