@@ -182,6 +182,9 @@ class ChatViewModel(
         session, backend, CoroutineScope(viewModelScope.coroutineContext + dispatcher), _state,
         reload = { live -> reloadHistory(live, carry = true) },
         send = { live, shown, prompt -> startTurn(live, shown, emptyList(), fromComposer = false, prompt = prompt) },
+        openModels = { showMenu(ChatMenu.Model) },
+        compact = { compact() },
+        fork = { fork() },
     )
 
     private val processes = ChatProcesses(session, backend, CoroutineScope(viewModelScope.coroutineContext + dispatcher), _state)
@@ -606,6 +609,16 @@ class ChatViewModel(
                 _state.update { it.copy(branching = false) }
             }
         }
+    }
+
+    /**
+     * A bare `/fork` typed on Hermes 1.0 ([ChatCommands], D15): [branch] from the chat's latest message that offers
+     * "Branch from here" ([ChatBranch.offered]), as if it were tapped there; a toast when no message offers one yet.
+     */
+    private fun fork() {
+        val items = chat.items
+        val last = items.lastOrNull { ChatBranch.offered(items, it) } ?: return backend.toast("Nothing to branch from yet")
+        branch(last.id)
     }
 
     private fun app.tsukaima.data.gateway.TranscriptMessage.rowTextMatches(expected: String) = text.trim() == expected.trim()
@@ -1459,7 +1472,8 @@ class ChatViewModel(
             val ok = attempt(null) { chat.liveSessionId?.let { session.setTitle(it, name) } }
             val stored = chat.storedSessionId
             val rest = if (stored != null) backend.renameSession(stored, name).isSuccess else ok
-            if (!ok && !rest) {
+            // Only while the title is still this rename's (sm-b43): one set since, by a later rename, stands.
+            if (!ok && !rest && chat.title == name) {
                 setChat { it.copy(title = previous) }
                 backend.toast("Couldn’t rename the chat")
             }

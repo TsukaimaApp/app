@@ -165,7 +165,12 @@ class ChatViewModelTest {
         }
         override suspend fun modelOptions() = Result.success(ModelOptionsDto(model = "m-1", provider = "p"))
         override suspend fun workspaces() = Result.success(WorkspacesDto(defaultCwd = "/home/hermes"))
-        override suspend fun renameSession(id: String, title: String) = Result.success(Unit).also { rest += "rename $id $title" }
+        /** Titles the REST rename refuses. */
+        val refusedRenames = mutableSetOf<String>()
+        override suspend fun renameSession(id: String, title: String): Result<Unit> {
+            rest += "rename $id $title"
+            return if (title in refusedRenames) Result.failure(java.io.IOException("refused")) else Result.success(Unit)
+        }
         override suspend fun archiveSession(id: String) = Result.success(Unit).also { rest += "archive $id" }
         var archived = false
         override suspend fun unarchiveSession(id: String) = Result.success(Unit).also {
@@ -595,6 +600,80 @@ class ChatViewModelTest {
         val note = vm.state.value.chat.items.single() as ChatItem.CommandNote
         assertTrue(note.failed)
         assertEquals("no user messages to undo", note.output)
+    }
+
+    /** As Hermes lists them: `/compact` is an alias of `/compress` and `/fork` one of `/branch`. */
+    private val ownCatalogJson = """{"pairs":[["/model","Switch model"],["/compress","Compress the context"],["/branch","Branch the session"]],
+        "canon":{"/model":"/model","/compress":"/compress","/compact":"/compress","/branch":"/branch","/fork":"/branch"}}"""
+
+    @Test
+    fun onHermesOneABareModelCompactOrForkRunsTheAppsOwnControlInsteadOfTheServer() = runTest(dispatcher) {
+        val history = """{"messages":[{"role":"user","text":"one","row_id":1},{"role":"assistant","text":"first","row_id":2}]}"""
+        val b = backend().apply {
+            transport.stopKeepsQueue = true
+            transport.on("commands.catalog", obj(ownCatalogJson))
+            transport.on("session.resume", obj("""{"session_id":"live-1","stored_session_id":"stored-1",${history.trim().drop(1)}"""))
+            transport.on("session.history", obj(history))
+            transport.on("session.compress", obj("""{"status":"compressed","summary":{"headline":"Compressed 2 → 1 messages"}}"""))
+            transport.on("session.branch", obj("""{"session_id":"kid-live","stored_session_id":"kid-stored","message_count":2,
+                "messages":[{"role":"user","text":"one","row_id":9},{"role":"assistant","text":"first","row_id":10}]}"""))
+        }
+        val vm = vm(b, "stored-1")
+        advanceUntilIdle()
+        val opened = mutableListOf<String>()
+        val job = launch { vm.branched.collect { opened += it } }
+        fun typed(text: String) {
+            vm.setInput(text)
+            advanceUntilIdle()
+            vm.send()
+            advanceUntilIdle()
+            assertEquals("$text clears the composer", "", vm.state.value.input)
+        }
+
+        typed("/model")
+        assertEquals("the model picker opens", ChatMenu.Model, vm.state.value.menu)
+
+        typed("/compact")
+        assertEquals(1, b.transport.methods().count { it == "session.compress" })
+        assertEquals("live-1", b.transport.last("session.compress")["session_id"]!!.jsonPrimitive.content)
+        assertEquals(listOf("Compressed 2 → 1 messages"), b.toasts)
+
+        typed("/fork")
+        assertEquals("branched through the latest reply", 2L, b.transport.last("session.branch")["through_row_id"]!!.jsonPrimitive.content.toLong())
+        assertEquals(listOf("kid-stored"), opened)
+
+        assertTrue("none went to Hermes as a command", "slash.exec" !in b.transport.methods() && "command.dispatch" !in b.transport.methods())
+        assertTrue("no command notes", vm.state.value.chat.items.none { it is ChatItem.CommandNote })
+        job.cancel()
+    }
+
+    @Test
+    fun onHermesOneACompactOrForkWithAnArgumentGoesToHermesUnderItsCanonicalName() = runTest(dispatcher) {
+        val b = backend().apply {
+            transport.stopKeepsQueue = true
+            transport.on("commands.catalog", obj(ownCatalogJson))
+            transport.on("session.history", obj("""{"messages":[]}"""))
+            transport.on("slash.exec", obj("""{"output":"compress: ok"}"""))
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+
+        // A bare /fork with nothing to branch from says so.
+        vm.setInput("/fork")
+        advanceUntilIdle()
+        vm.send()
+        advanceUntilIdle()
+        assertEquals(listOf("Nothing to branch from yet"), b.toasts)
+        assertTrue("session.branch" !in b.transport.methods() && "slash.exec" !in b.transport.methods())
+
+        vm.setInput("/compact the API design")
+        vm.send()
+        advanceUntilIdle()
+        assertEquals("/compress the API design", b.transport.last("slash.exec")["command"]!!.jsonPrimitive.content)
+        assertTrue("not the app's Compact", "session.compress" !in b.transport.methods())
+        val note = vm.state.value.chat.items.single() as ChatItem.CommandNote
+        assertEquals("the note shows what was typed", "/compact the API design", note.command)
+        assertEquals("compress: ok", note.output)
     }
 
     @Test
@@ -2674,6 +2753,30 @@ class ChatViewModelTest {
         assertEquals(listOf("rename $stored Kernel check"), b.rest)
         assertEquals("Kernel check", vm.state.value.chat.title)
         assertNull(vm.state.value.dialog)
+    }
+
+    @Test
+    fun aRenameThatFailsAfterALaterRenameTookKeepsTheLaterTitle() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val b = backend().apply {
+            transport.failNext["session.title"] = gate
+            refusedRenames += "First"
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+
+        vm.rename("First") // its gateway leg is held, then fails
+        runCurrent()
+        assertEquals("First", vm.state.value.chat.title)
+        vm.rename("Second")
+        advanceUntilIdle()
+        assertEquals("Second", vm.state.value.chat.title)
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(listOf("rename $stored Second", "rename $stored First"), b.rest)
+        assertEquals("sm-b43: the later title stands, not the one from before First", "Second", vm.state.value.chat.title)
+        assertTrue("no failure toast over a title that took", b.toasts.isEmpty())
     }
 
     @Test

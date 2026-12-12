@@ -57,10 +57,10 @@ import java.util.concurrent.ConcurrentHashMap
  * note that shows the bare reason. Only the commands the app owns ([app.tsukaima.domain.chat.Slash.NATIVE]) are
  * answered locally, with a toast, and their text stays in the composer.
  *
- * D15 (user decision, 2026-12-12) changes the 1.0 rows: on Hermes 1.0 a bare `/model` opens the model picker,
- * `/compact` runs Compact and `/fork` runs Branch, while every other command still goes to Hermes and 0.23 is
- * unchanged. The 1.0 tests below for those three commands are expected to be rewritten by that fix; the 0.23 tests,
- * the argument-carrying `/model`, the other-command test and the native-command toast should stay as they are.
+ * D15 (user decision, 2026-12-12) changed the 1.0 rows, and the 1.0 tests for those three commands now pin it: on
+ * Hermes 1.0 a bare `/model` opens the model picker, a bare `/compact` runs the app's Compact and a bare `/fork` runs
+ * Branch, with no `slash.exec` and no command note, so the gateway's `unsupported_command` refusal never arises for
+ * them. Every other command still goes to Hermes, and 0.23 is unchanged.
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatCommandsLocalBaselineTest {
@@ -230,28 +230,34 @@ class ChatCommandsLocalBaselineTest {
         assertFalse(note(vm).failed)
     }
 
-    @Test
-    fun aBareModelTypedOnHermes10RunsOnTheServerAndDoesNotOpenTheModelPicker() = runTest(dispatcher) {
-        val b = backend(wire10 = true) { on("slash.exec", obj("""{"output":"Current model: m-1"}""")) }
-        val vm = typed(b, "/model")
-
-        assertRanOnServer(b, "/model", GatewaySession.SLASH_TIMEOUT_MS)
-        assertNothingRanLocally(b, vm)
-        assertEquals("/model", note(vm).command)
-        assertEquals("Current model: m-1", note(vm).output)
+    /** Nothing went to Hermes as a command and no command note was left: the app's own control ran (D15). */
+    private fun assertNothingRanOnServer(b: Backend, vm: ChatViewModel) {
+        assertEquals(0, b.transport.count("slash.exec"))
+        assertEquals(0, b.transport.count("command.dispatch"))
+        assertEquals("nothing went to the model", 0, b.transport.count("prompt.submit"))
+        assertTrue("no command note", vm.state.value.chat.items.none { it is ChatItem.CommandNote })
+        assertEquals("the composer is cleared", "", vm.state.value.input)
     }
 
     @Test
-    fun aBareModelHermes10RefusesLeavesAFailedNoteWithTheBareReason() = runTest(dispatcher) {
+    fun aBareModelTypedOnHermes10OpensTheModelPickerInsteadOfAskingTheServer() = runTest(dispatcher) {
+        val b = backend(wire10 = true) { on("slash.exec", obj("""{"output":"Current model: m-1"}""")) }
+        val vm = typed(b, "/model")
+
+        assertNothingRanOnServer(b, vm)
+        assertEquals("the model picker opens", ChatMenu.Model, vm.state.value.menu)
+        assertEquals("no model switch yet", 0, b.transport.count("config.set"))
+        assertTrue(b.toasts.isEmpty())
+    }
+
+    @Test
+    fun aBareModelOnHermes10NeverReachesTheGatewaysRefusal() = runTest(dispatcher) {
         val b = backend(wire10 = true) { rpcErrors["slash.exec"] = RpcException(4001, "unsupported_command") }
         val vm = typed(b, "/model")
 
-        assertRanOnServer(b, "/model", GatewaySession.SLASH_TIMEOUT_MS)
-        assertEquals("only a 4018 is tried again with command.dispatch", 0, b.transport.count("command.dispatch"))
-        assertNothingRanLocally(b, vm)
-        assertTrue(note(vm).failed)
-        assertFalse(note(vm).pending)
-        assertEquals("unsupported_command", note(vm).output)
+        assertNothingRanOnServer(b, vm)
+        assertEquals(ChatMenu.Model, vm.state.value.menu)
+        assertTrue("no refusal is shown", b.toasts.isEmpty())
     }
 
     @Test
@@ -282,26 +288,29 @@ class ChatCommandsLocalBaselineTest {
     }
 
     @Test
-    fun aCompactTypedOnHermes10RunsOnTheServerNotAsTheAppsCompact() = runTest(dispatcher) {
-        val b = backend(wire10 = true) { on("slash.exec", obj("""{"output":"Compressed: 12 messages into 1"}""")) }
+    fun aCompactTypedOnHermes10RunsTheAppsCompact() = runTest(dispatcher) {
+        val b = backend(wire10 = true) {
+            on("session.compress", obj("""{"status":"compressed","summary":{"headline":"Compressed 12 → 1 messages"}}"""))
+        }
         val vm = typed(b, "/compact")
 
-        assertRanOnServer(b, "/compact", GatewaySession.COMPRESS_TIMEOUT_MS)
-        assertNothingRanLocally(b, vm)
-        assertEquals(1, b.transport.count("session.history"))
-        assertEquals("Compressed: 12 messages into 1", note(vm).output)
+        assertNothingRanOnServer(b, vm)
+        assertEquals(1, b.transport.count("session.compress"))
+        assertEquals(live, b.transport.last("session.compress")["session_id"]!!.jsonPrimitive.content)
+        assertFalse("Compact has finished", vm.state.value.compacting)
+        assertEquals(listOf("Compressed 12 → 1 messages"), b.toasts)
     }
 
     @Test
-    fun aCompactHermes10RefusesLeavesAFailedNoteAndDoesNotReadTheChatAgain() = runTest(dispatcher) {
-        val b = backend(wire10 = true) { rpcErrors["slash.exec"] = RpcException(4001, "unsupported_command") }
+    fun aCompactOnHermes10ThatFailsSaysSoAsTheAppsCompactDoes() = runTest(dispatcher) {
+        val b = backend(wire10 = true) { rpcErrors["session.compress"] = RpcException(4001, "unsupported_command") }
         val vm = typed(b, "/compact")
 
-        assertRanOnServer(b, "/compact", GatewaySession.COMPRESS_TIMEOUT_MS)
-        assertNothingRanLocally(b, vm)
-        assertEquals(0, b.transport.count("session.history"))
-        assertTrue(note(vm).failed)
-        assertEquals("unsupported_command", note(vm).output)
+        assertNothingRanOnServer(b, vm)
+        assertEquals(1, b.transport.count("session.compress"))
+        assertFalse(vm.state.value.compacting)
+        assertEquals(1, b.toasts.size)
+        assertTrue(b.toasts.single(), b.toasts.single().startsWith("Couldn’t compact the context"))
     }
 
     // ---- /fork -----------------------------------------------------------------------------------------------
@@ -319,15 +328,14 @@ class ChatCommandsLocalBaselineTest {
     }
 
     @Test
-    fun aForkTypedOnHermes10RunsOnTheServerNotAsTheAppsBranch() = runTest(dispatcher) {
+    fun aForkTypedOnHermes10OnAnEmptyChatSaysThereIsNothingToBranchFrom() = runTest(dispatcher) {
         val b = backend(wire10 = true) { rpcErrors["slash.exec"] = RpcException(4001, "unsupported_command") }
         val vm = typed(b, "/fork")
 
-        assertRanOnServer(b, "/fork", GatewaySession.SLASH_TIMEOUT_MS)
-        assertNothingRanLocally(b, vm)
-        assertEquals(0, b.transport.count("session.history"))
-        assertTrue(note(vm).failed)
-        assertEquals("unsupported_command", note(vm).output)
+        assertNothingRanOnServer(b, vm)
+        assertEquals("the app's Branch has nothing to branch from", 0, b.transport.count("session.branch"))
+        assertFalse(vm.state.value.branching)
+        assertEquals(listOf("Nothing to branch from yet"), b.toasts)
     }
 
     // ---- every other command, and the ones the app owns --------------------------------------------------------

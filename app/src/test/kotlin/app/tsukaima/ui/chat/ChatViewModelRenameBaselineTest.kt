@@ -52,10 +52,9 @@ import java.util.concurrent.ConcurrentHashMap
  * is enough; only when both fail does the title go back to what it was when this rename started, with the toast
  * "Couldn’t rename the chat". A blank title only closes the dialog.
  *
- * sm-b43: that rollback is unconditional. When a first rename fails after a later one already took, the title goes
- * back to the one from before the first rename, over the later title the server now holds.
- * [aFailedRenameThatEndsAfterALaterRenameTookRollsBackOverIt] pins that bug as it is; the sm-b43 fix (roll back
- * only while the title on screen is still this rename's) is expected to flip that test to keep the later title.
+ * sm-b43 (fixed): the rollback happens only while the title on screen is still this rename's. When a first rename
+ * fails after a later one already took, the later title stands and no failure toast is shown
+ * ([aFailedRenameThatEndsAfterALaterRenameTookKeepsTheLaterTitle]).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModelRenameBaselineTest {
@@ -272,7 +271,7 @@ class ChatViewModelRenameBaselineTest {
     }
 
     @Test
-    fun aFailedRenameThatEndsAfterALaterRenameTookRollsBackOverIt() = runTest(dispatcher) {
+    fun aFailedRenameThatEndsAfterALaterRenameTookKeepsTheLaterTitle() = runTest(dispatcher) {
         val gate = CompletableDeferred<Unit>()
         val b = backend().apply {
             transport.gateNext["session.title"] = gate
@@ -300,8 +299,8 @@ class ChatViewModelRenameBaselineTest {
         advanceUntilIdle()
 
         assertEquals(listOf("$stored Second", "$stored First"), b.renames)
-        // sm-b43, today: the rollback restores the title from before "First", over "Second", which the server holds.
-        assertEquals("Old name", title(vm))
-        assertEquals(listOf(failed), b.toasts)
+        // sm-b43: "Second" took and the server holds it, so the failed "First" leaves it alone.
+        assertEquals("Second", title(vm))
+        assertTrue("no failure toast over a title that took", b.toasts.isEmpty())
     }
 }
