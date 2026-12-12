@@ -21,7 +21,10 @@ import app.tsukaima.data.ConnectionControl
  *   hands off a quiet connection it now allows; in the foreground the next [onBackground] decides.
  *
  * All transitions run under one lock with the [inForeground] check, so a quick return to the app can never
- * be followed by a background stop.
+ * be followed by a background stop. The policy is read off the lock (see [decide]); every [reevaluate] call bumps a
+ * policy epoch first, and a read that began before the latest bump is read again before it is applied, so a decision
+ * from inputs that have since changed (a live voice session that just ended, the last notification kind switched
+ * off) can never hand off after a newer read said no.
  */
 class BackgroundController(
     private val scope: CoroutineScope,
@@ -42,6 +45,9 @@ class BackgroundController(
     /** True from a successful hand-off until the connection is stopped; guarded by [lock]. */
     private var handedOff = false
 
+    /** Bumped by every [reevaluate] call (a policy input changed); guarded by [lock]. */
+    private var policyEpoch = 0L
+
     fun onForeground() {
         synchronized(lock) {
             inForeground.value = true
@@ -54,27 +60,46 @@ class BackgroundController(
     fun onBackground(): Job {
         synchronized(lock) { inForeground.value = false }
         return scope.launch {
-            val handOff = shouldHandOff()
-            synchronized(lock) {
-                if (inForeground.value) return@launch // the user came back first: nothing to do
-                if (handOff && handOffLocked()) return@launch
+            decide { handOff ->
+                if (inForeground.value) return@decide // the user came back first: nothing to do
+                if (handOff && handOffLocked()) return@decide
                 goQuietLocked()
             }
         }
     }
 
-    /** Re-applies the policy in the background (see the class doc); a no-op in the foreground. */
-    fun reevaluate(): Job = scope.launch {
-        if (inForeground.value) return@launch
-        val handOff = shouldHandOff()
-        synchronized(lock) {
-            if (inForeground.value || handOff == handedOff) return@launch
-            if (handOff) {
-                if (!handOffLocked()) goQuietLocked() // startBackground() also restarts a stopped connection
-            } else {
-                generation++ // the ending service's onServiceEnded is now stale: this call already went quiet
-                stopService()
-                goQuietLocked()
+    /**
+     * Re-applies the policy in the background (see the class doc); a no-op in the foreground. The epoch is bumped
+     * here, on the caller's thread right after the input changed, so a policy read already in flight is redone.
+     */
+    fun reevaluate(): Job {
+        synchronized(lock) { policyEpoch++ }
+        return scope.launch {
+            if (inForeground.value) return@launch
+            decide { handOff ->
+                if (inForeground.value || handOff == handedOff) return@decide
+                if (handOff) {
+                    if (!handOffLocked()) goQuietLocked() // startBackground() also restarts a stopped connection
+                } else {
+                    generation++ // the ending service's onServiceEnded is now stale: this call already went quiet
+                    stopService()
+                    goQuietLocked()
+                }
+            }
+        }
+    }
+
+    /**
+     * Reads [shouldHandOff] off the lock (it may read the Keystore), then runs [apply] with the answer under the lock,
+     * unless a [reevaluate] bumped the policy epoch meanwhile: then the answer may come from inputs that have changed
+     * since, and the policy is read again. Each retry needs a newer input change, so the loop ends.
+     */
+    private suspend fun decide(apply: (Boolean) -> Unit) {
+        while (true) {
+            val epoch = synchronized(lock) { policyEpoch }
+            val handOff = shouldHandOff()
+            synchronized(lock) {
+                if (epoch == policyEpoch) return apply(handOff)
             }
         }
     }

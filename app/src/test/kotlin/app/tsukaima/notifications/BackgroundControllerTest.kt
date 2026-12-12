@@ -6,6 +6,7 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runTest
 import app.tsukaima.data.ConnectionControl
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -35,7 +36,7 @@ class BackgroundControllerTest {
             scope = scope,
             connection = connection,
             inForeground = inForeground,
-            shouldHandOff = { gate?.invoke(); allow },
+            shouldHandOff = { val read = allow; gate?.invoke(); read }, // the gate holds a read already taken
             startService = { events += "service"; serviceStarts },
             stopService = { events += "stopService" },
             onHandOff = { events += "handOff" },
@@ -155,5 +156,54 @@ class BackgroundControllerTest {
         c.reevaluate().join()
         assertEquals(listOf("start"), h.connection.calls)
         assertTrue(h.events.isEmpty())
+    }
+
+    @Test
+    fun aPolicyReadThatAnInputChangeOvertookIsReadAgainBeforeItHandsOff() = runTest(UnconfinedTestDispatcher()) {
+        val h = Harness(allow = true)
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var reads = 0
+        h.gate = { if (reads++ == 0) release.await() } // only the background decision's first read stalls
+        val c = h.controller(this)
+        val decision = c.onBackground() // read "allow" (a live voice session still open), not yet applied
+        h.allow = false // the session ended
+        c.reevaluate().join() // reads "deny", sees nothing handed off yet: nothing to do
+        assertTrue(h.events.isEmpty())
+        release.complete(Unit)
+        decision.join() // its "allow" is stale: read again, deny, go quiet
+        assertEquals(listOf("quiet"), h.events)
+        assertEquals(listOf("stop"), h.connection.calls)
+        assertEquals(3, reads)
+    }
+
+    @Test
+    fun aStopBeforeTheStartWentForegroundWaitsForItsStartCommand() {
+        val guard = StartGuard()
+        val stops = mutableListOf<String>()
+        assertTrue(guard.start { true })
+        guard.stop { stops += "stopService" } // the start command has not run: stopping now would crash the app
+        assertTrue(stops.isEmpty())
+        assertTrue(guard.answered()) // went foreground: now it ends itself
+        guard.stop { stops += "stopService" } // nothing outstanding: a stop goes through at once
+        assertEquals(listOf("stopService"), stops)
+    }
+
+    @Test
+    fun aNewerStartCancelsADeferredStopAndOnlyTheLastAnswerAppliesOne() {
+        val guard = StartGuard()
+        guard.start { true }
+        guard.stop { error("deferred") }
+        guard.start { true } // the policy allows again: the service should run
+        assertFalse(guard.answered())
+        assertFalse(guard.answered())
+        guard.start { true }
+        guard.start { true }
+        guard.stop { error("deferred") }
+        assertFalse(guard.answered()) // the second start is still outstanding
+        assertTrue(guard.answered())
+        assertFalse(guard.start { false }) // refused: nothing outstanding to wait for
+        var stopped = false
+        guard.stop { stopped = true }
+        assertTrue(stopped)
     }
 }
