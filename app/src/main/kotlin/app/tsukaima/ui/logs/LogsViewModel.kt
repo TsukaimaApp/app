@@ -60,7 +60,7 @@ class LogsViewModel(private val source: LogsSource) : ViewModel() {
 
     fun setLevel(level: String?) {
         if (level == _state.value.level) return
-        _state.update { it.copy(level = level) }
+        _state.update { it.copy(level = level, lines = emptyList(), error = null) }
         restart()
     }
 

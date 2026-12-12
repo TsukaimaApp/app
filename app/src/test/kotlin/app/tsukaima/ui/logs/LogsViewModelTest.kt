@@ -88,6 +88,20 @@ class LogsViewModelTest {
     }
 
     @Test
+    fun `switching the level drops the old filter's lines even when the new fetch fails`() = runTest {
+        val src = FakeSource()
+        val vm = vm(src)
+        advanceUntilIdle()
+        assertEquals(listOf("a\n", "b\n"), vm.state.value.lines)
+        src.result = Result.failure(ApiException(502, "Bad Gateway"))
+        vm.setLevel(LEVEL_WARN)
+        advanceUntilIdle()
+        assertEquals(LEVEL_WARN, vm.state.value.level)
+        assertEquals(emptyList<String>(), vm.state.value.lines)
+        assertTrue(vm.state.value.error != null)
+    }
+
+    @Test
     fun refreshSkippedWhileInFlight() = runTest {
         val src = FakeSource().apply { gate = CompletableDeferred() }
         val vm = vm(src)
