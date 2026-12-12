@@ -34,6 +34,16 @@ class ReasoningPickerTest {
     }
 
     @Test
+    fun onlyAChangeBetweenTwoKnownLevelsCastsTheSpell() {
+        assertTrue(castsOn(reasoningStrength("low"), reasoningStrength("high")))
+        assertTrue(castsOn(reasoningStrength("ultra"), reasoningStrength("none")))
+        assertFalse("the effort arriving from the server", castsOn(reasoningStrength(null), reasoningStrength("high")))
+        assertFalse("the provider's default to a level", castsOn(reasoningStrength(""), reasoningStrength("max")))
+        assertFalse("a level back to unknown", castsOn(reasoningStrength("high"), reasoningStrength(null)))
+        assertFalse("no change", castsOn(reasoningStrength("high"), reasoningStrength("high")))
+    }
+
+    @Test
     fun thePickerShowsOnlyOnTheUsersTurnInALiveWritableChat() {
         val live = ChatState(liveSessionId = "d4fb0dea")
         assertTrue(ChatUiState(chat = live).reasoningPickable)

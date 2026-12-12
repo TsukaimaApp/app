@@ -128,8 +128,9 @@ internal class ChatEdits(
      * A refused rewind. Storage failures (5070–5072) come after the server archived the cut rows, so the history is
      * reloaded; anything else changed nothing there, so the transcript snapshot comes back, with what arrived during
      * the request ([afterRefusal]; unless a rebuild from history replaced it meanwhile). An edit keeps its text and
-     * attachments in the composer, and its row unless the row is gone (4018). The draft the rewind put back (and
-     * anything typed since) goes aside again, or above the text when edit mode ends.
+     * attachments in the composer, and its row unless the row is gone (4018) or the composer was changed since the
+     * rewind put the draft back. The draft goes aside again, or above the text when edit mode ends (what was typed
+     * meanwhile stays in the composer then, the edit's text under it).
      *
      * Hermes 1.0 cuts with its own call before the submit ([RewoundThenFailed]): the cut stands and the target row is
      * gone with it, so the cut transcript stays (without the unsent bubble), the history is reloaded, and the text
@@ -149,7 +150,10 @@ internal class ChatEdits(
             val status = if (s.chat.status == AgentStatus.Offline) AgentStatus.Offline else AgentStatus.Idle
             val restored = s.copy(chat = s.chat.copy(items = items, status = status))
             if (!fromComposer) return@update restored
-            val keepRow = !archived && !gone
+            // Typed since the rewind put the draft back: Editing is not re-armed over that text (a send would
+            // replace the old message with it); the edit's text goes under it as a plain new message.
+            val typed = s.input != before.draftBeforeEdit.orEmpty()
+            val keepRow = !archived && !gone && !typed
             restored.copy(
                 input = if (keepRow) text else withDraft(s.input, text),
                 pendingEdit = row.takeIf { keepRow },

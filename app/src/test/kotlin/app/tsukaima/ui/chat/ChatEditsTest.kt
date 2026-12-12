@@ -126,6 +126,21 @@ class ChatEditsTest {
     }
 
     @Test
+    fun aRefusedEditKeepsWhatWasTypedDuringTheRequestAndDoesNotReArmEditingOverIt() = runTest {
+        val h = Harness(this)
+        h.transport.submitError = RpcException(4029, "truncation parameters require confirm_truncate=true")
+        h.edits.edit("u3")
+
+        h.edits.send(live, "and the init system?", 3)
+        h.state.value = h.s.copy(input = "$draft, and the uptime") // typed while the rewind is in flight
+        advanceUntilIdle()
+
+        assertEquals("$draft, and the uptime\n\nand the init system?", h.s.input)
+        assertNull(h.s.pendingEdit)
+        assertNull(h.s.draftBeforeEdit)
+    }
+
+    @Test
     fun anEditWhoseRowIsGoneStaysUnderTheDraft() = runTest {
         val h = Harness(this)
         h.transport.submitError = RpcException(4018, "target user message is no longer in session history")

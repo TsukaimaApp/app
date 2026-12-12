@@ -1,5 +1,6 @@
 package app.tsukaima.ui.drawer
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -169,6 +170,50 @@ class DrawerViewModelTest {
             listOf("rename:a:New title", "sessions", "archive:b:true", "sessions", "delete:c", "sessions"),
             fake.calls,
         )
+    }
+
+    @Test
+    fun aMutationThatEndsAfterAServerSwitchLoadsNothingAfterwards() = runTest {
+        val renamed = CompletableDeferred<Result<Unit>>()
+        val fake = FakeSessions(sessions)
+        val source = object : SessionsSource by fake {
+            override suspend fun rename(id: String, title: String): Result<Unit> = renamed.await()
+        }
+        val vm = DrawerViewModel(source, settings)
+        vm.rename("a", "New title")
+        settings.value = settings.value!!.copy(serverUrl = "http://other:9119")
+        advanceUntilIdle()
+        fake.calls.clear()
+
+        renamed.complete(Result.success(Unit))
+        advanceUntilIdle()
+        assertEquals("the new server's load already ran; no second one", emptyList<String>(), fake.calls)
+    }
+
+    @Test
+    fun aMutationsReloadIsSupersededByANewerRefresh() = runTest {
+        var gate: CompletableDeferred<Unit>? = null
+        val fake = FakeSessions(sessions)
+        val source = object : SessionsSource by fake {
+            override suspend fun sessionsPage(chats: Int): Result<app.tsukaima.data.api.DrawerSessions> {
+                val list = fake.list // what the server held when asked
+                gate?.await()
+                return Result.success(app.tsukaima.data.api.DrawerSessions(list, more = false))
+            }
+        }
+        val vm = DrawerViewModel(source, settings)
+        val stale = CompletableDeferred<Unit>()
+        gate = stale
+        fake.list = sessions.take(1)
+        vm.rename("a", "New title") // its reload now waits on the stale answer
+        gate = null
+        fake.list = sessions.take(2)
+        vm.refresh()
+        assertEquals(listOf("a", "b"), vm.state.value.sessions.map { it.id })
+
+        stale.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("the older load never lands over the newer one", listOf("a", "b"), vm.state.value.sessions.map { it.id })
     }
 
     @Test

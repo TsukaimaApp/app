@@ -253,8 +253,12 @@ class DrawerViewModel(
     /**
      * Runs [block]; on success, if it removed the open session ([removes]), says so on [openSessionRemoved]. On
      * failure toasts [failure], followed by the server's `detail` when [withDetail] and the server gave one.
+     *
+     * The reload afterwards is a [refresh], so a newer load supersedes it; if the server changed while [block] ran,
+     * there is none (nor a search): the new server's own load is already under way.
      */
     private fun mutate(failure: String, removes: String? = null, withDetail: Boolean = false, block: suspend () -> Result<Unit>) {
+        val server = serverUrl
         viewModelScope.launch {
             block()
                 .onSuccess { if (removes != null && removes == _state.value.selectedId) _openSessionRemoved.trySend(removes) }
@@ -262,8 +266,8 @@ class DrawerViewModel(
                     val detail = (e as? ApiException)?.detail?.takeIf { withDetail }
                     _errors.trySend(if (detail == null) failure else "$failure: $detail")
                 }
-            refreshJob?.cancel()
-            load()
+            if (serverUrl != server) return@launch
+            refresh()
             _state.value.query.trim().takeIf { it.length >= MIN_SEARCH }?.let { search(it) }
         }
     }

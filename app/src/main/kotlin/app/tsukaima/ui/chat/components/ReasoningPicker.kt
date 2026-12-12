@@ -104,6 +104,13 @@ internal fun reasoningStrength(effort: String?): Int = REASONING_PICKER.indexOfF
 /** What the status line says for [effort]; the provider's default and an unknown value read "at its usual pace". */
 internal fun reasoningPhrase(effort: String?): String = REASONING_PICKER.getOrNull(reasoningStrength(effort))?.phrase ?: "at its usual pace"
 
+/**
+ * Whether the effort moving from strength [from] to [to] casts the spell: only a change between two known levels
+ * (a pick). The effort arriving (none yet, or the provider's default, to a level: the chat's config loading, another
+ * chat opened) and a level going back to unknown stay still.
+ */
+internal fun castsOn(from: Int, to: Int): Boolean = from >= 0 && to >= 0 && from != to
+
 private val Gold = Color(0xFFF0D9A0)
 private val Rainbow = listOf(
     Color(0xFFFF8FA3), Color(0xFFFFC47A), Color(0xFFF5F08A), Color(0xFF8FE3A8), Color(0xFF8FD0FF), Color(0xFFB79CFF), Color(0xFFFF8FD6), Color(0xFFFF8FA3),
@@ -147,16 +154,16 @@ fun ReasoningStatusLine(
     val top = strength >= TOP_LEVEL && !still
     val base = if (strength == 0) colors.ink2 else colors.accent
 
-    // A pick, not the first composition, casts the spell.
+    // A pick, not the first composition nor the effort arriving from the server, casts the spell ([castsOn]).
     var casts by remember { mutableIntStateOf(0) }
     var seen by remember { mutableIntStateOf(strength) }
     val cast = remember { Animatable(1f) }
     val spark = remember { Animatable(1f) }
     val rainbow = remember { Animatable(1f) }
     LaunchedEffect(strength) {
-        if (strength == seen) return@LaunchedEffect
+        val pick = castsOn(seen, strength)
         seen = strength
-        casts++
+        if (pick) casts++
     }
     LaunchedEffect(casts) {
         if (casts == 0 || still) return@LaunchedEffect
