@@ -113,6 +113,7 @@ catalogued but its file has not been given the marker yet. The test reads this t
 | GatewayOp | gatewayop | app/src/main/kotlin/app/tsukaima/ui/status/GatewayOp.kt | Step machine (UI-only, next to its view model) | yes |
 | LiveSession | livesession | app/src/main/kotlin/app/tsukaima/domain/livevoice/LiveSession.kt | Step machine | yes |
 | SessionWatch | sessionwatch | app/src/main/kotlin/app/tsukaima/data/gateway/SessionWatch.kt | Step machine (next to its holder) | yes |
+| AssistSheet | assistsheet | app/src/main/kotlin/app/tsukaima/domain/assist/AssistSheet.kt | projection | yes |
 
 ### ScreenAsk
 
@@ -268,6 +269,27 @@ ends still reach the notifications (h:silent-failure-left-chats-unsubscribed-aft
 - Threading: one lock guards the state and the run; effects are non-blocking and run under it.
 - Tests: `SessionWatchTest`, `ConnectionManagerTest`, `CanonicalWireTest`.
 
+### AssistSheet
+
+What the assistant sheet shows, from the gesture to the sheet closing (sm-w05).
+
+- File: `domain/assist/AssistSheet.kt`. Read by `AssistActivity`: its outer level (`AssistContent`, with no chat yet)
+  and again inside the chat (`AssistChat`), with the chat's own facts.
+- Form: projection. `AssistSheet.phase(loaded, appLocked, onboarded, trusted, tapped, voiceOpen, wasOpen,
+  micGranted)` takes primitives only, each owned elsewhere: the settings flow, the lock judged when the sheet opens,
+  the saved launch trust (`AssistLaunch`, set again by a trusted `onNewIntent`), the saved tap, the chat's voice, the
+  saved `voiceShown` latch and the microphone permission. Nothing is stored beside them.
+- Phases: `Loading`, `Redirect(Lock | Onboarding)`, `AtRest`, `AskingMic`, `Starting`, `Open`, `Ended`; the first
+  row of the KDoc table that holds wins. Lock starts the app with no extras; Onboarding opens it through `openApp()`. Every
+  phase with a chat shares one `AssistChat` call site, so its view model, saved flags and effects outlive a change.
+- `firstStart(phase, started)` is the chat's one-shot decision: Starting starts voice (a restored chat's new view
+  model has none), AskingMic asks for the microphone only the first time, Open and Ended do nothing, so voice that
+  ended is never started again after a rotation or a restore (sm-b05). The close itself stays an effect that reads
+  the chat's voice again when it runs: a live start failure clears voice only until the phone voice takes over.
+  A denied microphone is a toast and a close, not Ended.
+- Threading: pure; the activity reads it on the main thread.
+- Tests: `AssistSheetTest` (all 256 input combinations, `firstStart` over every phase and `started`).
+
 ## Pending conversions
 
 Implicit machines found in the audit and not converted yet. The ids are audit ids, 2026-12 polish pass. Each later
@@ -277,7 +299,6 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 |---|---|---|
 | sm-w03 | Gateway prompt lifecycle: no silent loss after a reconnect (CanonicalWire PromptBook + re-attach) | sm-b01 fixed in place |
 | sm-w04 | Explicit attachments on the 1.0 wire: drop CanonicalWire.staged | sm-b02 fixed in place |
-| sm-w05 | AssistSheet phase: explicit SheetPhase for AssistActivity | sm-b04, sm-b05 fixed in place |
 | sm-w06 | VM ScreenHandoff and typed AssistNote | the ScreenAsk part landed (catalogue above) |
 | sm-w07 | Selection frames normalised to 0..1; no coerceIn crash after rotation | |
 | sm-w08 | Assistant model apply state (attempted vs applied) | |

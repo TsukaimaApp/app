@@ -42,6 +42,7 @@ import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import app.tsukaima.domain.assist.AssistSheet
 import app.tsukaima.domain.assist.AssistSheetPolicy
 import app.tsukaima.domain.assist.Frame
 import app.tsukaima.domain.assist.ScreenAsk
@@ -49,6 +50,9 @@ import app.tsukaima.domain.assist.ScreenAskEffect
 import app.tsukaima.domain.assist.ScreenAskEvent
 import app.tsukaima.domain.assist.ScreenAskState
 import app.tsukaima.domain.assist.ScreenShot
+import app.tsukaima.domain.assist.SheetPhase
+import app.tsukaima.domain.assist.SheetRedirect
+import app.tsukaima.domain.assist.SheetStart
 import app.tsukaima.domain.chat.awaitsUser
 import app.tsukaima.ui.chat.FileInfo
 import app.tsukaima.ui.chat.PickedFile
@@ -118,23 +122,7 @@ class AssistActivity : ComponentActivity() {
                 enableEdgeToEdge(navigationBarStyle = style)
             }
             TsukaimaTheme(darkTheme = dark, dynamicColor = settings?.materialYou == true) {
-                // Nothing until settings load (a few ms): the session to resume depends on them.
-                settings?.let { loaded ->
-                    // The app lock covers this sheet too: while the app is locked it shows no chat. The gesture opens
-                    // the app instead, where the lock screen asks for the unlock.
-                    // Judged now, not from the last time the app was opened: it may have been away past its wait since.
-                    val locked = remember(loaded.appLock, loaded.appLockAfterSeconds) {
-                        loaded.appLock && container.appLock.lockedNow(loaded.appLockAfterSeconds)
-                    }
-                    if (locked) {
-                        LaunchedEffect(Unit) {
-                            startActivity(Intent(this@AssistActivity, app.tsukaima.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                            finish()
-                        }
-                    } else {
-                        AssistContent(loaded)
-                    }
-                }
+                AssistContent(settings)
             }
         }
     }
@@ -183,15 +171,35 @@ class AssistActivity : ComponentActivity() {
         outState.putBoolean(STATE_TRUSTED, trusted)
     }
 
+    /** The sheet's outer level ([AssistSheet.phase]): no chat yet, so the chat's own facts are read inside [AssistChat]. */
     @Composable
-    private fun AssistContent(settings: Settings) {
-        LaunchedEffect(Unit) { if (!settings.onboarded) openApp() } // not signed in yet: onboarding is in the app
-        if (!settings.onboarded) return
-        BackHandler { finish() }
+    private fun AssistContent(settings: Settings?) {
+        // Nothing until settings load (a few ms): the session to resume depends on them.
+        // The app lock covers this sheet too: while the app is locked it shows no chat. The gesture opens
+        // the app instead, where the lock screen asks for the unlock.
+        // Judged now, not from the last time the app was opened: it may have been away past its wait since.
+        val locked = settings != null && remember(settings.appLock, settings.appLockAfterSeconds) {
+            settings.appLock && container.appLock.lockedNow(settings.appLockAfterSeconds)
+        }
         // An untrusted launch creates no Hermes session until the user taps the indicator.
         var tapped by rememberSaveable { mutableStateOf(false) }
-        if (!trusted && !tapped) {
-            AssistOverlay(
+        val phase = AssistSheet.phase(
+            loaded = settings != null, appLocked = locked, onboarded = settings?.onboarded == true, trusted = trusted,
+            tapped = tapped, voiceOpen = false, wasOpen = false, micGranted = false,
+        )
+        if (phase != SheetPhase.Loading && phase !is SheetPhase.Redirect) BackHandler { finish() }
+        when (phase) {
+            SheetPhase.Loading -> Unit
+            is SheetPhase.Redirect -> LaunchedEffect(phase.target) {
+                when (phase.target) {
+                    SheetRedirect.Lock -> {
+                        startActivity(Intent(this@AssistActivity, app.tsukaima.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        finish()
+                    }
+                    SheetRedirect.Onboarding -> openApp() // not signed in yet: onboarding is in the app
+                }
+            }
+            SheetPhase.AtRest -> AssistOverlay(
                 state = ChatUiState(),
                 voice = VoiceState(phase = VoicePhase.Idle),
                 onKeyboard = ::openApp,
@@ -200,9 +208,10 @@ class AssistActivity : ComponentActivity() {
                 onDismiss = ::finish,
                 canOpenApp = false,
             )
-            return
+            // One call site for every phase with a chat: its view model, saved flags and effects outlive their changes.
+            SheetPhase.AskingMic, SheetPhase.Starting, SheetPhase.Open, SheetPhase.Ended ->
+                AssistChat(settings ?: return, listen = trusted || tapped)
         }
-        AssistChat(settings, listen = trusted || tapped)
     }
 
     @Composable
@@ -274,17 +283,24 @@ class AssistActivity : ComponentActivity() {
                 finish()
             }
         }
+        // This chat's phase ([AssistSheet.phase]): it exists only past AtRest, so the sheet is loaded, unlocked and
+        // onboarded here, and `listen` is `trusted || tapped`.
+        fun phase(voiceOpen: Boolean, micGranted: Boolean) = AssistSheet.phase(
+            loaded = true, appLocked = false, onboarded = true, trusted = trusted, tapped = listen,
+            voiceOpen = voiceOpen, wasOpen = voiceShown, micGranted = micGranted,
+        )
         LaunchedEffect(Unit) {
             val granted = ContextCompat.checkSelfPermission(this@AssistActivity, Manifest.permission.RECORD_AUDIO) ==
                 PackageManager.PERMISSION_GRANTED
-            if (started) {
-                // Restored after process death: the new view model has no voice yet. (A pending permission request
-                // answers through `mic`; voice that was open and went closes the sheet above.)
-                if (vm.state.value.voice == null && granted && !voiceShown) startVoice()
-                return@LaunchedEffect
-            }
+            // Restored after process death: the new view model has no voice yet. (A pending permission request
+            // answers through `mic`; voice that was open and went closes the sheet above.)
+            val start = AssistSheet.firstStart(phase(vm.state.value.voice != null, granted), started)
             started = true
-            if (granted) startVoice() else mic.launch(Manifest.permission.RECORD_AUDIO)
+            when (start) {
+                SheetStart.Voice -> startVoice()
+                SheetStart.AskMic -> mic.launch(Manifest.permission.RECORD_AUDIO)
+                null -> Unit
+            }
         }
 
         // The sheet's own model, once its chat has a live session.
@@ -298,7 +314,10 @@ class AssistActivity : ComponentActivity() {
             if (state.status.awaitsUser && state.voice?.live != null) openApp()
         }
 
-        val voice = state.voice ?: return
+        // Only Open draws the sheet: Starting and AskingMic wait for voice, Ended is closed by the effect above. The
+        // permission never outranks open voice, so it is not read here.
+        val voice = state.voice
+        if (phase(voiceOpen = voice != null, micGranted = false) != SheetPhase.Open || voice == null) return
         val shot by screen.shot.collectAsStateWithLifecycle()
         val thumbnail by screen.thumbnail.collectAsStateWithLifecycle()
         val asking by screen.state.collectAsStateWithLifecycle()
