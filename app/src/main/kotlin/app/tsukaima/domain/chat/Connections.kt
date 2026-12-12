@@ -152,6 +152,21 @@ object ConnectionAnswers {
         }
     }
 
+    /**
+     * The one line a settled card collapses to (D19, sm-b36): "Connected: a, b" naming every connected row by its
+     * [ConnectionTarget.label] through [reveal] (names only, never an env value); else "Expired" when the operation
+     * ran out its deadline ([settledBy] `deadline`) or a row expired; else "Skipped" (skipped, continued past,
+     * interrupted).
+     */
+    fun settledSummary(targets: List<ConnectionTarget>, settledBy: String?, reveal: (String) -> String = { it }): String {
+        val connected = targets.filter { it.state == "connected" }
+        return when {
+            connected.isNotEmpty() -> "Connected: " + connected.joinToString(", ") { reveal(it.label) }
+            settledBy == "deadline" || targets.any { it.state == "expired" } -> "Expired"
+            else -> "Skipped"
+        }
+    }
+
     /** At most this many suggested names are spelled out on a display card; the rest are counted. */
     private const val SUGGESTED_SHOWN = 5
 

@@ -121,6 +121,31 @@ class ConnectionsTest {
     }
 
     @Test
+    fun aSettledCardNamesWhatConnectedOrSaysItExpiredOrWasSkipped() {
+        val github = ConnectionTarget("github", "connector", "connect", "connected", true, display = "GitHub")
+        val fs = ConnectionTarget(
+            "filesystem", "mcp", "install", "connected", true,
+            requiredEnv = listOf(ConnectionEnvField("TOKEN", required = true, secret = true, default = "s3cr3t", prompt = null)),
+        )
+        val skipped = target("linear", "skipped")
+
+        // Every connected row by its name, through reveal; never an env value.
+        val both = ConnectionAnswers.settledSummary(listOf(github, skipped, fs), "all_resolved") { it.uppercase() }
+        assertEquals("Connected: GITHUB, FILESYSTEM", both)
+        assertFalse(both, "s3cr3t" in both.lowercase())
+        // Something connected before the clock ran out still reads as connected.
+        assertEquals("Connected: GitHub", ConnectionAnswers.settledSummary(listOf(github, target("x")), "deadline"))
+        // Ran out of time, or a row expired: not "Skipped".
+        assertEquals("Expired", ConnectionAnswers.settledSummary(listOf(target("linear")), "deadline"))
+        assertEquals("Expired", ConnectionAnswers.settledSummary(listOf(target("linear", "expired")), "all_resolved"))
+        // Skipped, continued past or interrupted.
+        assertEquals("Skipped", ConnectionAnswers.settledSummary(listOf(skipped), "all_resolved"))
+        assertEquals("Skipped", ConnectionAnswers.settledSummary(listOf(target("linear")), "continue"))
+        assertEquals("Skipped", ConnectionAnswers.settledSummary(listOf(target("linear")), "interrupt"))
+        assertEquals("Skipped", ConnectionAnswers.settledSummary(emptyList(), null))
+    }
+
+    @Test
     fun sessionOwner() {
         assertEquals(
             HermesJson.parseToJsonElement("""{"type":"session","session_id":"d4fb0dea"}""").jsonObject,
