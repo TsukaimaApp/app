@@ -432,6 +432,22 @@ class DeviceControllerTest {
     }
 
     @Test
+    fun aboutToSignOutTheOldHermesHearsPhoneAccessIsOffAndThePhoneKeepsItsIdentity() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health), always = setOf("health.write:weight"))))
+        rig.controller.signingOut()
+        // The registration the last switch going off sends: nothing shared, the same token.
+        val sent = rig.api.registrations.single()
+        assertEquals(0, sent["grants"]!!.jsonArray.size)
+        assertEquals("t".repeat(48), sent["token"]!!.jsonPrimitive.content)
+        assertEquals(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health), always = setOf("health.write:weight")), rig.store.state)
+
+        // Already off: nothing to tell.
+        val off = Rig(this)
+        off.controller.signingOut()
+        assertTrue(off.api.registrations.isEmpty())
+    }
+
+    @Test
     fun aFailedClaimIsLoggedAndPollingGoesOn() = runTest {
         val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
         rig.api.failClaim = java.io.IOException("connection reset")

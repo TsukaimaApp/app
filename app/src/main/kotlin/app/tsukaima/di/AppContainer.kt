@@ -218,6 +218,8 @@ class AppContainer(context: Context) {
         creds = credentials,
         connection = connection,
         loginApi = ::loginApi,
+        // Read when a sign-out runs, long after [devices] is built: the old Hermes hears phone access is off.
+        beforeSignOut = { devices.signingOut() },
     )
 
     val toastState = ToastState()

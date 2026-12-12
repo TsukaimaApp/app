@@ -191,6 +191,18 @@ class DeviceController(
     }
 
     /**
+     * About to sign out, the credentials still stored: tells this Hermes that phone access is off, with the same
+     * registration the switches send when the last one goes off (nothing shared), so the server the account leaves
+     * stops handing the phone's requests to an agent that will never get an answer. Nothing is sent when phone access
+     * is already off. Changes nothing on the phone ([signedOut] does that) and may throw: the caller bounds it in
+     * time and ignores a failure, so sign-out never waits on it for long.
+     */
+    suspend fun signingOut() {
+        if (saved.enabled.isEmpty()) return
+        register(emptySet())
+    }
+
+    /**
      * Signed out: the switches and every grant (the session's and Always) were given for the account that left, so
      * the next one is asked afresh and finds phone access off. The card, the queue and the kept answers go too. The
      * device id and token stay. The reset is applied at once and again under [lock], after an answer that was running

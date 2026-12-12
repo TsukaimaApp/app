@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import app.tsukaima.data.api.AuthException
@@ -57,6 +58,12 @@ class HermesRepository(
     private val connection: ConnectionManager,
     private val loginApi: (baseUrl: String) -> HermesApi,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    /**
+     * Run by [signOut] first, while the credentials are still stored, to tell the server what the phone stops doing
+     * (phone access goes off: `DeviceController.signingOut`). Best effort: bounded by [BEFORE_SIGN_OUT_TIMEOUT_MS],
+     * any failure ignored.
+     */
+    private val beforeSignOut: suspend () -> Unit = {},
 ) : SessionsSource {
     /** Bumped on every credential write so [isConfigured] re-reads the (non-observable) credential store. */
     private val credsVersion = MutableStateFlow(0)
@@ -80,18 +87,26 @@ class HermesRepository(
     }
 
     /**
-     * Sign-out: first asks the server to end the sign-in ([HermesApi.logout], best effort: at most
+     * Sign-out: first runs [beforeSignOut] (best effort: at most [BEFORE_SIGN_OUT_TIMEOUT_MS], every failure
+     * ignored), so the old server hears that phone access is off while the phone can still reach it. Then asks the
+     * server to end the sign-in ([HermesApi.logout], best effort: at most
      * [HermesApi.LOGOUT_TIMEOUT_MS], every failure ignored, so sign-out finishes offline too), so a copy of the
      * credential taken off the phone stops working with it. Then forgets the stored password and token (off the
      * main thread: the first credential access builds the encrypted store), disconnects the gateway at once
      * ([ConnectionManager.signOut]) and clears `onboarded`, the last session and the assistant sheet's chat, so the
      * next launch starts at Onboarding and the next account never resumes a chat id of this one. The URL and username
-     * are kept to prefill the sign-in form. The logout and the clear run
+     * are kept to prefill the sign-in form. The hook, the logout and the clear run
      * [NonCancellable]: a caller cancelled during the logout's wait must not leave the credentials stored. Never
      * throws except on cancellation; a failed settings write is returned as a failure.
      */
     suspend fun signOut(): Result<Unit> {
         withContext(io + NonCancellable) {
+            // Swallows everything, a CancellationException too: under NonCancellable one can only come from the hook.
+            try {
+                withTimeoutOrNull(BEFORE_SIGN_OUT_TIMEOUT_MS) { beforeSignOut() }
+            } catch (e: Exception) {
+                // Best effort: sign-out goes on.
+            }
             val stored = creds.originAndToken()
             val origin = stored.origin
             val credential = stored.accessToken
@@ -223,4 +238,9 @@ class HermesRepository(
         } catch (e: Exception) {
             Result.failure(e)
         }
+
+    internal companion object {
+        /** How long [signOut] gives [beforeSignOut] before going on without it. */
+        const val BEFORE_SIGN_OUT_TIMEOUT_MS = 3_000L
+    }
 }

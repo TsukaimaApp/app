@@ -46,6 +46,8 @@ class HermesRepositoryTest {
     private val snapshot = MutableStateFlow(Settings())
     private lateinit var connection: ConnectionManager
     private lateinit var repo: HermesRepository
+    /** What [repo] runs before a sign-out (the app's: phone access goes off on the server). */
+    private var beforeSignOut: suspend () -> Unit = {}
 
     @Before
     fun setUp() {
@@ -57,7 +59,7 @@ class HermesRepositoryTest {
         val api = HermesApi(okHttp, { snapshot.value.serverUrl }, { snapshot.value })
         val gateway = GatewayClient(okHttp, { snapshot.value.serverUrl }, { "tk" }, scope)
         connection = ConnectionManager(api, gateway, snapshot, creds, scope)
-        repo = HermesRepository(api, store, creds, connection, loginApi = { url -> HermesApi(okHttp, { url }) })
+        repo = HermesRepository(api, store, creds, connection, loginApi = { url -> HermesApi(okHttp, { url }) }, beforeSignOut = { beforeSignOut() })
     }
 
     @After
@@ -131,6 +133,44 @@ class HermesRepositoryTest {
         assertTrue(withTimeout(HermesApi.LOGOUT_TIMEOUT_MS + 2_000) { repo.signOut() }.isSuccess)
         assertNull(creds.accessToken())
         assertNull(creds.password())
+    }
+
+    @Test
+    fun signOutRunsItsHookFirstWhileTheCredentialIsStillThere() = runBlocking<Unit> {
+        creds.save("pw", "tok", serverUrl())
+        server.enqueue(MockResponse.Builder().code(302).addHeader("Location", "/login").build())
+        var storedAtHook: String? = null
+        var requestsAtHook = -1
+        beforeSignOut = {
+            storedAtHook = creds.accessToken()
+            requestsAtHook = server.requestCount
+        }
+        assertTrue(repo.signOut().isSuccess)
+        assertEquals("the hook can still reach the old server", "tok", storedAtHook)
+        assertEquals("the hook runs before the logout", 0, requestsAtHook)
+        assertNull(creds.accessToken())
+    }
+
+    @Test
+    fun aHangingOrFailingHookNeverHoldsUpOrFailsTheSignOut() = runBlocking<Unit> {
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest) =
+                MockResponse.Builder().code(302).addHeader("Location", "/login").build()
+        }
+        creds.save("pw", "tok", serverUrl())
+        beforeSignOut = { kotlinx.coroutines.awaitCancellation() }
+        assertTrue(withTimeout(HermesRepository.BEFORE_SIGN_OUT_TIMEOUT_MS + 2_000) { repo.signOut() }.isSuccess)
+        assertNull(creds.accessToken())
+
+        creds.save("pw", "tok", serverUrl())
+        beforeSignOut = { throw java.io.IOException("HTTP 503") }
+        assertTrue(repo.signOut().isSuccess)
+        assertNull(creds.accessToken())
+
+        creds.save("pw", "tok", serverUrl())
+        beforeSignOut = { throw kotlinx.coroutines.CancellationException("the hook's own") }
+        assertTrue(repo.signOut().isSuccess)
+        assertNull(creds.accessToken())
     }
 
     @Test
