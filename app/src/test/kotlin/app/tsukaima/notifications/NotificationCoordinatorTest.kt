@@ -153,6 +153,29 @@ class NotificationCoordinatorTest {
     }
 
     @Test
+    fun taskDoneUsesTitleFromSessionInfoAndSessionUpdatedOnHermes10() {
+        // Hermes 1.0 sends no session.title: the auto-title rides session.info.
+        c.onEvent(event("session.info", payload = buildJsonObject {
+            put("title", "Deploy blog")
+            put("revision", 3)
+        }), foreground = true)
+        assertEquals("Deploy blog", (c.onEvent(event("message.complete"), foreground = false).single() as Post).spec.title)
+        // A blank title and a receipt naming another session keep the known one.
+        c.onEvent(event("session.info", payload = buildJsonObject { put("title", "") }), foreground = true)
+        c.onEvent(event("session.updated", payload = buildJsonObject {
+            put("session_id", "live-9")
+            put("title", "Other chat")
+        }), foreground = true)
+        assertEquals("Deploy blog", (c.onEvent(event("message.complete"), foreground = false).single() as Post).spec.title)
+        // A rename arrives as session.updated.
+        c.onEvent(event("session.updated", payload = buildJsonObject {
+            put("session_id", "live-1")
+            put("title", "Ship blog")
+        }), foreground = true)
+        assertEquals("Ship blog", (c.onEvent(event("message.complete"), foreground = false).single() as Post).spec.title)
+    }
+
+    @Test
     fun errorCompletionNotNotifiedAsDone() {
         val failed = buildJsonObject {
             put("text", "")

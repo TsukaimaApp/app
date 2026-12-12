@@ -29,7 +29,8 @@ sealed interface NotificationCommand {
  *   session id ([storedFor], else learned from `session.title`) so a tap opens the chat that asked.
  * - Connection operations (`connection.request`): "Hermes needs your attention", once per op id, on the same terms
  *   as approvals; cancelled by the `connection.update` that settles it.
- * - Task done: `message.complete` in the background, titled by the last `session.title` for that session;
+ * - Task done: `message.complete` in the background, titled by the last title for that session (`session.title`;
+ *   on Hermes 1.0 `session.info` / `session.updated`);
  *   not for a failed turn (`status: "error"`).
  * - Gateway: posted on the transition to Stopped/Offline only (and only in the background), cancelled when
  *   the gateway is back. The transition is tracked in the foreground too, so returning to a known-down
@@ -140,6 +141,13 @@ class NotificationCoordinator(
         "session.title" -> {
             ev.payload.str("title")?.let { titles[ev.sessionId] = it }
             ev.payload.str("session_id")?.takeIf { ev.sessionId.isNotEmpty() }?.let { storedByLive[ev.sessionId] = it }
+            emptyList()
+        }
+        // Hermes 1.0 sends no `session.title`: the auto-title rides `session.info`, a rename `session.updated`. A
+        // receipt naming another session (its `session_id`) is not this one's title. A blank or null title is skipped.
+        "session.info", "session.updated" -> {
+            val named = ev.payload.str("session_id")
+            if (named == null || named == ev.sessionId) ev.payload.str("title")?.let { titles[ev.sessionId] = it }
             emptyList()
         }
         // "Background Process Finished: npm run build", "Subagent Task Completed: …": Hermes then starts a turn by

@@ -141,6 +141,24 @@ class WidgetUpdaterTest {
     }
 
     @Test
+    fun `without session title events the title is learned from session info and a rename from session updated`() = runTest {
+        val rig = Rig(this)
+        rig.event("session.info", payload = """{"title":"Auto title","revision":3}""")
+        rig.approval("srq-1")
+        assertEquals(WidgetState(WidgetStatus.Approval, "Auto title", "ls", connected = true), rig.state)
+
+        // A null title and a receipt naming another session leave the known title as it is.
+        rig.event("session.info", payload = """{"title":null}""")
+        rig.event("session.updated", payload = """{"session_id":"s9","title":"Other chat"}""")
+        rig.approval("srq-2")
+        assertEquals(WidgetState(WidgetStatus.Approval, "Auto title", "ls", connected = true), rig.state)
+
+        rig.event("session.updated", payload = """{"session_id":"s1","title":"Renamed"}""")
+        rig.approval("srq-3")
+        assertEquals(WidgetState(WidgetStatus.Approval, "Renamed", "ls", connected = true), rig.state)
+    }
+
+    @Test
     fun `only the 32 latest chat titles are kept`() = runTest {
         val rig = Rig(this)
         for (i in 0..32) rig.event("session.title", session = "s$i", payload = """{"title":"Chat $i"}""")

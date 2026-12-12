@@ -49,9 +49,13 @@ class WidgetUpdater(
         scope.launch {
             events.collect { ev ->
                 when (ev.type) {
-                    "session.title" -> (ev.payload["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { title ->
+                    // Hermes 1.0 sends no `session.title`: the auto-title rides `session.info`, a rename
+                    // `session.updated`, unless that receipt names another session.
+                    "session.title", "session.info", "session.updated" -> (ev.payload["title"] as? JsonPrimitive)?.contentOrNull
+                        ?.takeIf { it.isNotBlank() && ownTitle(ev) }?.let { title ->
                         synchronized(lock) {
-                            if (titles.size >= KEPT) titles.remove(titles.keys.first())
+                            // A repeat (session.info comes often) replaces its own entry and evicts nothing.
+                            if (ev.sessionId !in titles && titles.size >= KEPT) titles.remove(titles.keys.first())
                             titles[ev.sessionId] = title
                         }
                     }
@@ -85,6 +89,13 @@ class WidgetUpdater(
     fun closeApprovals() {
         synchronized(lock) { approvals.clear() }
         _state.update(WidgetState::onApprovalClosed)
+    }
+
+    /** False for a 1.0 receipt whose `session_id` names another session than [Frame.Event.sessionId]. */
+    private fun ownTitle(ev: Frame.Event): Boolean {
+        if (ev.type == "session.title") return true
+        val named = (ev.payload["session_id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
+        return named == null || named == ev.sessionId
     }
 
     private companion object {
