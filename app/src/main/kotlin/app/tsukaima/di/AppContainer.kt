@@ -322,6 +322,7 @@ class AppContainer(context: Context) {
         deviceName = { listOf(Build.MANUFACTURER, Build.MODEL).filter { it.isNotBlank() }.joinToString(" ") },
         active = { inForeground.value && gateway.state.value == ConnectionState.Connected },
         toast = { toastState.show(it) },
+        logger = { m, t -> Log.w(TAG, m, t) },
     )
 
     /** A notification asked to open a screen (`chat` / `settings`); the shell navigates and clears it. */

@@ -81,8 +81,11 @@ class DeviceController(
     private val zone: () -> ZoneId = ZoneId::systemDefault,
     private val idlePollMs: Long = 20_000,
     private val quickPollMs: Long = 2_000,
+    /** Where start-up registration and claim failures go (logcat in the app), so a dead phone access shows up in a problem report. */
+    private val logger: (String, Throwable?) -> Unit = { _, _ -> },
 ) {
-    private var saved = store.load()
+    /** Written on the main thread (Settings) and on [scope]'s threads (answers), read by the claim loop. */
+    @Volatile private var saved = store.load()
     private var grants = DeviceGrants(always = saved.always)
     private val _state = MutableStateFlow(DeviceUiState(enabled = saved.enabled, always = saved.always))
     val state: StateFlow<DeviceUiState> = _state.asStateFlow()
@@ -97,9 +100,9 @@ class DeviceController(
     fun start() {
         if (loop != null) return
         loop = scope.launch {
-            if (saved.enabled.isNotEmpty()) runCatching { register() }
+            if (saved.enabled.isNotEmpty()) logging("register") { register() }
             while (true) {
-                if (saved.enabled.isNotEmpty() && active() && _state.value.prompt == null) runCatching { claim() }
+                if (saved.enabled.isNotEmpty() && active() && _state.value.prompt == null) logging("claim") { claim() }
                 delay(if (clock() < quickUntil) quickPollMs else idlePollMs)
             }
         }
@@ -109,7 +112,18 @@ class DeviceController(
     fun poke() {
         if (saved.enabled.isEmpty()) return
         quickUntil = clock() + QUICK_WINDOW_MS
-        scope.launch { if (active() && _state.value.prompt == null) runCatching { claim() } }
+        scope.launch { if (active() && _state.value.prompt == null) logging("claim") { claim() } }
+    }
+
+    /** Runs [block], logging a failure instead of throwing it; cancellation still goes through. */
+    private suspend fun logging(what: String, block: suspend () -> Unit) {
+        try {
+            block()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            logger("phone access: $what failed", e)
+        }
     }
 
     /**
@@ -138,7 +152,8 @@ class DeviceController(
         }
         persist(saved.copy(enabled = next))
         _state.update { it.copy(enabled = next, prompt = it.prompt?.takeIf { p -> p.capability in next }) }
-        if (!on) waiting.removeAll { request -> handlers.none { it.capability in next && it.handles(request.operation) } }
+        // Under the lock, but not waited for: a reclaim can hold it for minutes. Until then next() refuses them anyway.
+        if (!on) scope.launch { lock.withLock { waiting.removeAll { request -> handlers.none { it.capability in next && it.handles(request.operation) } } } }
         return on
     }
 
