@@ -33,11 +33,11 @@ private val Ink1Light = Color(0xFF272220)
 
 /*
  * The text and icon pairs of both palettes meet WCAG AA (4.5:1 for text; 3:1 for icons and large text):
- * PaletteContrastTest lists the pairs and computes the ratios, so a token change that breaks one fails there. The one
- * exception is the light accent itself (#7C6FCF, about 3.8:1 as text, 4.2:1 under white), which only reaches 3:1.
+ * PaletteContrastTest lists the pairs and computes the ratios, so a token change that breaks one fails there.
  * The handoff's first values fell short in a few places (D1, r1-ui-07, r1-a11y-07): ink3 on the sunken fill and on
- * the user bubble, danger in both themes (the dark palette reused the light red, ~3.3:1), the light warn and
- * accent-pressed, the dark ok. Those tokens are a step deeper (light) or lighter (dark) in the same hue.
+ * the user bubble, danger in both themes (the dark palette reused the light red, ~3.3:1), the light warn, the light
+ * accent (#7C6FCF: 3.8:1 as text, 4.2:1 under white) and accent-pressed, the dark ok. Those tokens are a step deeper
+ * (light) or lighter (dark) in the same hue.
  */
 val LightColors = TsukaimaColors(
     surfacePage = Color(0xFFF7F4ED),
@@ -47,7 +47,7 @@ val LightColors = TsukaimaColors(
     ink1 = Ink1Light,
     ink2 = Color(0xFF5D564E),
     ink3 = Color(0xFF6E665C),
-    accent = Color(0xFF7C6FCF),
+    accent = Color(0xFF6556C7),
     accentPressed = Color(0xFF5649A9),
     onAccent = Color(0xFFFFFFFF),
     accentSelected = Color(0xFFC9C2F0),

@@ -56,12 +56,8 @@ class PaletteContrastTest {
     @Test
     fun everyTextAndIconPairOfTheDarkPaletteMeetsAa() = assertAa("Dark", pairs(DarkColors, accentText = TEXT))
 
-    /**
-     * The light accent itself stays the handoff's #7C6FCF (TokensTest pins it): as text and under white it reaches the
-     * 3:1 of large text and icons. Every other light pair meets the full 4.5:1.
-     */
     @Test
-    fun everyTextAndIconPairOfTheLightPaletteMeetsAa() = assertAa("Light", pairs(LightColors, accentText = ICON))
+    fun everyTextAndIconPairOfTheLightPaletteMeetsAa() = assertAa("Light", pairs(LightColors, accentText = TEXT))
 
     private fun assertSpellShows(theme: String, spell: SpellColors, page: Color) {
         val faint = (listOf("gold" to spell.gold, "glint" to spell.glint) + spell.rainbow.mapIndexed { i, c -> "rainbow[$i]" to c })

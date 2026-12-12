@@ -97,11 +97,11 @@ All screens share: page background `--surface-page` (#F7F4ED light / #1B1917 dar
 ## Design tokens (light → dark)
 Surfaces: page #F7F4ED → #1B1917 · raised #FFFDF7 → #242120 · sunken #EFEAE0 → #141210 · hairline #E6E0D4 → #38332E.
 Ink: body #272220 → #EDE8DF · secondary #5D564E → #B5ACA0 · tertiary #6E665C → #A19990.
-Accent: #7C6FCF → #A89CFF · pressed #5649A9 → #BCB2FF · on-accent #FFFFFF → #1B1917 · selected tint #C9C2F0 → #4A4370 · wash/user bubble #EAE6F8 → #322E48.
+Accent: #6556C7 → #A89CFF · pressed #5649A9 → #BCB2FF · on-accent #FFFFFF → #1B1917 · selected tint #C9C2F0 → #4A4370 · wash/user bubble #EAE6F8 → #322E48.
 Semantic: ok #487055 → #629570 · danger #A54E47 → #E07B72 · warn #816430 → #A8823E. Code: bg #272233 → #141218, ink #D8D3E8 → #CFC9E2.
 Type: Source Serif 4 (wordmark 28/600, title 22/600, status italic 14/500); Instrument Sans (body 15.5/1.55 400, ui 14/1.4 500, label 11/600 uppercase .08em, caption 12.5/1.4); IBM Plex Mono 13/1.6; Noto Serif JP for 使い魔 only.
 Spacing: 4 8 12 16 20 24 32 40 48; page gutter 20. Radii: row 12, input 14, card 16, composer 28, code 10, pill 999. Hit min 44 (visual); the touch area is Android's 48 (`minimumInteractiveComponentSize`), with no visual change.
-Contrast: every text and icon pair meets WCAG AA in both themes (4.5:1 text, 3:1 icons and large text), except the light accent (#7C6FCF) as normal-size text and under white, which reaches 3:1 only; the app's `PaletteContrastTest` checks the pairs. Tertiary ink and danger (both themes), accent-pressed and warn (light) and ok (dark) were deepened or lightened from the first handoff values to get there.
+Contrast: every text and icon pair meets WCAG AA in both themes (4.5:1 text, 3:1 icons and large text); the app's `PaletteContrastTest` checks the pairs. Tertiary ink and danger (both themes), accent, accent-pressed and warn (light) and ok (dark) were deepened or lightened from the first handoff values to get there.
 Shadow: `0 2px 12px rgba(60,50,40,.10)` (dark `0 2px 14px rgba(0,0,0,.45)`) — composer, approval/pairing cards, menus, dialogs only.
 
 ## Assets

@@ -8,8 +8,8 @@ import org.junit.Test
 
 class TokensTest {
     @Test
-    fun lightAccentIs7C6FCF() {
-        assertEquals(Color(0xFF7C6FCF), LightColors.accent)
+    fun lightAccentIs6556C7() {
+        assertEquals(Color(0xFF6556C7), LightColors.accent)
     }
 
     @Test
