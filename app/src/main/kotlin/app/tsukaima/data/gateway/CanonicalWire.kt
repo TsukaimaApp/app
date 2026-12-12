@@ -242,12 +242,17 @@ class CanonicalWire(
         }
     }
 
+    /**
+     * The caller's `idempotency_key` (the old wire's retry identity, [GatewaySession.create]) becomes the gateway's
+     * `request_id`, which is the same thing on this wire: a create retried after its reply was lost with the socket
+     * gets the session the first one made instead of a second chat. The old key itself is not one of the gateway's.
+     */
     private suspend fun create(params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
         val known = describe(send)
         val request = buildJsonObject {
-            params.forEach { (key, value) -> if (key != "source") put(key, value) }
+            params.forEach { (key, value) -> if (key != "source" && key != CREATE_KEY) put(key, value) }
             put("source", SURFACE)
-            put("request_id", newId())
+            put("request_id", params.string(CREATE_KEY) ?: newId())
             if ("client" in known.parameters) {
                 put("client", buildJsonObject {
                     put("name", CLIENT_NAME)
@@ -563,6 +568,9 @@ class CanonicalWire(
         private val SETTLED = setOf("approval.settled", "clarify.settled")
         private val APPROVAL_FIELDS = listOf("command", "description", "choices", "timeout_s", "edit")
         private val RESUME_KEYS = setOf("session_id", "profile")
+
+        /** The old wire's create retry identity, sent by [GatewaySession.create]; the `request_id` here. */
+        private const val CREATE_KEY = "idempotency_key"
         private val TRUNCATE_KEYS = setOf(
             "confirm_truncate", "confirm_empty_truncate", "confirm_deep_truncate", "truncate_before_row_id",
             "truncate_before_message_id", "truncate_before_user_ordinal", "rebind_survivor_row_ids",

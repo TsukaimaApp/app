@@ -20,9 +20,21 @@ class GatewaySessionTest {
     private class FakeTransport(var result: JsonObject = JsonObject(emptyMap())) : RpcTransport {
         val calls = mutableListOf<Pair<String, JsonObject>>()
         val responses = mutableListOf<Pair<String, JsonObject>>()
+
+        /** The deadline of each call made with one, by method, in order. */
+        val deadlines = mutableListOf<Pair<String, Long>>()
+
+        /** Thrown, in order, by the next calls instead of an answer; each call is still recorded. */
+        val failures = ArrayDeque<Exception>()
+
         override suspend fun request(method: String, params: JsonObject): JsonObject {
             calls += method to params
+            failures.removeFirstOrNull()?.let { throw it }
             return result
+        }
+        override suspend fun requestSlow(method: String, params: JsonObject, timeoutMs: Long): JsonObject {
+            deadlines += method to timeoutMs
+            return request(method, params)
         }
         override fun respond(id: String, result: JsonObject): Boolean {
             responses += id to result
@@ -222,6 +234,42 @@ class GatewaySessionTest {
         assertEquals("deepseek-v4", params["model"]!!.jsonPrimitive.content)
         assertEquals("melious", params["provider"]!!.jsonPrimitive.content)
         assertFalse(params.containsKey("cwd"))
+    }
+
+    @Test
+    fun aCreateRetriedAfterAFailureNamesTheSameKeyAndTheNextChatGetsANewOne() = runBlocking {
+        val t = FakeTransport(obj("""{"session_id":"s1","stored_session_id":"st1","info":{},"messages":[]}"""))
+        t.failures += GatewayClosedException() // the reply was lost with the socket: the gateway may have made the chat
+        t.failures += RpcException(5000, "internal error")
+        val session = GatewaySession(t)
+        repeat(2) { runCatching { session.create("/w", "m") } }
+        assertEquals("s1", session.create("/w", "m").sessionId)
+        session.create("/w", "m")
+
+        val keys = t.calls.map { it.second["idempotency_key"]!!.jsonPrimitive.content }
+        assertEquals(4, keys.size)
+        assertTrue(keys[0].isNotBlank())
+        assertEquals("every attempt until one succeeds is the same create", listOf(keys[0], keys[0], keys[0]), keys.take(3))
+        assertTrue("a new chat after a success is a new create", keys[3] != keys[0])
+    }
+
+    @Test
+    fun typedCompressAndCompactRunUnderTheCompressDeadlineAndOtherCommandsUnderTheSlashDeadline() = runBlocking {
+        val t = FakeTransport(obj("""{"output":"ok"}"""))
+        val session = GatewaySession(t)
+        session.slash("s1", "/compress", "/compress", "")
+        session.slash("s1", "/goal status", "/goal", "status")
+        t.failures += RpcException(4018, "use command.dispatch")
+        session.slash("s1", "/compact keep the plan", "/compact", "keep the plan")
+        assertEquals(
+            listOf(
+                "slash.exec" to GatewaySession.COMPRESS_TIMEOUT_MS,
+                "slash.exec" to GatewaySession.SLASH_TIMEOUT_MS,
+                "slash.exec" to GatewaySession.COMPRESS_TIMEOUT_MS,
+                "command.dispatch" to GatewaySession.COMPRESS_TIMEOUT_MS,
+            ),
+            t.deadlines,
+        )
     }
 
     @Test

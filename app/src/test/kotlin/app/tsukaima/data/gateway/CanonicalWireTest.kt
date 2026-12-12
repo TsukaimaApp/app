@@ -107,6 +107,19 @@ class CanonicalWireTest {
     }
 
     @Test
+    fun aCreatesIdempotencyKeyIsItsRequestIdSoARetryNamesTheSameCreate() = runBlocking {
+        val w = wire()
+        val g = Gateway { method, _ -> if (method == "session.create") result("session.create") else null }
+        repeat(2) { w.request("session.create", obj("""{"source":"tsukaima","idempotency_key":"k1"}"""), 1000, g.send) }
+        val creates = g.sent.filter { it.first == "session.create" }.map { it.second }
+        assertEquals(listOf("k1", "k1"), creates.map { it.str("request_id") })
+        assertTrue("the old wire's key is not one of the gateway's", creates.none { it.containsKey("idempotency_key") })
+        // Without one, each create is its own.
+        w.request("session.create", obj("""{"source":"tsukaima"}"""), 1000, g.send)
+        assertEquals("id-1", g.params("session.create").str("request_id"))
+    }
+
+    @Test
     fun resumeAsksForDisplayRowsAndReturnsThemAsMessages() = runBlocking {
         val w = wire()
         val g = Gateway { _, _ -> result("session.resume") }

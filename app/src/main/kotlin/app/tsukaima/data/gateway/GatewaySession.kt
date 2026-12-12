@@ -13,6 +13,7 @@ import app.tsukaima.data.api.HermesJson
 import app.tsukaima.data.api.ModelOptionsDto
 import app.tsukaima.domain.chat.ConnectionAnswer
 import java.io.IOException
+import java.util.UUID
 
 /**
  * Typed wrappers over the gateway's session JSON-RPC methods. Optional null params are omitted.
@@ -25,14 +26,27 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
     /** See [RpcTransport.stopKeepsQueue]. */
     val stopKeepsQueue: Boolean get() = transport.stopKeepsQueue
 
+    /**
+     * The retry identity of the create in progress: minted by the first attempt, kept while attempts fail and
+     * dropped once one succeeded, so the next chat gets its own. A create whose reply was lost with the socket did
+     * make its session; the retry names the same key and gets that session back instead of a second empty chat.
+     */
+    @Volatile private var createKey: String? = null
+
+    /**
+     * Opens a new chat. Every attempt until one succeeds carries the same [createKey] as `idempotency_key` (Hermes
+     * 0.23's create retry identity), which [CanonicalWire] sends as the `request_id` of Hermes 1.0's gateway.
+     */
     suspend fun create(cwd: String?, model: String?, provider: String? = null, source: String = SOURCE): SessionCreated {
+        val key = createKey ?: UUID.randomUUID().toString().replace("-", "").also { createKey = it }
         val params = buildJsonObject {
             put("source", source)
             cwd?.let { put("cwd", it) }
             model?.let { put("model", it) }
             provider?.let { put("provider", it) }
+            put("idempotency_key", key)
         }
-        return decode("session.create", rpc("session.create", params))
+        return decode<SessionCreated>("session.create", rpc("session.create", params)).also { createKey = null }
     }
 
     suspend fun resume(storedId: String): SessionResumed {
@@ -190,21 +204,26 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
      * pending-input commands there with error 4018; those go to `command.dispatch {name, arg}` instead, as the
      * desktop client does. The result is plain `output`, or a directive with a `type` (see `SlashResult`). A 4018
      * from both calls is the command's own refusal ("no user messages to undo") and is thrown.
+     *
+     * Typed `/compress` (and its `/compact` alias) summarizes with a model call before it answers, as the Compact
+     * action does, so it gets that action's [COMPRESS_TIMEOUT_MS]; the server finishes it even after a client gave up.
      */
-    suspend fun slash(sessionId: String, command: String, name: String, arg: String): JsonObject =
-        try {
+    suspend fun slash(sessionId: String, command: String, name: String, arg: String): JsonObject {
+        val timeoutMs = if (name.removePrefix("/") in COMPRESS_COMMANDS) COMPRESS_TIMEOUT_MS else SLASH_TIMEOUT_MS
+        return try {
             rpc("slash.exec", buildJsonObject {
                 put("session_id", sessionId)
                 put("command", command)
-            }, SLASH_TIMEOUT_MS)
+            }, timeoutMs)
         } catch (e: RpcException) {
             if (e.code != USE_DISPATCH) throw e
             rpc("command.dispatch", buildJsonObject {
                 put("session_id", sessionId)
                 put("name", name.removePrefix("/"))
                 put("arg", arg)
-            }, SLASH_TIMEOUT_MS)
+            }, timeoutMs)
         }
+    }
 
     /** Stops the running turn; returns the server's `status` (`interrupted` / `not_interrupted`), null if absent. */
     suspend fun interrupt(sessionId: String): String? =
@@ -426,6 +445,9 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
 
         /** A slash command may start the server's command worker first (it loads the MCP servers). */
         const val SLASH_TIMEOUT_MS = 120_000L
+
+        /** Slash commands that compress the context: they run under [COMPRESS_TIMEOUT_MS]. */
+        private val COMPRESS_COMMANDS = setOf("compress", "compact")
 
         /** `slash.exec`: "use command.dispatch for this command". */
         private const val USE_DISPATCH = 4018
