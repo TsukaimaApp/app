@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -73,7 +74,7 @@ internal fun CronEditContent(
     val choices = state.deliveryChoices.let { c ->
         if (c.any { it.id == d.deliver }) c else c + DeliveryTargetDto(d.deliver, d.deliver)
     }
-    Column(Modifier.fillMaxSize().background(colors.surfacePage)) {
+    Column(Modifier.fillMaxSize().background(colors.surfacePage).imePadding()) {
         Row(
             Modifier.fillMaxWidth().padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 2.dp),
             verticalAlignment = Alignment.CenterVertically,

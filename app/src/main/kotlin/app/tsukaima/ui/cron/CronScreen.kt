@@ -53,6 +53,7 @@ fun CronScreen(vm: CronViewModel, onBack: () -> Unit, onEdit: (CronJobDto?) -> U
         onResume = vm::resume,
         onEdit = { vm.startEdit(it); onEdit(it) },
         onDelete = vm::delete,
+        onRetry = vm::refresh,
     )
 }
 
@@ -66,6 +67,7 @@ internal fun CronContent(
     onResume: (String) -> Unit = {},
     onEdit: (CronJobDto) -> Unit = {},
     onDelete: (String) -> Unit = {},
+    onRetry: () -> Unit = {},
 ) {
     val colors = MaterialTheme.tsukaima
     var menuJob by remember { mutableStateOf<CronJobDto?>(null) }
@@ -106,7 +108,23 @@ internal fun CronContent(
                     modifier = Modifier.alpha(if (paused) 0.6f else 1f),
                 )
             }
-            if (state.jobs.isEmpty() && !state.loading) {
+            if (state.jobs.isEmpty() && state.loadFailed) {
+                // A failed first load is not an empty list; the error stays up while a retry runs.
+                Row(
+                    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("Couldn’t load jobs.", style = TsukaimaType.caption, color = colors.ink3, modifier = Modifier.weight(1f))
+                    SecondaryButton(
+                        if (state.loading) "Retrying…" else "Retry",
+                        onRetry,
+                        icon = IconName.Refresh,
+                        size = ButtonSize.Sm,
+                        enabled = !state.loading,
+                    )
+                }
+            } else if (state.jobs.isEmpty() && !state.loading) {
                 Text(
                     "No cron jobs yet. Tap New job to add one.",
                     style = TsukaimaType.caption,

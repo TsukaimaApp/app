@@ -78,6 +78,11 @@ data class CronUiState(
     val jobs: List<CronJobDto> = emptyList(),
     val targets: List<DeliveryTargetDto> = emptyList(),
     val loading: Boolean = false,
+    /**
+     * The last jobs load failed. With an empty list the screen shows an error and Retry instead of
+     * "No cron jobs yet"; cleared by the next successful load.
+     */
+    val loadFailed: Boolean = false,
     /** The job being edited; null when closed or when creating a new one. */
     val editing: CronJobDto? = null,
     val isNew: Boolean = false,
@@ -135,6 +140,7 @@ class CronViewModel(
                     jobs = j.getOrDefault(it.jobs),
                     targets = t.getOrDefault(it.targets),
                     loading = false,
+                    loadFailed = j.isFailure,
                 )
             }
             if (j.isFailure) toast("Couldn’t load jobs")

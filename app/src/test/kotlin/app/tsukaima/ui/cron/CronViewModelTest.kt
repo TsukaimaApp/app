@@ -43,12 +43,14 @@ class CronViewModelTest {
         val calls = mutableListOf<String>()
         var updates: JsonObject? = null
         var failNext = false
+        var failJobs = false
 
         private fun <T> res(v: T, call: String): Result<T> {
             calls += call
             return if (failNext) { failNext = false; Result.failure(IllegalStateException("boom")) } else Result.success(v)
         }
-        override suspend fun jobs() = Result.success(jobs).also { calls += "jobs" }
+        override suspend fun jobs(): Result<List<CronJobDto>> =
+            (if (failJobs) Result.failure(IllegalStateException("offline")) else Result.success(jobs)).also { calls += "jobs" }
         override suspend fun deliveryTargets() = Result.success(targets)
         override suspend fun create(name: String, schedule: String, prompt: String, deliver: String) =
             res(CronJobDto(id = "new"), "create $name|$schedule|$prompt|$deliver")
@@ -82,6 +84,24 @@ class CronViewModelTest {
         assertFalse(vm.state.value.loading)
         assertFalse(vm.state.value.jobs[0].isPaused)
         assertTrue(vm.state.value.jobs[1].isPaused)
+    }
+
+    @Test
+    fun aFailedLoadSetsLoadFailedAndASuccessfulRefreshClearsIt() = runTest {
+        val src = FakeSource().apply { failJobs = true }
+        val vm = vm(src)
+        advanceUntilIdle()
+        assertTrue(vm.state.value.loadFailed)
+        assertTrue(vm.state.value.jobs.isEmpty())
+        assertFalse(vm.state.value.loading)
+        assertEquals(listOf("Couldn’t load jobs"), toasts)
+
+        src.failJobs = false
+        src.jobs = listOf(job("a"))
+        vm.refresh()
+        advanceUntilIdle()
+        assertFalse(vm.state.value.loadFailed)
+        assertEquals(listOf("a"), vm.state.value.jobs.map { it.id })
     }
 
     @Test
