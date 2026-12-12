@@ -4,10 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,19 +50,17 @@ fun UserBubble(
     onLongPress: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.tsukaima
-    Box(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = Dimens.gutter, vertical = 4.dp),
         contentAlignment = Alignment.CenterEnd,
     ) {
+        val bubbleMax = maxWidth * 0.82f
         Column(horizontalAlignment = Alignment.End) {
             Column(
-                // 82 % of the row, then shrink-wrapped to the text and pushed right: same cap as measuring the width
-                // with BoxWithConstraints, without its subcomposition on every transcript row.
                 modifier = Modifier
-                    .fillMaxWidth(0.82f)
-                    .wrapContentWidth(Alignment.End)
+                    .widthIn(max = bubbleMax)
                     .then(if (onLongPress != null) Modifier.longPressMenu(onLongPress) else Modifier)
                     .alpha(if (failed) 0.7f else 1f)
                     .background(colors.accentWash, BubbleShape)
