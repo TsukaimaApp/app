@@ -97,9 +97,40 @@ class HermesRepositoryTest {
         assertFalse(connection.authRequired.value)
         assertTrue(withTimeout(5_000) { repo.isConfigured.first { it } })
 
+        server.enqueue(MockResponse.Builder().code(302).addHeader("Location", "/login").build())
         repo.signOut()
         assertNull(creds.password())
         assertFalse(withTimeout(5_000) { repo.isConfigured.first { !it } })
+    }
+
+    @Test
+    fun signOutEndsTheSignInOnTheServerBeforeForgettingIt() = runBlocking<Unit> {
+        creds.save("pw", "tok", serverUrl())
+        var storedAtLogout: String? = null
+        server.dispatcher = object : mockwebserver3.Dispatcher() {
+            override fun dispatch(request: mockwebserver3.RecordedRequest): MockResponse {
+                storedAtLogout = creds.accessToken()
+                return MockResponse.Builder().code(302).addHeader("Location", "/login").build()
+            }
+        }
+        assertTrue(repo.signOut().isSuccess)
+        val logout = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("POST /auth/logout", "${logout.method} ${logout.url.encodedPath}")
+        assertEquals("hermes_session_at=tok", logout.headers["Cookie"])
+        assertEquals("the credential is still stored while the server revokes it", "tok", storedAtLogout)
+        assertNull(creds.accessToken())
+        assertNull(creds.password())
+    }
+
+    @Test
+    fun signOutFinishesWhenTheServerCannotBeReached() = runBlocking<Unit> {
+        val gone = MockWebServer().apply { start() }
+        val origin = gone.url("/").toString().trimEnd('/')
+        gone.close()
+        creds.save("pw", "tok", origin)
+        assertTrue(withTimeout(HermesApi.LOGOUT_TIMEOUT_MS + 2_000) { repo.signOut() }.isSuccess)
+        assertNull(creds.accessToken())
+        assertNull(creds.password())
     }
 
     @Test

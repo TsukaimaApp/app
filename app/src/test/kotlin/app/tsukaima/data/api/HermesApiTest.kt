@@ -7,6 +7,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import app.tsukaima.data.prefs.Settings
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -108,6 +109,37 @@ class HermesApiTest {
                 "hermes_session_provider_71fa348d27053f79=basic; hermes_webapp_signin_71fa348d27053f79=abc123",
             api().login("u", "p"),
         )
+    }
+
+    @Test
+    fun logoutPostsTheBearerAsTheSessionCookieAndIgnoresTheRedirect() = runBlocking {
+        // Hermes answers POST /auth/logout with a 302 to its login page: not followed, no Authorization, no re-login.
+        server.enqueue(MockResponse.Builder().code(302).addHeader("Location", "/login").build())
+        val origin = server.url("/").toString().trimEnd('/')
+        api().logout(origin, "tok")
+        val recorded = server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("POST /auth/logout", "${recorded.method} ${recorded.url.encodedPath}")
+        assertEquals("hermes_session_at=tok", recorded.headers["Cookie"])
+        assertNull(recorded.headers["Authorization"])
+        assertEquals("the redirect is not followed", 1, server.requestCount)
+    }
+
+    @Test
+    fun logoutNamesTheBearerCookieWithTheHostPrefixOverHttpsAndSendsWebappCookiesAsStored() {
+        // Over https Hermes reads the session cookie only under its `__Host-` name.
+        assertEquals("__Host-hermes_session_at=tok", HermesApi.logoutCookie("https://hermes.example".toHttpUrl(), "tok"))
+        assertEquals("hermes_session_at=tok", HermesApi.logoutCookie("http://10.0.0.2:9119".toHttpUrl(), "tok"))
+        assertEquals("a=1; b=2", HermesApi.logoutCookie("https://hermes.example".toHttpUrl(), "cookie:a=1; b=2"))
+    }
+
+    @Test
+    fun logoutGivesUpQuietlyAfterItsTimeout() = runBlocking {
+        server.enqueue(MockResponse.Builder().code(302).headersDelay(10, TimeUnit.SECONDS).build())
+        val origin = server.url("/").toString().trimEnd('/')
+        val started = System.nanoTime()
+        api().logout(origin, "tok")
+        val waitedMs = (System.nanoTime() - started) / 1_000_000
+        assertTrue("waited $waitedMs ms", waitedMs in HermesApi.LOGOUT_TIMEOUT_MS..HermesApi.LOGOUT_TIMEOUT_MS + 2_000)
     }
 
     @Test

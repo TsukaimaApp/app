@@ -5,6 +5,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
@@ -112,6 +113,31 @@ class HermesApi(
 
     suspend fun login(username: String, password: String): String =
         withContext(Dispatchers.IO) { loginBlocking(username, password) }
+
+    /**
+     * `POST {origin}/auth/logout` with [credential] (the stored one, bound to [origin]), so the server revokes the
+     * sign-in: Hermes ends the whole login (every token of its session id), not only the copy on this phone. That
+     * route is public and reads only cookies, so the credential goes as a `Cookie` header: the Webapp's cookies as
+     * stored ([AuthInterceptor.COOKIE_CREDENTIAL]), or a bearer as the session cookie ([logoutCookie]). On
+     * [plainClient], tagged [NoAuth] (no re-login), without following the server's 302 to its login page, and given
+     * at most [LOGOUT_TIMEOUT_MS]: the caller signs out locally whatever this does. Any answer is ignored; a failure
+     * throws as usual ([IOException], an origin that is no URL), a timeout returns quietly.
+     */
+    suspend fun logout(origin: String, credential: String) {
+        val target = origin.toHttpUrl()
+        val request = Request.Builder()
+            .url(target.newBuilder().addPathSegments("auth/logout").build())
+            .post(HermesJson.encodeToString(JsonObject.serializer(), EMPTY_BODY).toRequestBody(JSON))
+            .header("Cookie", logoutCookie(target, credential))
+            .tag(NoAuth::class.java, NoAuth())
+            .build()
+        withTimeoutOrNull(LOGOUT_TIMEOUT_MS) { logoutClient.newCall(request).await().close() }
+    }
+
+    /** [plainClient] that never follows the logout's redirect (a `GET /login` the phone has no use for). */
+    private val logoutClient: OkHttpClient by lazy {
+        plainClient.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    }
 
     // ---- sessions ------------------------------------------------------------------------
 
@@ -836,6 +862,18 @@ class HermesApi(
         private const val TRANSCRIBE_TIMEOUT_S = 60L
         /** A cron "Run now" answers when the job ends; the reference desktop client allows it a day. */
         private const val CRON_TRIGGER_TIMEOUT_H = 24L
+        /** [logout] is a courtesy to the server: sign-out waits no longer than this for it, offline included. */
+        internal const val LOGOUT_TIMEOUT_MS = 3_000L
+
+        /**
+         * The `Cookie` header [logout] sends for [credential]. Webapp cookies ([AuthInterceptor.COOKIE_CREDENTIAL])
+         * go as stored. A bearer is the value of the session cookie it was read from at sign-in; over https the
+         * server reads that cookie only under its `__Host-` name (Hermes `cookies._read_with_fallback`), over http
+         * under any, so the bare name.
+         */
+        internal fun logoutCookie(origin: HttpUrl, credential: String): String =
+            if (credential.startsWith(AuthInterceptor.COOKIE_CREDENTIAL)) credential.removePrefix(AuthInterceptor.COOKIE_CREDENTIAL)
+            else (if (origin.isHttps) "__Host-" else "") + "$SESSION_COOKIE=$credential"
 
         /**
          * The filename of a `Content-Disposition` header: RFC 5987 `filename*=UTF-8''…` wins over `filename="…"`

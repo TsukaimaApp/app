@@ -3,6 +3,7 @@ package app.tsukaima.data
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
@@ -79,13 +80,23 @@ class HermesRepository(
     }
 
     /**
-     * Sign-out: forgets the stored password and token (off the main thread: the first credential access builds the
-     * encrypted store), disconnects the gateway at once ([ConnectionManager.signOut]) and clears `onboarded` and
-     * the last session, so the next launch starts at Onboarding. The URL and username are kept to prefill the
-     * sign-in form. Never throws except on cancellation; a failed settings write is returned as a failure.
+     * Sign-out: first asks the server to end the sign-in ([HermesApi.logout], best effort: at most
+     * [HermesApi.LOGOUT_TIMEOUT_MS], every failure ignored, so sign-out finishes offline too), so a copy of the
+     * credential taken off the phone stops working with it. Then forgets the stored password and token (off the
+     * main thread: the first credential access builds the encrypted store), disconnects the gateway at once
+     * ([ConnectionManager.signOut]) and clears `onboarded` and the last session, so the next launch starts at
+     * Onboarding. The URL and username are kept to prefill the sign-in form. The logout and the clear run
+     * [NonCancellable]: a caller cancelled during the logout's wait must not leave the credentials stored. Never
+     * throws except on cancellation; a failed settings write is returned as a failure.
      */
     suspend fun signOut(): Result<Unit> {
-        withContext(io) { creds.clear() }
+        withContext(io + NonCancellable) {
+            val stored = creds.originAndToken()
+            val origin = stored.origin
+            val credential = stored.accessToken
+            if (origin != null && credential != null) attempt { api.logout(origin, credential) }
+            creds.clear()
+        }
         credsVersion.value++
         connection.signOut()
         return attempt { settings.update { it.copy(onboarded = false, lastSessionId = null, lastChatId = null) } }
