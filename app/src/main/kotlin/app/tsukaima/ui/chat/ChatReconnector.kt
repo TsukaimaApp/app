@@ -306,8 +306,60 @@ internal class ChatReconnector(
         val before = chat
         setChat { ChatReducer.reduce(it, ev, WallClock.now(), flair) }
         // A notice is shown once: a replayed one (at or below the watermark) left the state untouched.
-        if (ev.type == NOTIFICATION && (ev.seq == null || chat.lastSeq != before.lastSeq)) {
+        val fresh = ev.seq == null || chat.lastSeq != before.lastSeq
+        if (ev.type == NOTIFICATION && fresh) {
             (ev.payload["text"] as? JsonPrimitive)?.contentOrNull?.let(ChatSync::toastLine)?.takeIf { it.isNotEmpty() }?.let(backend::toast)
+        }
+        if (ev.type == SESSION_UPDATED && fresh) onDeferredModel(ev.payload)
+    }
+
+    /**
+     * Hermes 1.0 settles a model pick deferred mid-turn (shown as "Model switches when this turn ends", and already
+     * saved as the default for new chats) at the next turn boundary, with a `session.updated {operation: model}`:
+     *
+     * - `refused` (`reason`, `target_model`, the committed `model` and `provider`): the pick never applied. The
+     *   committed model is painted back and the reason toasted;
+     * - `confirmation_required` (`confirm_message`, the pick as `payload`, `committed_model` and `committed_provider`):
+     *   a selection guard (cost, data policy, large context) flagged the target and nothing was written. The committed
+     *   model is painted back the same way and the pick opens [ChatDialog.ModelConfirm]: confirming resends it with
+     *   `confirm_expensive_model` (the wire adds the token this exchange minted), which saves it again; dismissing
+     *   leaves the committed model shown.
+     *
+     * Either way the saved default goes back to the committed model, but only while it still names the pick that did
+     * not apply: a model saved since stays. A committed model the server does not name leaves the screen's alone.
+     */
+    private fun onDeferredModel(p: JsonObject) {
+        fun JsonObject.str(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotEmpty() }
+        if (p.str("operation") != "model") return
+        val status = p.str("status")
+        val (committed, committedProvider) = when (status) {
+            "refused" -> p.str("model") to p.str("provider")
+            "confirmation_required" -> p.str("committed_model") to p.str("committed_provider")
+            else -> return
+        }
+        val pick = p["payload"] as? JsonObject
+        // The pick as sent (what was saved), before the resolved name the server may report as the target.
+        val target = pick?.str("model") ?: p.str("target_model")
+        val targetProvider = pick?.str("provider") ?: p.str("target_provider")
+        val ask = if (status == "confirmation_required" && target != null && targetProvider != null) {
+            PendingModel(targetProvider, target, p.str("confirm_message")?.trim()?.ifEmpty { null } ?: "Switch to $target?")
+        } else {
+            null
+        }
+        state.update {
+            val painted = if (committed == null) it else it.copy(model = committed, provider = committedProvider ?: it.provider, chat = it.chat.copy(model = committed))
+            if (ask == null) painted else painted.copy(dialog = ChatDialog.ModelConfirm, pendingModel = ask, menu = null)
+        }
+        if (target != null) {
+            scope.launch {
+                backend.updateSettings { s ->
+                    if (s.model != target) s else s.copy(model = committed, modelProvider = committed?.let { committedProvider })
+                }
+            }
+        }
+        when {
+            status == "refused" -> backend.toast("Couldn’t switch to ${target ?: "the model"}: ${p.str("reason")?.replace('_', ' ') ?: "refused"}")
+            ask == null -> backend.toast(p.str("confirm_message") ?: "Switching to ${target ?: "the model"} needs a confirmation")
         }
     }
 
@@ -337,6 +389,9 @@ internal class ChatReconnector(
 
         /** `notification.show {text, level, kind, key}`: an out-of-band notice (model switch dropped, slow start). */
         const val NOTIFICATION = "notification.show"
+
+        /** `session.updated {operation, status, …}`: a mutation of the session; a deferred model pick's outcome among them. */
+        const val SESSION_UPDATED = "session.updated"
 
         const val MESSAGE_COMPLETE = "message.complete"
 
