@@ -3,6 +3,7 @@ package app.tsukaima.ui.chat
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -28,6 +29,11 @@ import app.tsukaima.domain.chat.ChatState
  * Reconnect: at most one run at a time. A loss cancels the run in flight, and a new run cancels any previous
  * one. Each run owns the buffer that holds live events while it resumes and replays; only the run whose buffer
  * is still current flushes it, so a stale run can neither steal nor drop a newer run's events.
+ *
+ * A resume that fails while the socket stays up is tried again within the same run ([RETRY_PAUSES_MS]): no
+ * Connected will come to retry it, and on Hermes 1.0 a refusal before the server subscribed this socket
+ * (`storage_unavailable` while a busy turn overtakes the attach, `runtime_draining`) would leave a chat that looks
+ * usable but gets no events and has every send refused. The chat stays offline meanwhile.
  */
 internal class ChatReconnector(
     private val session: GatewaySession,
@@ -93,7 +99,7 @@ internal class ChatReconnector(
         job = scope.launch { run(buffer) }
     }
 
-    private suspend fun run(buffer: MutableList<Frame.Event>) {
+    private suspend fun run(buffer: MutableList<Frame.Event>, attempt: Int = 0) {
         try {
             val stored = chat.storedSessionId ?: return setChat(ChatReducer::onConnectionRestored)
             val previousLive = chat.liveSessionId
@@ -129,15 +135,24 @@ internal class ChatReconnector(
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
-            // Dropped again: stay offline, the next Connected retries. Otherwise show the chat as usable.
-            if (backend.connection.value == ConnectionState.Connected) {
-                setChat(ChatReducer::onConnectionRestored)
-                backend.toast("Couldn’t resume the chat: ${e.message ?: "gateway error"}")
+            // Dropped again: stay offline, the next Connected retries.
+            if (backend.connection.value != ConnectionState.Connected) return
+            // Still connected: resume again after a pause, still holding live events (a loss or a newer run cancels
+            // the pause). The inner run flushes the buffer. Out of retries, show the chat as usable and say why.
+            val pause = RETRY_PAUSES_MS.getOrNull(attempt)
+            if (pause != null) {
+                delay(pause)
+                return run(buffer, attempt + 1)
             }
+            setChat(ChatReducer::onConnectionRestored)
+            backend.toast("Couldn’t resume the chat: ${e.message ?: "gateway error"}")
         } finally {
             if (held === buffer) {
+                // This run is over: clear it first, so a reclaim or replay gap among the held events starts the next
+                // one ([applyEvent] skips them while a run is active). After such a start the rest wait in its buffer.
+                job = null
                 held = null
-                buffer.forEach(::applyEvent)
+                buffer.forEach(::onEvent)
             }
         }
     }
@@ -273,6 +288,9 @@ internal class ChatReconnector(
     }
 
     private companion object {
+        /** Pauses before each further resume while the socket stays up; then the run gives up (about 30 s in all). */
+        val RETRY_PAUSES_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 16_000)
+
         const val RESUME_PROGRESS = "session.resume_progress"
 
         /** `session.reclaimed {session_id, stored_session_id, reason}`: a broadcast; `session_id` is the live id that is gone. */
