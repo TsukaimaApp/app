@@ -45,6 +45,8 @@ import app.tsukaima.data.gateway.ConnectionState
 import app.tsukaima.data.gateway.GatewayClosedException
 import app.tsukaima.data.gateway.GatewaySession
 import app.tsukaima.data.gateway.RpcException
+import app.tsukaima.data.gateway.SessionResumed
+import app.tsukaima.data.gateway.TranscriptMessage
 import app.tsukaima.data.gatewayStatus
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
@@ -133,10 +135,20 @@ class ChatViewModel(
         /**
          * The message's identity on Hermes 1.0 ([GatewaySession.submit]): a Retry after a drop that lost the reply
          * sends the same one, so a submission the server already took is answered with it instead of running twice.
-         * A send the server refused, or purged from its queue, is retried under a new one ([retrySend]).
+         * A send the server refused, or purged from its queue, is retried under a new one ([retrySend]). A rebuilt
+         * history that holds a user row under it shows the drop did reach Hermes: the Not sent copy goes ([dropDelivered]).
          */
         val submissionId: String = newSubmissionId(),
-    )
+        /**
+         * The [attachments] (local ids) Hermes no longer had when it refused the send (T2): staged images its cache
+         * dropped ([stagedFileGone]). The bubble says so ([captions]); Retry does not send them again, and neither Retry
+         * nor Dismiss puts them back in the composer ([retrySend], [dismissFailed]).
+         */
+        val expired: Set<String> = emptySet(),
+    ) {
+        /** The failed bubble's attachment captions: an [expired] file asks to be attached again. */
+        fun captions(): List<String> = attachments.map { if (it.localId in expired) "${it.name} expired. Attach it again." else it.name }
+    }
 
     private val failedSends = mutableMapOf<String, FailedSend>()
 
@@ -148,8 +160,9 @@ class ChatViewModel(
     private val sync = ChatReconnector(
         session, backend, CoroutineScope(viewModelScope.coroutineContext + dispatcher), storedSessionId, flair, _state,
         onRebuilding = { voice.beginRebuild() },
-        onRebuilt = { before, liveChanged ->
+        onRebuilt = { before, liveChanged, rows ->
             restorePurgedSends(before, rowsKept = false) // a resume retires never-drained queue rows
+            dropDelivered(rows)
             restoreFailedSends()
             voice.rebased(before)
             if (liveChanged) edits.onLiveChanged()
@@ -351,7 +364,14 @@ class ChatViewModel(
 
     // ---- lifecycle --------------------------------------------------------------------------------
 
-    /** Creates or resumes the session (idempotent; retried on the next `Connected` if it failed). */
+    /**
+     * Creates or resumes the session (idempotent; retried on the next `Connected` if it failed).
+     *
+     * A stored chat that shows its saved transcript ([ChatUiState.savedAt]) keeps it while a resume Hermes failed with
+     * the socket up is asked again after each of [ChatReconnector.RETRY_PAUSES_MS] ([resumeKeepingSaved], T7): no
+     * error, no toast, and [opening] stays set, so Retry and a `Connected` start no second open meanwhile. Only the
+     * last failure shows the error as before. A new chat, and a stored one with no saved copy, fail at once.
+     */
     fun open() {
         if (opened || opening) return
         opening = true
@@ -365,8 +385,9 @@ class ChatViewModel(
                     create(settings.model, settings.modelProvider)
                 } else {
                     _state.update { it.copy(loading = true) }
-                    val r = session.resume(storedSessionId)
+                    val r = resumeKeepingSaved(storedSessionId)
                     sync.bindResumed(r, rebuild = true)
+                    dropDelivered(r.messages)
                     sync.adoptOpen(r.openRequests, r.pendingApproval)
                     sync.adoptConnection(r.pendingConnection)
                     sync.syncWatermark(r.sessionId)
@@ -409,6 +430,27 @@ class ChatViewModel(
         if (storedSessionId == null && _state.value.workspaces == null) {
             launch { backend.workspaces().onSuccess { w -> _state.update { it.copy(workspaces = w, workspace = it.workspace ?: w.defaultCwd) } } }
         }
+    }
+
+    /**
+     * [open]'s `session.resume` of [stored]. While the saved transcript is on screen and the socket stays up, a failed
+     * resume (not a closed socket) is tried again after each pause; a socket that dropped during a pause ends the
+     * attempt as not connected ([GatewayClosedException]: the next `Connected` opens the chat). The last try's
+     * failure is [open]'s to show.
+     */
+    private suspend fun resumeKeepingSaved(stored: String): SessionResumed {
+        for (pause in ChatReconnector.RETRY_PAUSES_MS) {
+            try {
+                return session.resume(stored)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                if (e is GatewayClosedException || _state.value.savedAt == null || backend.connection.value != ConnectionState.Connected) throw e
+            }
+            delay(pause)
+            if (backend.connection.value != ConnectionState.Connected) throw GatewayClosedException()
+        }
+        return session.resume(stored)
     }
 
     private suspend fun create(model: String?, provider: String?) {
@@ -690,6 +732,10 @@ class ChatViewModel(
      *
      * Delivered means Hermes accepted the upload ([uploadScreen] returned its attachment); that is reported to
      * [picture], as is a part that gave up waiting for the live session. A part a newer frame replaced reports nothing.
+     *
+     * With the phone voice open, the part's turn is claimed for it just before it is sent ([ChatVoice.claimTurn], T3):
+     * the voice waits for that turn instead of listening over it, and a reply the user cut off for it (the tap above)
+     * marks this turn `interrupted`, not the next spoken one.
      */
     fun sendScreenPart(picture: ScreenPicture, interruptRunning: Boolean) {
         screenPartJob?.cancel()
@@ -705,7 +751,8 @@ class ChatViewModel(
         val live = chat.liveSessionId
         val stop = interruptRunning && _state.value.status.turnLive
         if (live != null && !stop) {
-            return startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = picture)
+            val interrupted = voice.claimTurn()
+            return startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, interrupted = interrupted, screen = picture)
         }
         if (live == null) _state.update { it.copy(assistNote = STILL_CONNECTING) }
         if (stop && !chat.stopRequested) interrupt() // an earlier correction may have stopped it already
@@ -713,7 +760,9 @@ class ChatViewModel(
             val bound = live ?: liveSession() ?: return@launch picture.reported(false)
             if (live == null) _state.update { if (it.assistNote == STILL_CONNECTING) it.copy(assistNote = null) else it }
             if (stop) withTimeoutOrNull(SCREEN_INTERRUPT_MS) { _state.first { !it.status.turnLive } }
-            startTurn(bound, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = picture)
+            // Claimed only now: a part that gave up or was replaced above must not leave the voice waiting for a turn.
+            val interrupted = voice.claimTurn()
+            startTurn(bound, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, interrupted = interrupted, screen = picture)
         }
     }
 
@@ -799,7 +848,10 @@ class ChatViewModel(
 
     /**
      * Submits user message [localId]. A failure keeps the bubble, marked failed with Retry and Dismiss; its text
-     * and attachments wait in [failedSends] (not back in the composer, which would show them twice).
+     * and attachments wait in [failedSends] (not back in the composer, which would show them twice). A refusal that
+     * says this socket must resume the session first ([resumeRequired], T7) also resumes it once ([ChatReconnector.reconnect]);
+     * the bubble stays Not sent for the user's Retry. A refusal because a staged file expired ([stagedFileGone], T2)
+     * marks those files on the failed send and its bubble's captions.
      */
     private suspend fun submit(
         live: String, localId: String, text: String, sent: List<PendingAttachment>, request: FailedSend,
@@ -818,20 +870,45 @@ class ChatViewModel(
             throw c
         } catch (e: Exception) {
             // A refusal ran nothing; a drop or a timeout may have reached Hermes, so Retry keeps the identity.
-            failedSends[localId] = if (e is RpcException) request.copy(submissionId = newSubmissionId()) else request
+            val expired = if (stagedFileGone(e, sent)) sent.filter { it.queued }.mapTo(HashSet()) { it.localId } else emptySet()
+            val failed = if (e is RpcException) request.copy(submissionId = newSubmissionId(), expired = expired) else request
+            failedSends[localId] = failed
             // Typed text a drop failed is kept in the draft too: the bubble alone dies with the screen (h:data-loss-7).
             if (e !is RpcException && !request.voice && request.surface == null && sent.isEmpty()) offline.keepUnsent(localId, text)
             else offline.forgetUnsent(localId)
             // A queued send that failed leaves the live turn running.
-            setChat { c -> c.copy(items = c.items.markFailed(localId, true), status = if (queued) c.status else unlessOffline(c.status, AgentStatus.Idle)) }
+            val captions = failed.captions().takeIf { expired.isNotEmpty() }
+            setChat { c -> c.copy(items = c.items.markFailed(localId, true, captions = captions), status = if (queued) c.status else unlessOffline(c.status, AgentStatus.Idle)) }
             backend.toast("Message not sent: ${e.message ?: "gateway error"}")
+            // This socket no longer follows the session on Hermes 1.0: subscribe again, unless a resume runs already.
+            if (resumeRequired(e) && !sync.reconnecting) sync.reconnect()
         }
+    }
+
+    /**
+     * Hermes 1.0 refuses a `prompt.submit` whose staged image its cache no longer holds with a bare `invalid_params`
+     * (gateway/session_ingress_media.py `admit_attachments`: a staging file that is gone, with no earlier admission
+     * under the same id, is refused with neither field nor detail). It names no file, so every staged attachment
+     * ([PendingAttachment.queued]) of [sent] counts as expired, and a send without one is an ordinary refusal.
+     */
+    private fun stagedFileGone(e: Exception, sent: List<PendingAttachment>) =
+        e is RpcException && e.message == INVALID_PARAMS && (e.data as? JsonObject)?.get("field") == null && sent.any { it.queued }
+
+    /**
+     * Hermes 1.0 refuses a call on a session this socket is not subscribed to with `permission_denied` and
+     * `{field: subscription, detail: resume required}` (gateway/session_contract.py `SUBSCRIPTION_REQUIRED`).
+     */
+    private fun resumeRequired(e: Exception): Boolean {
+        val data = (e as? RpcException)?.data as? JsonObject ?: return false
+        fun key(name: String) = (data[name] as? JsonPrimitive)?.contentOrNull
+        return e.message == PERMISSION_DENIED && (key("detail") == RESUME_REQUIRED || key("field") == SUBSCRIPTION)
     }
 
     /**
      * Retry on a failed bubble: submits the same text and attachments again. Images queued in a live session that
      * has since been replaced are gone from the server, so such a send is put back in the composer instead (the
-     * images show as failed there, ready for their own retry).
+     * images show as failed there, ready for their own retry). A send refused because a staged file expired
+     * ([FailedSend.expired], T2) is not submitted either: it goes back to the composer without the expired files.
      */
     fun retrySend(localId: String) {
         val failed = failedSend(localId) ?: return
@@ -843,6 +920,10 @@ class ChatViewModel(
         }
         if (!_state.value.writable) return backend.toast("Not connected to Hermes")
         val live = chat.liveSessionId ?: return backend.toast("Still connecting to Hermes")
+        if (failed.expired.isNotEmpty()) {
+            dismissFailed(localId)
+            return backend.toast("Attach the file again, then send")
+        }
         // A purged queued send's images went with it on the server: they cannot be sent again as they were.
         val imagesGone = localId in queuedSends && failed.attachments.any { it.queued }
         if (imagesGone || failed.attachments.any { it.queued && it.liveSessionId != live }) {
@@ -877,6 +958,7 @@ class ChatViewModel(
             if (chat.liveSessionId != live) return@attempt
             setChat { it.copy(items = ChatReducer.rebuild(ChatReducer.fromHistory(messages), it.items, carry = carry)) }
             restorePurgedSends(before, rowsKept = true)
+            dropDelivered(messages)
             restoreFailedSends()
         }
     }
@@ -893,19 +975,34 @@ class ChatViewModel(
         setChat { it.copy(items = items) }
     }
 
+    /**
+     * A send that failed without a refusal (a drop, a timeout) may have reached Hermes after all (T8): when the
+     * history [rows] a rebuild read hold a user row under its [FailedSend.submissionId] (Hermes 1.0 keeps it in the
+     * row's metadata), that row is the message, so its Not sent copy goes, with its failed send and its place in the
+     * draft. A refused send never matches: its identity was replaced with one never sent. Before [restoreFailedSends].
+     */
+    private fun dropDelivered(rows: List<TranscriptMessage>) {
+        val ids = rows.mapNotNullTo(HashSet()) { it.submissionId }
+        val delivered = failedSends.filterValues { it.submissionId in ids }.keys.toSet()
+        if (delivered.isEmpty()) return
+        delivered.forEach { id -> failedSends.remove(id); offline.forgetUnsent(id) }
+        setChat { c -> c.copy(items = c.items.filterNot { it.id in delivered && it is ChatItem.UserMessage && it.failed }) }
+    }
+
     /** A rebuilt transcript holds only what the server stored: the failed bubbles (never sent) are put back at the end. */
     private fun restoreFailedSends() {
         if (failedSends.isEmpty()) return
         setChat { c ->
             val missing = failedSends.filterKeys { id -> c.items.none { it.id == id } }
             if (missing.isEmpty()) c
-            else c.copy(items = c.items + missing.map { (id, f) -> ChatItem.UserMessage(id, f.text, f.attachments.map { it.name }, failed = true) })
+            else c.copy(items = c.items + missing.map { (id, f) -> ChatItem.UserMessage(id, f.text, f.captions(), failed = true) })
         }
     }
 
     /**
      * Dismiss on a failed bubble: removes it; its text (if the composer is empty) and attachments go back to the
-     * composer — except a purged queued send's images and PDFs, which the server consumed with it.
+     * composer — except a purged queued send's images and PDFs, which the server consumed with it, and files that
+     * expired ([FailedSend.expired]), which are also taken off the images the next turn would carry.
      */
     fun dismissFailed(localId: String) {
         val purged = localId in queuedSends
@@ -914,7 +1011,9 @@ class ChatViewModel(
         setChat { c -> c.copy(items = c.items.filterNot { it.id == localId && it is ChatItem.UserMessage && it.failed }) }
         if (failed == null) return
         _state.update { if (it.input.isEmpty()) it.copy(input = failed.text) else it }
-        attachments.restore(if (purged) failed.attachments.filterNot { it.queued } else failed.attachments)
+        val restored = if (purged) failed.attachments.filterNot { it.queued } else failed.attachments
+        attachments.restore(restored)
+        restored.filter { it.localId in failed.expired }.forEach { attachments.remove(it.localId) }
         chat.liveSessionId?.let(attachments::onLiveSession)
     }
 
@@ -940,8 +1039,8 @@ class ChatViewModel(
     }
 
     /** A failed echo is never [ChatItem.UserMessage.queued]; a retry is queued again while a turn runs. */
-    private fun List<ChatItem>.markFailed(localId: String, failed: Boolean, queued: Boolean = false) =
-        map { if (it.id == localId && it is ChatItem.UserMessage) it.copy(failed = failed, queued = queued) else it }
+    private fun List<ChatItem>.markFailed(localId: String, failed: Boolean, queued: Boolean = false, captions: List<String>? = null) =
+        map { if (it.id == localId && it is ChatItem.UserMessage) it.copy(failed = failed, queued = queued, attachments = captions ?: it.attachments) else it }
 
     /** Uploads picked files at once (creating the session first if needed); see [ChatAttachments]. */
     fun attach(files: List<PickedFile>) {
@@ -1619,6 +1718,14 @@ class ChatViewModel(
 
         /** Hermes 1.0's refusal of a call fenced to a turn that is no longer running ([steerMissedTurn]). */
         const val STALE_GENERATION = "stale_generation"
+
+        /** Hermes 1.0's refusal of a malformed call, also of a submit whose staged image expired ([stagedFileGone]). */
+        const val INVALID_PARAMS = "invalid_params"
+
+        /** Hermes 1.0's refusal of a session this socket must resume first, with its field and detail ([resumeRequired]). */
+        const val PERMISSION_DENIED = "permission_denied"
+        const val SUBSCRIPTION = "subscription"
+        const val RESUME_REQUIRED = "resume required"
 
         /** Hermes 0.23's `session.steer` error code while the turn has no agent yet ([steerMissedTurn]). */
         const val STEER_UNSUPPORTED = 4010

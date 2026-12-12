@@ -116,6 +116,25 @@ class VoiceController(
     var interruptedSinceLastSend: Boolean = false
         private set
 
+    /**
+     * The chat sends a spoken turn the user did not say (the assistant sheet's circled part of the screen, T3): it
+     * takes the place of the next Final. The loop waits for it as for a sent Final ([awaitingTurn]), so the mic opens
+     * again only once that turn ran and its reply was spoken; a mic open now is closed, and what it would still have
+     * heard is not sent; a Final refused earlier ([unsent]) is dropped, or it would go out behind this turn. Returns
+     * [interruptedSinceLastSend] and clears it: the claimed turn carries the barge-in, not the next spoken one. Call it
+     * just before the turn is sent. Before [start] (or after [stop]) it does nothing and returns false.
+     */
+    fun claimTurn(): Boolean {
+        if (!started) return false
+        awaitingTurn = true
+        turnSeen = false
+        unsent = null
+        val interrupted = interruptedSinceLastSend
+        interruptedSinceLastSend = false
+        refresh()
+        return interrupted
+    }
+
     /** Stops listening and speaking and the loop; the chat's turn keeps running (nothing is interrupted). */
     fun stop() {
         if (!started) return

@@ -315,6 +315,12 @@ internal class ChatVoice(
         live?.controller?.setMuted(muted)
     }
 
+    /**
+     * Phone engine only: a turn sent for the voice from outside it takes the next spoken turn's place
+     * ([VoiceController.claimTurn]); returns whether it carries a barge-in. False when the phone engine is not open.
+     */
+    fun claimTurn(): Boolean = controller?.claimTurn() ?: false
+
     /** Live engine only: see [LiveVoiceController.ask]. False when no live session is up. */
     fun askLive(prompt: String, note: String): Boolean = live?.controller?.ask(prompt, note) ?: false
 

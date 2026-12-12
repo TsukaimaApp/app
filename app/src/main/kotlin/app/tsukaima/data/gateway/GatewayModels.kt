@@ -26,7 +26,14 @@ data class TranscriptMessage(
     @SerialName("reasoning_content") val reasoningContent: JsonElement? = null,
     /** `steer` marks a user row that was sent into a running turn (`session.steer`). */
     @SerialName("display_kind") val displayKind: String? = null,
+    /** Hermes 1.0's row metadata; a user row's names the `submission_id` it was admitted under ([submissionId]). */
+    @SerialName("display_metadata") val displayMetadata: JsonObject? = null,
 ) {
+    /** The `submission_id` a Hermes 1.0 user row was sent with; null on the old wire and for other rows. */
+    val submissionId: String?
+        get() = (displayMetadata?.get("submission_id") as? kotlinx.serialization.json.JsonPrimitive)?.takeIf { it.isString }?.content
+
+
     /** The row's reasoning text: [reasoning], else a text [reasoningContent]; null when neither has any. */
     val thought: String?
         get() = reasoning?.takeIf { it.isNotBlank() }

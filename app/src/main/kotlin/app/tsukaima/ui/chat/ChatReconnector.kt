@@ -15,6 +15,7 @@ import app.tsukaima.data.gateway.ConnectionState
 import app.tsukaima.data.gateway.Frame
 import app.tsukaima.data.gateway.GatewaySession
 import app.tsukaima.data.gateway.SessionResumed
+import app.tsukaima.data.gateway.TranscriptMessage
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatReducer
@@ -49,9 +50,9 @@ internal class ChatReconnector(
     private val state: MutableStateFlow<ChatUiState>,
     /**
      * Runs after the transcript was replaced by stored history (local-only items such as failed sends are gone),
-     * with the items it replaced and whether the live session id changed.
+     * with the items it replaced, whether the live session id changed, and the history rows it was rebuilt from.
      */
-    private val onRebuilt: (before: List<ChatItem>, liveChanged: Boolean) -> Unit = { _, _ -> },
+    private val onRebuilt: (before: List<ChatItem>, liveChanged: Boolean, rows: List<TranscriptMessage>) -> Unit = { _, _, _ -> },
     /** Runs just before the transcript is replaced by stored history ([onRebuilt] follows). */
     private val onRebuilding: () -> Unit = {},
 ) {
@@ -107,6 +108,9 @@ internal class ChatReconnector(
         setChat(ChatReducer::onConnectionLost)
     }
 
+    /** A [reconnect] run is in flight: a new one would cancel it and drop the live events it holds. */
+    val reconnecting: Boolean get() = job?.isActive == true
+
     fun reconnect() {
         job?.cancel()
         val buffer = mutableListOf<Frame.Event>()
@@ -123,7 +127,7 @@ internal class ChatReconnector(
             val beforeBind = chat.items
             if (!sameLive) onRebuilding()
             bindResumed(r, rebuild = !sameLive)
-            if (!sameLive) onRebuilt(beforeBind, true)
+            if (!sameLive) onRebuilt(beforeBind, true, r.messages)
             // A chat that saw no seq yet sends 0, not the NO_SEQ sentinel: the server reads a negative
             // `last_seen` as "evicted" and would report truncation, replacing an optimistic bubble with history.
             val replay = ChatSync.replay(session.eventsSince(r.sessionId, if (sameLive) maxOf(chat.lastSeq, 0) else 0))
@@ -143,7 +147,7 @@ internal class ChatReconnector(
                         turnAdmission = null,
                     )
                 }
-                onRebuilt(beforeTruncated, !sameLive)
+                onRebuilt(beforeTruncated, !sameLive, r.messages)
             } else {
                 replay.events.forEach(::applyEvent)
             }
@@ -377,8 +381,11 @@ internal class ChatReconnector(
         setChat { ChatReducer.reduce(it, req, WallClock.now(), flair) }
     }
 
-    private companion object {
-        /** Pauses before each further resume while the socket stays up; then the run gives up (about 30 s in all). */
+    internal companion object {
+        /**
+         * Pauses before each further resume while the socket stays up; then the run gives up (about 30 s in all). A
+         * stored chat's first open that keeps a saved transcript on screen retries the same way (ChatViewModel.open).
+         */
         val RETRY_PAUSES_MS = longArrayOf(1_000, 2_000, 4_000, 8_000, 16_000)
 
         const val RESUME_PROGRESS = "session.resume_progress"
