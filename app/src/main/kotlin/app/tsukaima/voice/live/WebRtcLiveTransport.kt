@@ -1,6 +1,7 @@
 package app.tsukaima.voice.live
 
 import android.content.Context
+import android.util.Log
 import app.tsukaima.data.api.HermesJson
 import app.tsukaima.domain.livevoice.LiveEvent
 import app.tsukaima.domain.livevoice.LiveHistoryMessage
@@ -107,6 +108,8 @@ class WebRtcLiveTransport(
                 // Tear down what was created; events stay open until close() (the controller reports start_failed).
                 closedEmitted.set(true)
                 releaseNative()
+                // The only trace of why (an HTTP refusal, no answer SDP, ICE): the controller just reports start_failed.
+                if (e !is CancellationException) Log.w("Tsukaima", "Live voice start failed", e)
                 when (e) {
                     is CancellationException, is LiveStartException -> throw e
                     else -> throw LiveStartException(e.message ?: "Live voice start failed", e)

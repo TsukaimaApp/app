@@ -129,7 +129,8 @@ class GatewayClient(
         class TicketFailed(val epoch: Long, val error: Throwable) : Input
         class Opened(val epoch: Long) : Input
         class Message(val epoch: Long, val text: String) : Input
-        class Dropped(val epoch: Long) : Input
+        /** The socket went away; [reason] and [error] only feed the log line (never the ws URL, which holds the ticket). */
+        class Dropped(val epoch: Long, val reason: String, val error: Throwable? = null) : Input
         class Tick(val epoch: Long) : Input
         class Retry(val epoch: Long) : Input
     }
@@ -267,12 +268,17 @@ class GatewayClient(
                     wanted.value = false
                     teardown()
                 } else {
+                    // Only the first failure after a success logs, so a long outage does not flood logcat.
+                    if (retries == 0) logger("gateway: ticket fetch failed", input.error)
                     drop()
                 }
             }
             is Input.Opened -> if (current(input.epoch)) onOpened()
             is Input.Message -> if (current(input.epoch)) onMessage(input.text)
-            is Input.Dropped -> if (current(input.epoch)) drop()
+            is Input.Dropped -> if (current(input.epoch)) {
+                if (retries == 0) logger("gateway: connection lost (${input.reason})", input.error)
+                drop()
+            }
             is Input.Tick -> if (current(input.epoch)) onTick()
             is Input.Retry -> if (current(input.epoch) && wanted.value) startAttempt(ConnectionState.Reconnecting)
         }
@@ -446,12 +452,14 @@ class GatewayClient(
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
             webSocket.close(NORMAL_CLOSE_CODE, null)
-            post(Input.Dropped(epoch))
+            post(Input.Dropped(epoch, "closed $code $reason"))
         }
 
-        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = post(Input.Dropped(epoch))
+        override fun onClosed(webSocket: WebSocket, code: Int, reason: String) =
+            post(Input.Dropped(epoch, "closed $code $reason"))
 
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = post(Input.Dropped(epoch))
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
+            post(Input.Dropped(epoch, "failure" + (response?.code?.let { " HTTP $it" } ?: ""), t))
     }
 
     private companion object {

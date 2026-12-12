@@ -11,6 +11,7 @@ import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.edit
@@ -18,6 +19,7 @@ import app.tsukaima.R
 import app.tsukaima.data.api.HermesJson
 import app.tsukaima.domain.device.AlarmBook
 import app.tsukaima.domain.device.AlarmHandler
+import app.tsukaima.domain.device.DeviceRefusal
 import app.tsukaima.domain.device.PhoneAlarm
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -48,9 +50,17 @@ class PrefsAlarmBook(private val context: Context) : AlarmBook {
 
     override suspend fun list(): List<PhoneAlarm> = load()
 
+    /**
+     * Saves and schedules [alarm]. When Android refuses to schedule it (on Android 12/12L the user can take the
+     * exact-alarm permission away; from 13 on USE_EXACT_ALARM cannot be revoked) the alarm is taken off the list again
+     * and [DeviceRefusal] is thrown, so Hermes is told it was not set rather than keeping one that would never ring.
+     */
     override suspend fun add(alarm: PhoneAlarm) {
         save(load() + alarm)
-        schedule(alarm)
+        if (!schedule(alarm)) {
+            save(load().filterNot { it.id == alarm.id })
+            throw DeviceRefusal("alarms and reminders are not allowed for Tsukaima")
+        }
     }
 
     override suspend fun cancel(id: String): Boolean {
@@ -70,7 +80,7 @@ class PrefsAlarmBook(private val context: Context) : AlarmBook {
         if (alarm.weekdays.isNotEmpty() && time != null) {
             val next = alarm.copy(fireAt = AlarmHandler.nextFire(time, alarm.weekdays, Instant.now().atZone(ZoneId.systemDefault())))
             save(all - alarm + next)
-            schedule(next)
+            if (!schedule(next)) Log.w("Tsukaima", "Weekly alarm could not be scheduled again: exact alarms not allowed")
         } else {
             save(all - alarm)
         }
@@ -82,17 +92,23 @@ class PrefsAlarmBook(private val context: Context) : AlarmBook {
         val now = Instant.now()
         val (due, coming) = load().partition { it.fireAt <= now && it.weekdays.isEmpty() }
         if (due.isNotEmpty()) save(coming)
-        coming.forEach(::schedule)
+        val refused = coming.count { !schedule(it) }
+        if (refused > 0) Log.w("Tsukaima", "$refused alarm(s) could not be scheduled after restart: exact alarms not allowed")
     }
 
-    private fun schedule(alarm: PhoneAlarm) {
-        val m = manager ?: return
+    /**
+     * Hands [alarm] to [AlarmManager.setAlarmClock]. False when Android refused it (the exact-alarm permission was
+     * taken away): the alarm stays listed but will not ring. True as well when there is no AlarmManager at all.
+     */
+    private fun schedule(alarm: PhoneAlarm): Boolean {
+        val m = manager ?: return true
         val show = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?.let { PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT) }
-        try {
+        return try {
             m.setAlarmClock(AlarmManager.AlarmClockInfo(alarm.fireAt.toEpochMilli(), show), fireIntent(alarm.id))
-        } catch (e: SecurityException) {
-            // The exact-alarm permission was taken away meanwhile: the alarm stays listed and will not ring.
+            true
+        } catch (_: SecurityException) {
+            false
         }
     }
 

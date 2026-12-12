@@ -376,7 +376,8 @@ class HermesApi(
         val request = Request.Builder().url(url("api/files/download", managed = false, arrayOf("path" to path))).build()
         val response = downloadClient.newCall(request).await()
         if (!response.isSuccessful) {
-            val text = response.use { it.body.string() }
+            // await() resumes on the caller's thread (Main for the chat's media actions): read the error body off it.
+            val text = response.use { withContext(Dispatchers.IO) { it.body.string() } }
             if (response.code == 401) throw AuthException()
             throw downloadError(response.code, text)
         }
