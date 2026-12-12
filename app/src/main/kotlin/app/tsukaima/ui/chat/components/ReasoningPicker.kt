@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -111,9 +112,33 @@ internal fun reasoningPhrase(effort: String?): String = REASONING_PICKER.getOrNu
  */
 internal fun castsOn(from: Int, to: Int): Boolean = from >= 0 && to >= 0 && from != to
 
-private val Gold = Color(0xFFF0D9A0)
-private val Rainbow = listOf(
-    Color(0xFFFF8FA3), Color(0xFFFFC47A), Color(0xFFF5F08A), Color(0xFF8FE3A8), Color(0xFF8FD0FF), Color(0xFFB79CFF), Color(0xFFFF8FD6), Color(0xFFFF8FA3),
+/**
+ * The spell's colours: [gold] for the top levels' sparks, shimmer and star, [glint] for the sparks below the top, and
+ * [rainbow] for the sweep across the phrase when Max or Ultra is picked (its last stop repeats the first, so the
+ * repeated gradient joins up).
+ */
+internal class SpellColors(val gold: Color, val glint: Color, val rainbow: List<Color>)
+
+/** The dark theme's spell, as designed: pale gold, white and pastels, which glow on the dark page. */
+internal val DarkSpell = SpellColors(
+    gold = Color(0xFFF0D9A0),
+    glint = Color.White,
+    rainbow = listOf(
+        Color(0xFFFF8FA3), Color(0xFFFFC47A), Color(0xFFF5F08A), Color(0xFF8FE3A8), Color(0xFF8FD0FF), Color(0xFFB79CFF), Color(0xFFFF8FD6), Color(0xFFFF8FA3),
+    ),
+)
+
+/**
+ * The Warm (light) theme's spell (D7, r2-r2-ui-12): the dark one's pale colours vanished on cream, and its shimmer and
+ * rainbow, painted over the letters, washed the phrase out. Deeper, saturated tones of the same hues instead, each at
+ * least 3:1 on the page (PaletteContrastTest).
+ */
+internal val WarmSpell = SpellColors(
+    gold = Color(0xFFA8740A),
+    glint = Color(0xFFD2508C),
+    rainbow = listOf(
+        Color(0xFFE03131), Color(0xFFE8590C), Color(0xFF9C7A00), Color(0xFF2F9E44), Color(0xFF1C7ED6), Color(0xFF7048E8), Color(0xFFAE3EC9), Color(0xFFE03131),
+    ),
 )
 private const val CAST_MS = 700
 private const val SPARK_MS = 900
@@ -153,6 +178,7 @@ fun ReasoningStatusLine(
     val still = motionOff()
     val top = strength >= TOP_LEVEL && !still
     val base = if (strength == 0) colors.ink2 else colors.accent
+    val spell = if (colors.isDark) DarkSpell else WarmSpell
 
     // A pick, not the first composition nor the effort arriving from the server, casts the spell ([castsOn]).
     var casts by remember { mutableIntStateOf(0) }
@@ -190,6 +216,7 @@ fun ReasoningStatusLine(
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClickLabel = "Server status", onClick = onClick) else Modifier)
             .heightIn(min = Dimens.hit)
+            .minimumInteractiveComponentSize()
             .padding(horizontal = Dimens.gutter),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -227,11 +254,12 @@ fun ReasoningStatusLine(
                         val reach = (26 + k % 3 * 12 + strength.coerceAtLeast(0) * 2).dp.toPx() * p
                         val origin = Offset(size.width * (0.1f + k * 0.085f), size.height / 2)
                         val at = origin + Offset(cos(angle) * reach, sin(angle) * reach * 0.7f)
-                        star(at, 5.dp.toPx() * (0.2f + 0.8f * p), 140f * p, (if (k % 2 == 0) colors.accent else if (strength >= TOP_LEVEL) Gold else Color.White).copy(alpha = fade))
+                        star(at, 5.dp.toPx() * (0.2f + 0.8f * p), 140f * p, (if (k % 2 == 0) colors.accent else if (strength >= TOP_LEVEL) spell.gold else spell.glint).copy(alpha = fade))
                     }
                 }
                 .clickable(role = Role.Button, onClickLabel = "Change the reasoning level", onClick = onToggle)
                 .heightIn(min = Dimens.hit)
+                .minimumInteractiveComponentSize()
                 .semantics(mergeDescendants = true) {
                     contentDescription = "Reasoning level: ${REASONING_PICKER.getOrNull(strength)?.name ?: "Default"}"
                     stateDescription = if (open) "Picker open" else "Picker closed"
@@ -257,7 +285,7 @@ fun ReasoningStatusLine(
                             val x = size.width * (2f - 4f * it.value)
                             drawRect(
                                 Brush.linearGradient(
-                                    0.38f to Color.Transparent, 0.5f to (if (strength >= TOP_LEVEL) Gold else Color.White), 0.62f to Color.Transparent,
+                                    0.38f to Color.Transparent, 0.5f to (if (strength >= TOP_LEVEL) spell.gold else spell.glint), 0.62f to Color.Transparent,
                                     start = Offset(x - size.width, 0f), end = Offset(x + size.width, size.height),
                                 ),
                                 blendMode = BlendMode.SrcAtop,
@@ -272,7 +300,7 @@ fun ReasoningStatusLine(
                             }
                             val shift = size.width * 3f * r
                             drawRect(
-                                Brush.linearGradient(Rainbow, start = Offset(-shift, 0f), end = Offset(size.width * 1.5f - shift, size.height), tileMode = TileMode.Repeated),
+                                Brush.linearGradient(spell.rainbow, start = Offset(-shift, 0f), end = Offset(size.width * 1.5f - shift, size.height), tileMode = TileMode.Repeated),
                                 alpha = fade,
                                 blendMode = BlendMode.SrcAtop,
                             )
@@ -288,7 +316,7 @@ fun ReasoningStatusLine(
                         .size(12.dp)
                         .drawBehind {
                             val t = beat?.value ?: 1f
-                            star(center, size.minDimension / 2 * (0.8f + 0.35f * t), 45f * t, Gold.copy(alpha = 0.35f + 0.65f * t))
+                            star(center, size.minDimension / 2 * (0.8f + 0.35f * t), 45f * t, spell.gold.copy(alpha = 0.35f + 0.65f * t))
                         },
                 )
             }

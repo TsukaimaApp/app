@@ -19,7 +19,7 @@ Everything here is a **design reference built in HTML/React** — it shows inten
 - `guidelines/*.html` — specimen cards for tokens/type/brand.
 
 ## Screens
-All screens share: page background `--surface-page` (#F7F4ED light / #1B1917 dark), 20dp page gutters, no tab bar, drawer as the only navigation, 44dp minimum hit targets.
+All screens share: page background `--surface-page` (#F7F4ED light / #1B1917 dark), 20dp page gutters, no tab bar, drawer as the only navigation, 44dp minimum hit targets (the look; the touch area is 48dp, see Design tokens).
 
 ### 1. Onboarding / empty state
 - Centered column, 36dp side padding. Mark 72dp high → 14dp → wordmark "Tsukaima" Source Serif 4 600 38sp → "Your familiar is listening." Source Serif 4 italic 500 14sp `--text-secondary` → caption 12.5sp `--text-tertiary` max 260dp wide → 22dp → **Connect** primary pill → 40dp → resting-wisp illustration 180dp wide, 80% opacity. Kanji 使い魔 vertical at top-right (14sp, letter-spacing .2em, tertiary).
@@ -27,7 +27,7 @@ All screens share: page background `--surface-page` (#F7F4ED light / #1B1917 dar
 
 ### 2. Status (home)
 - Top row: menu icon (44dp) · mark 20dp + "Tsukaima" serif 20sp · spacer · settings icon.
-- **StatusLine** beneath: dot 7dp + serif italic 14sp. States: idle grey #746B61 "Hermes is listening"; stopped red #B3564E "Gateway stopped"; offline red "Can't reach Hermes"; tool/thinking lavender pulsing (2s opacity 1→.35).
+- **StatusLine** beneath: dot 7dp + serif italic 14sp. States: idle grey #6E665C "Hermes is listening"; stopped red #A54E47 "Gateway stopped"; offline red "Can't reach Hermes"; tool/thinking lavender pulsing (2s opacity 1→.35).
 - Buttons row (8dp side pad): **New chat** primary (icon add) + **Cron** secondary, equal width, 10dp gap.
 - Row "Continue last session" (icon history, chevron_right).
 - PairingCard if a request is pending.
@@ -96,11 +96,12 @@ All screens share: page background `--surface-page` (#F7F4ED light / #1B1917 dar
 
 ## Design tokens (light → dark)
 Surfaces: page #F7F4ED → #1B1917 · raised #FFFDF7 → #242120 · sunken #EFEAE0 → #141210 · hairline #E6E0D4 → #38332E.
-Ink: body #272220 → #EDE8DF · secondary #5D564E → #B5ACA0 · tertiary #746B61 → #978E84.
-Accent: #7C6FCF → #A89CFF · pressed #6A5EBF → #BCB2FF · on-accent #FFFFFF → #1B1917 · selected tint #C9C2F0 → #4A4370 · wash/user bubble #EAE6F8 → #322E48.
-Semantic: ok #5B8A68 · danger #B3564E · warn #A8823E. Code: bg #272233 → #141218, ink #D8D3E8 → #CFC9E2.
+Ink: body #272220 → #EDE8DF · secondary #5D564E → #B5ACA0 · tertiary #6E665C → #A19990.
+Accent: #7C6FCF → #A89CFF · pressed #5649A9 → #BCB2FF · on-accent #FFFFFF → #1B1917 · selected tint #C9C2F0 → #4A4370 · wash/user bubble #EAE6F8 → #322E48.
+Semantic: ok #487055 → #629570 · danger #A54E47 → #E07B72 · warn #816430 → #A8823E. Code: bg #272233 → #141218, ink #D8D3E8 → #CFC9E2.
 Type: Source Serif 4 (wordmark 28/600, title 22/600, status italic 14/500); Instrument Sans (body 15.5/1.55 400, ui 14/1.4 500, label 11/600 uppercase .08em, caption 12.5/1.4); IBM Plex Mono 13/1.6; Noto Serif JP for 使い魔 only.
-Spacing: 4 8 12 16 20 24 32 40 48; page gutter 20. Radii: row 12, input 14, card 16, composer 28, code 10, pill 999. Hit min 44.
+Spacing: 4 8 12 16 20 24 32 40 48; page gutter 20. Radii: row 12, input 14, card 16, composer 28, code 10, pill 999. Hit min 44 (visual); the touch area is Android's 48 (`minimumInteractiveComponentSize`), with no visual change.
+Contrast: every text and icon pair meets WCAG AA in both themes (4.5:1 text, 3:1 icons and large text), except the light accent (#7C6FCF) as normal-size text and under white, which reaches 3:1 only; the app's `PaletteContrastTest` checks the pairs. Tertiary ink and danger (both themes), accent-pressed and warn (light) and ok (dark) were deepened or lightened from the first handoff values to get there.
 Shadow: `0 2px 12px rgba(60,50,40,.10)` (dark `0 2px 14px rgba(0,0,0,.45)`) — composer, approval/pairing cards, menus, dialogs only.
 
 ## Assets
