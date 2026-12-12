@@ -15,7 +15,9 @@ import app.tsukaima.domain.device.HealthSample
 import app.tsukaima.domain.device.HealthSource
 import app.tsukaima.domain.device.HealthStat
 import app.tsukaima.domain.device.SleepNight
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -44,12 +46,17 @@ class DeviceControllerTest {
         val completed = mutableListOf<Triple<String, String, JsonObject>>()
         var claims = 0
         var failRegister: Exception? = null
+        var failClaim: Exception? = null
+        /** When set, register waits on it: a slow link the caller can be cancelled during. */
+        var registerGate: CompletableDeferred<Unit>? = null
         override suspend fun register(deviceId: String, registration: JsonObject) {
+            registerGate?.await()
             failRegister?.let { throw it }
             registrations += registration
         }
         override suspend fun claim(deviceId: String, token: String): List<JsonObject> {
             claims++
+            failClaim?.let { throw it }
             return listOfNotNull(queue.removeFirstOrNull())
         }
         override suspend fun complete(deviceId: String, token: String, requestId: String, lease: String, result: JsonObject) {
@@ -82,6 +89,7 @@ class DeviceControllerTest {
 
     private class Rig(scope: TestScope, val api: Api = Api(), val store: Store = Store(), val health: Health = Health()) {
         val toasts = mutableListOf<String>()
+        val logs = mutableListOf<String>()
         var locationGranted = true
         val locator = object : Locator {
             override suspend fun granted() = locationGranted
@@ -91,7 +99,7 @@ class DeviceControllerTest {
         var active = true
         val controller = DeviceController(
             api, store, listOf(HealthHandler(health), LocationHandler(locator)), scope.backgroundScope, deviceName = { "samsung SM-F971B" }, active = { active },
-            toast = { toasts += it }, clock = { now }, zone = { ZoneId.of("Europe/Warsaw") },
+            toast = { toasts += it }, clock = { now }, zone = { ZoneId.of("Europe/Warsaw") }, logger = { m, _ -> logs += m },
         )
     }
 
@@ -267,6 +275,54 @@ class DeviceControllerTest {
         rig.controller.answer(DeviceChoice.Once)
         runCurrent()
         assertEquals("r1" to "b".repeat(32), rig.api.completed.single().let { it.first to it.second })
+    }
+
+    @Test
+    fun anAnswerPastTheRequestsExpiryIsDroppedWithAToast() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
+        rig.api.queue += request("r1", "health.summary", steps)
+        rig.controller.start()
+        runCurrent()
+        assertEquals("r1", rig.controller.state.value.prompt!!.request.id)
+        // Past expires_at (1_796_780_254.5) plus the 35 s lease: the plugin no longer hands the request out.
+        rig.now = 1_796_780_290_000L
+        rig.controller.answer(DeviceChoice.Once)
+        runCurrent()
+        assertEquals("Hermes stopped waiting for the phone", rig.toasts.last())
+        assertTrue(rig.api.completed.isEmpty())
+    }
+
+    @Test
+    fun aFailedClaimIsLoggedAndPollingGoesOn() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
+        rig.api.failClaim = java.io.IOException("connection reset")
+        rig.controller.start()
+        advanceTimeBy(45_000)
+        assertTrue(rig.logs.contains("phone access: claim failed"))
+        assertTrue("still polling after a failure", rig.api.claims >= 2)
+    }
+
+    @Test
+    fun aFailedStartUpRegistrationIsLoggedAndClaimingStillRuns() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
+        rig.api.failRegister = java.io.IOException("HTTP 502")
+        rig.controller.start()
+        runCurrent()
+        assertTrue(rig.logs.contains("phone access: register failed"))
+        assertTrue(rig.api.claims >= 1)
+    }
+
+    @Test
+    fun switchingOffHoldsWhenSettingsIsLeftDuringTheRegisterCall() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health, Capability.Location))))
+        rig.api.registerGate = CompletableDeferred()
+        // The Settings screen's scope: the user flips Location off and presses Back before Hermes answers.
+        val settings = launch { rig.controller.setEnabled(Capability.Location, false) }
+        runCurrent()
+        settings.cancel()
+        runCurrent()
+        assertEquals(setOf(Capability.Health), rig.store.state.enabled)
+        assertEquals(setOf(Capability.Health), rig.controller.state.value.enabled)
     }
 
     @Test

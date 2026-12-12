@@ -129,32 +129,42 @@ class DeviceController(
     /**
      * A capability's switch. Turning it on registers what the phone shares for it right now with Hermes; when it
      * shares nothing (its Android permission is missing) it stays off. Returns whether it is on afterwards.
+     *
+     * Turning it off takes effect on the phone first and only then tells Hermes: the caller's scope (Settings) can be
+     * cancelled while the register call is out, and off must hold even then, or the claim loop keeps answering.
      */
     suspend fun setEnabled(capability: Capability, on: Boolean): Boolean {
         val next = if (on) saved.enabled + capability else saved.enabled - capability
-        if (on) {
-            val shared = runCatching { handler(capability)?.shared() }.getOrNull()
-            if (shared == null || shared.grants.isEmpty()) {
-                toast("${capability.label}: this phone shares nothing with Tsukaima yet")
-                return false
+        if (!on) {
+            persist(saved.copy(enabled = next))
+            _state.update { it.copy(enabled = next, prompt = it.prompt?.takeIf { p -> p.capability in next }) }
+            // Under the lock, but not waited for: a reclaim can hold it for minutes. Until then next() refuses them anyway.
+            scope.launch { lock.withLock { waiting.removeAll { request -> handlers.none { it.capability in next && it.handles(request.operation) } } } }
+            try {
+                register(next)
+            } catch (c: CancellationException) {
+                throw c
+            } catch (e: Exception) {
+                // Off anyway: a failure only leaves the plugin asking a phone that says no.
             }
+            return false
+        }
+        val shared = runCatching { handler(capability)?.shared() }.getOrNull()
+        if (shared == null || shared.grants.isEmpty()) {
+            toast("${capability.label}: this phone shares nothing with Tsukaima yet")
+            return false
         }
         try {
             register(next)
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
-            if (on) {
-                toast(if (e.message.orEmpty().contains("404")) "This Hermes has no Hermes Mobile plugin" else "Couldn’t turn on phone access: ${e.message ?: "server error"}")
-                return false
-            }
-            // Off anyway: a failure only leaves the plugin asking a phone that says no.
+            toast(if (e.message.orEmpty().contains("404")) "This Hermes has no Hermes Mobile plugin" else "Couldn’t turn on phone access: ${e.message ?: "server error"}")
+            return false
         }
         persist(saved.copy(enabled = next))
-        _state.update { it.copy(enabled = next, prompt = it.prompt?.takeIf { p -> p.capability in next }) }
-        // Under the lock, but not waited for: a reclaim can hold it for minutes. Until then next() refuses them anyway.
-        if (!on) scope.launch { lock.withLock { waiting.removeAll { request -> handlers.none { it.capability in next && it.handles(request.operation) } } } }
-        return on
+        _state.update { it.copy(enabled = next) }
+        return true
     }
 
     /** Registers again with what the phone shares now (the user may have changed a permission). */
