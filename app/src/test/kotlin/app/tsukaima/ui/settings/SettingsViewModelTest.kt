@@ -625,6 +625,30 @@ class SettingsViewModelTest {
         assertEquals("Can't reach Hermes at http://$url", vm.state.value.signInError)
     }
 
+    /** The server answered with a reason (rate limit, no password provider, Host guard): that is what the form shows. */
+    @Test
+    fun anHttpRefusalShowsTheServersReasonNotCantReach() = runBlocking<Unit> {
+        routes["/auth/password-login"] = {
+            MockResponse.Builder().code(429).body("""{"detail":"Too many login attempts. Try again shortly."}""").build()
+        }
+        routes["/api/health"] = { MockResponse.Builder().code(400).body("""{"detail":"Invalid Host header"}""").build() }
+        val vm = vm()
+        vm.setServerUrl(hostPort()); vm.setUsername("alice"); vm.setPassword("pw")
+
+        assertTrue(vm.signIn().isFailure)
+        assertEquals("Sign-in refused: Too many login attempts. Try again shortly.", vm.state.value.signInError)
+
+        routes["/auth/password-login"] = { MockResponse.Builder().code(404).body("""{"detail":"Unknown provider"}""").build() }
+        assertTrue(vm.signIn().isFailure)
+        assertEquals("Sign-in refused: Unknown provider", vm.state.value.signInError)
+
+        vm.testConnection()
+        assertEquals(
+            "Hermes at http://${hostPort()} answered: Invalid Host header",
+            vm.await { it.testResult != null && !it.testing }.testResult,
+        )
+    }
+
     @Test
     fun simulateOfflineFeedsConnectionManager() = runBlocking<Unit> {
         val vm = vm()

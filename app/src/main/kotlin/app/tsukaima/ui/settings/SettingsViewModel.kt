@@ -30,6 +30,7 @@ import kotlinx.serialization.json.contentOrNull
 import app.tsukaima.domain.assist.AssistModel
 import app.tsukaima.data.ConnectionManager
 import app.tsukaima.data.HermesRepository
+import app.tsukaima.data.api.ApiException
 import app.tsukaima.data.api.AuthException
 import app.tsukaima.data.api.CleartextGuard
 import app.tsukaima.data.api.ModelOptionsDto
@@ -37,6 +38,7 @@ import app.tsukaima.data.api.PairingDto
 import app.tsukaima.data.api.ProfileDto
 import app.tsukaima.data.api.SkillDto
 import app.tsukaima.data.api.ToolsetDto
+import app.tsukaima.data.api.userMessage
 import app.tsukaima.data.prefs.CredentialStore
 import app.tsukaima.data.prefs.NotificationPrefs
 import app.tsukaima.data.prefs.ServerUrl
@@ -262,7 +264,10 @@ class SettingsViewModel(
     fun setUsername(v: String) = _state.update { it.copy(username = v, signInError = null) }
     fun setPassword(v: String) = _state.update { it.copy(password = v, signInError = null) }
 
-    /** Health check against the stored server; the result is "Hermes <version>" or the error text. */
+    /**
+     * Health check against the form's server; the result is "Hermes <version>" or the error text. An HTTP refusal
+     * (e.g. the Host guard's 400) shows the server's reason; only a failure with no reply is "Can't reach".
+     */
     fun testConnection() {
         if (_state.value.testing) return
         _state.update { it.copy(testing = true, testResult = null) }
@@ -276,7 +281,7 @@ class SettingsViewModel(
             } else {
                 repo.health(target).fold(
                     onSuccess = { h -> if (h.version.isNullOrBlank()) "Hermes reachable" else "Hermes ${h.version}" },
-                    onFailure = { "Can't reach Hermes at $target" },
+                    onFailure = { e -> refusalText(e)?.let { "Hermes at $target answered: $it" } ?: "Can't reach Hermes at $target" },
                 )
             }
             _state.update { it.copy(testing = false, testResult = text) }
@@ -328,8 +333,15 @@ class SettingsViewModel(
         e is AuthException -> e.message ?: "Authentication failed"
         e is IllegalArgumentException -> "Enter a valid server URL"
         e.message == CleartextGuard.MESSAGE -> CleartextGuard.MESSAGE
-        else -> "Can't reach Hermes at ${ServerUrl.normalize(url) ?: url}"
+        else -> refusalText(e)?.let { "Sign-in refused: $it" } ?: "Can't reach Hermes at ${ServerUrl.normalize(url) ?: url}"
     }
+
+    /**
+     * The server's reason when [e] is an HTTP refusal (a 4xx/5xx [ApiException]: 429 rate limit, 404 no password
+     * provider, 400 Host guard, 503), else null: the server answered, so "Can't reach" would send the user
+     * checking the tunnel instead.
+     */
+    private fun refusalText(e: Throwable): String? = (e as? ApiException)?.takeIf { it.code in 400..599 }?.userMessage()
 
     fun askSignOut(show: Boolean) = _state.update { it.copy(confirmSignOut = show) }
 

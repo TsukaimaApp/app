@@ -204,6 +204,14 @@ class HermesApiTest {
         assertEquals("/api/cron/jobs?profile=ops", server.takeRequest(1, TimeUnit.SECONDS)!!.target)
     }
 
+    /** Hermes 1.0 lists every profile's cron jobs when `?profile` is missing (its default is `all`). */
+    @Test
+    fun cronJobsNameTheDefaultProfileToo() = runBlocking {
+        json("[]")
+        api().cronJobs()
+        assertEquals("/api/cron/jobs?profile=default", server.takeRequest(1, TimeUnit.SECONDS)!!.target)
+    }
+
     @Test
     fun profileQueryAppendedWithAmpersandWhenQueryExists() = runBlocking {
         settings = Settings(profile = "ops")
@@ -214,9 +222,9 @@ class HermesApiTest {
 
     @Test
     fun profileQueryOmittedForDefaultAndForAuthEndpoints() = runBlocking {
-        json("[]")
-        api().cronJobs()
-        assertEquals("/api/cron/jobs", server.takeRequest(1, TimeUnit.SECONDS)!!.target)
+        json("""{"sessions":[]}""")
+        api().sessions(limit = 5)
+        assertEquals("/api/sessions?limit=5", server.takeRequest(1, TimeUnit.SECONDS)!!.target)
 
         settings = Settings(profile = "ops")
         json("""{"ok":true,"version":"1","auth_required":true}""")
@@ -248,7 +256,7 @@ class HermesApiTest {
         assertEquals("PATCH", rename.method)
         assertEquals("/api/sessions/s%201", rename.target)
         assertEquals("""{"title":"New"}""", rename.body!!.utf8())
-        assertEquals("""{"archived":true}""", edit().body!!.utf8())
+        assertEquals("""{"archived":true,"pinned":false}""", edit().body!!.utf8())
         val delete = edit()
         assertEquals("DELETE", delete.method)
         assertEquals("/api/sessions/s%201", delete.target)
@@ -276,6 +284,37 @@ class HermesApiTest {
         val delete = server.takeRequest(1, TimeUnit.SECONDS)!!
         assertEquals("DELETE", delete.method)
         assertTrue(delete.target, Regex("""/api/sessions/s1\?request_id=[0-9a-f-]{36}&expected_revision=5&expected_generation=2""").matches(delete.target))
+    }
+
+    /** As the desktop does: the server keeps a pin on archive, and other clients list pinned rows even when archived. */
+    @Test
+    fun archivingAlsoUnpinsButRestoringLeavesThePinAlone() = runBlocking {
+        val api = api()
+        repeat(4) { json("""{"ok":true}""") }
+        api.archiveSession("s1", true)
+        api.archiveSession("s1", false)
+        val bodies = List(4) { server.takeRequest(1, TimeUnit.SECONDS)!! }.filter { it.method == "PATCH" }.map { it.body!!.utf8() }
+        assertEquals(listOf("""{"archived":true,"pinned":false}""", """{"archived":false}"""), bodies)
+    }
+
+    /**
+     * Another client deleted the row, or an earlier delete committed and its reply was lost: the row read answers
+     * 404, and the delete is done. Sent bare instead, it would get 409 `client_upgrade_required`.
+     */
+    @Test
+    fun deletingARowTheServerNoLongerHasSucceedsWithoutSending() = runBlocking {
+        val api = api()
+        json("""{"detail":"Session not found"}""", code = 404)
+        api.deleteSession("s1")
+        assertEquals("GET /api/sessions/s1", server.takeRequest(1, TimeUnit.SECONDS)!!.let { "${it.method} ${it.target}" })
+        assertEquals(1, server.requestCount)
+
+        // Other edits still go out and report the server's own answer.
+        json("""{"detail":"Session not found"}""", code = 404)
+        json("""{"detail":"not_found"}""", code = 404)
+        val e = assertThrows(ApiException::class.java) { runBlocking { api.renameSession("s1", "New") } }
+        assertEquals(404, e.code)
+        assertEquals(3, server.requestCount)
     }
 
     @Test
@@ -404,7 +443,7 @@ class HermesApiTest {
         assertEquals("/api/sessions/s1?profile=ops", rename.target)
         assertEquals("""{"title":"New","profile":"ops"}""", rename.body!!.utf8())
         server.takeRequest(1, TimeUnit.SECONDS)
-        assertEquals("""{"archived":true,"profile":"ops"}""", server.takeRequest(1, TimeUnit.SECONDS)!!.body!!.utf8())
+        assertEquals("""{"archived":true,"pinned":false,"profile":"ops"}""", server.takeRequest(1, TimeUnit.SECONDS)!!.body!!.utf8())
         assertEquals(
             """{"platform":"telegram","request_id":"r1","profile":"ops"}""",
             server.takeRequest(1, TimeUnit.SECONDS)!!.body!!.utf8(),
@@ -433,6 +472,7 @@ class HermesApiTest {
         server.enqueue(MockResponse.Builder().code(503).body("""{"detail":"down"}""").build())
         val e = assertThrows(ApiException::class.java) { runBlocking { api.cronJobs() } }
         assertEquals(503, e.code)
+        assertEquals("the server's reason rides along", "down", e.detail)
         // Not latched: the next 401 re-logs in again, and this time succeeds.
         server.enqueue(MockResponse.Builder().code(401).build())
         server.enqueue(MockResponse.Builder().code(200).addHeader("Set-Cookie", "hermes_session_at=new; Path=/").body("{}").build())
@@ -456,6 +496,19 @@ class HermesApiTest {
         val e = assertThrows(ApiException::class.java) { runBlocking { api.cronJobs() } }
         assertEquals(429, e.code)
         assertEquals(2, server.requestCount)
+    }
+
+    @Test
+    fun loginRefusalsCarryTheServersReason() {
+        json("""{"detail":"Too many login attempts. Try again shortly."}""", code = 429)
+        val limited = assertThrows(ApiException::class.java) { api().loginBlocking("u", "p") }
+        assertEquals(429, limited.code)
+        assertEquals("Too many login attempts. Try again shortly.", limited.userMessage())
+        json("""{"detail":"Unknown provider"}""", code = 404)
+        assertEquals("Unknown provider", assertThrows(ApiException::class.java) { api().loginBlocking("u", "p") }.userMessage())
+        // No detail in the body: the fixed text still says what happened.
+        server.enqueue(MockResponse.Builder().code(503).body("busy").build())
+        assertEquals("Login unavailable on server (503)", assertThrows(ApiException::class.java) { api().loginBlocking("u", "p") }.userMessage())
     }
 
     private fun authedApi(): HermesApi {

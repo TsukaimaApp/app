@@ -97,9 +97,10 @@ class HermesApi(
         client.newCall(request).execute().use { response ->
             when (response.code) {
                 401 -> throw AuthException("Invalid username or password (401)")
-                // Transient: not a credentials verdict, so no re-login latch and no sign-in prompt.
-                429 -> throw ApiException(429, "Login rate limited by server (429)")
-                503 -> throw ApiException(503, "Login unavailable on server (503)")
+                // Transient: not a credentials verdict, so no re-login latch and no sign-in prompt. The server's
+                // `detail` ("Too many login attempts…", "Provider unreachable: …") rides along for the sign-in form.
+                429 -> throw ApiException(429, "Login rate limited by server (429)", ApiException.fromResponse(429, response.body.string()).detail)
+                503 -> throw ApiException(503, "Login unavailable on server (503)", ApiException.fromResponse(503, response.body.string()).detail)
             }
             if (!response.isSuccessful) throw ApiException.fromResponse(response.code, response.body.string())
             val cookies = response.headers("Set-Cookie")
@@ -169,12 +170,21 @@ class HermesApi(
 
     suspend fun renameSession(id: String, title: String) = editSession(id) { put("title", title) }
 
-    suspend fun archiveSession(id: String, archived: Boolean) = editSession(id) { put("archived", archived) }
+    /**
+     * Archives or restores a session. Archiving also unpins it (`pinned: false` in the same PATCH), as the desktop
+     * does: the server keeps the pin otherwise, and its lists back-fill pinned rows even when archived, so other
+     * clients would go on showing the archived chat under Pinned.
+     */
+    suspend fun archiveSession(id: String, archived: Boolean) = editSession(id) {
+        put("archived", archived)
+        if (archived) put("pinned", false)
+    }
 
     /** Pins or unpins a session (`pinned`: kept at the top of every client's list, exempt from auto-archive). */
     suspend fun pinSession(id: String, pinned: Boolean) = editSession(id) { put("pinned", pinned) }
 
-    suspend fun deleteSession(id: String) = fenced(id, generation = true) { identity ->
+    /** `DELETE /api/sessions/{id}`, fenced; a row the server no longer has is already deleted ([fenced] `goneIsDone`). */
+    suspend fun deleteSession(id: String) = fenced(id, generation = true, goneIsDone = true) { identity ->
         call(newRequest("DELETE", "api/sessions", null, true, true, identity.map { it.first to it.second.content }.toTypedArray(), arrayOf(id))) { }
     }
 
@@ -192,13 +202,22 @@ class HermesApi(
      * server answers 409 `client_upgrade_required`. A `revision_conflict` (another client edited the row in between)
      * is retried once with the new revision. An older server's row has no revision; the edit is then sent bare, as
      * that server expects. [generation]: a delete must also name the row's `runtime_generation`
-     * (`expected_generation`), or the server answers 400 `invalid_params`.
+     * (`expected_generation`), or the server answers 400 `invalid_params`. [goneIsDone]: a 404 on the row read ends
+     * the call as a success without sending (a delete of a row another client already deleted, or a retry after a
+     * delete whose reply was lost); sent bare, that edit would get the 409 `client_upgrade_required` instead of the
+     * server's idempotent `already_absent`.
      */
-    private suspend fun fenced(id: String, generation: Boolean = false, send: suspend (identity: List<Pair<String, JsonPrimitive>>) -> Unit) {
+    private suspend fun fenced(
+        id: String,
+        generation: Boolean = false,
+        goneIsDone: Boolean = false,
+        send: suspend (identity: List<Pair<String, JsonPrimitive>>) -> Unit,
+    ) {
         repeat(2) { attempt ->
             val row = try {
                 call(newRequest("GET", "api/sessions", null, true, true, emptyArray(), arrayOf(id))) { HermesJson.parseToJsonElement(it) as? JsonObject }
             } catch (e: ApiException) {
+                if (goneIsDone && e.code == 404) return
                 null // the edit itself reports what is wrong (not found, forbidden)
             }
             val revision = (row?.get("runtime_revision") as? JsonPrimitive)?.intOrNull
@@ -273,7 +292,12 @@ class HermesApi(
 
     // ---- cron ----------------------------------------------------------------------------
 
-    suspend fun cronJobs(): List<CronJobDto> = get("api/cron/jobs", ListSerializer(CronJobDto.serializer()))
+    /**
+     * `GET /api/cron/jobs?profile=<active>`, "default" included: without the key the server lists every profile's
+     * jobs (its default is `all`), unlabelled, so the default profile would show other profiles' jobs.
+     */
+    suspend fun cronJobs(): List<CronJobDto> =
+        get("api/cron/jobs", ListSerializer(CronJobDto.serializer()), "profile" to settings().profile, managed = false)
 
     suspend fun createCronJob(name: String, schedule: String, prompt: String, deliver: String): CronJobDto =
         send(
