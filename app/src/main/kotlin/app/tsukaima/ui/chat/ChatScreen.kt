@@ -34,6 +34,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -48,6 +49,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -60,6 +62,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -72,6 +75,7 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -129,9 +133,12 @@ import app.tsukaima.ui.components.ConfirmDialog
 import app.tsukaima.ui.components.IconName
 import app.tsukaima.ui.components.MenuItem
 import app.tsukaima.ui.components.MenuSheet
+import app.tsukaima.ui.components.SecondaryButton
 import app.tsukaima.ui.components.TsukaimaTextField
+import app.tsukaima.ui.theme.Dimens
 import app.tsukaima.ui.theme.Motion
 import app.tsukaima.ui.theme.TsukaimaTheme
+import app.tsukaima.ui.theme.TsukaimaType
 import app.tsukaima.ui.theme.tsukaima
 
 /** User actions of the chat screen; [ChatScreen] binds them to the [ChatViewModel]. */
@@ -223,6 +230,9 @@ class ChatActions(
 
     /** Overflow "Steer now": the typed text goes into the running turn. */
     val onSteer: () -> Unit = {},
+
+    /** Retry on a chat that failed to open ([ChatUiState.openError]). */
+    val onRetryOpen: () -> Unit = {},
 )
 
 /**
@@ -276,10 +286,11 @@ fun ChatScreen(
         }
     }
     // The attach sheet's captures. A photo is taken by the camera app into a file of ours; a clip is recorded here.
-    var photo by remember { mutableStateOf<File?>(null) }
+    // Its path is saveable: the activity may be recreated (a rotation in the camera app) before the result comes back.
+    var photoPath by rememberSaveable { mutableStateOf<String?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
-        val file = photo
-        photo = null
+        val file = photoPath?.let(::File)
+        photoPath = null
         if (saved && file != null && file.length() > 0) vm.attach(listOf(FilePickedFile(file, "image/jpeg"))) else file?.delete()
     }
     val recorder = remember { AudioClipRecorder(context.applicationContext) }
@@ -339,7 +350,8 @@ fun ChatScreen(
         onDrawer = onMenu,
         onStatus = onStatus,
         aboveComposer = { if (phonePrompt != null && devices != null) PhoneAccessCard(phonePrompt, devices::answer) },
-        actions = ChatActions(
+        // Built once per view model: a new instance on every state emission would recompose every transcript row.
+        actions = remember(vm) { ChatActions(
             onInput = vm::setInput,
             onSend = vm::send,
             onAttach = { picker.launch(arrayOf("*/*")) },
@@ -404,10 +416,10 @@ fun ChatScreen(
             onCamera = {
                 try {
                     val file = Captures.newFile(context, "photo", "jpg")
-                    photo = file
+                    photoPath = file.absolutePath
                     camera.launch(Captures.uri(context, file))
                 } catch (_: Exception) { // no camera app, or the provider refused the path
-                    photo = null
+                    photoPath = null
                     vm.captureFailed("No camera app to take a photo with")
                 }
             },
@@ -459,7 +471,8 @@ fun ChatScreen(
             onSubagentClose = vm::closeSubagent,
             onSubagentStop = vm::stopSubagent,
             onSubagentSteer = vm::steerSubagent,
-        ),
+            onRetryOpen = vm::open,
+        ) },
     )
 }
 
@@ -478,7 +491,7 @@ fun ChatContent(
     /** Shown right above the composer: the phone access card while Hermes waits for one. */
     aboveComposer: @Composable () -> Unit = {},
 ) {
-    val search = remember { ChatSearchState() }
+    val search = rememberSaveable(saver = ChatSearchState.Saver) { ChatSearchState() }
     val overflow = overflowItems(state, actions, onSearch = { search.open = true })
     val voiceOpen = state.voice != null
     val composerFocus = remember { FocusRequester() }
@@ -604,6 +617,8 @@ private fun ChatColumn(
             when {
                 // A saved copy is shown at once; the skeleton is for a chat with nothing to show yet.
                 state.loading && state.chat.items.isEmpty() -> ChatSkeleton(Modifier.padding(top = 10.dp), caption = state.chat.resumeProgress)
+                // Nothing retries an open that failed while the socket stays up: the user can, from here.
+                !state.loading && state.openError != null && state.chat.items.isEmpty() -> OpenFailed(state.openError, actions.onRetryOpen)
                 state.empty -> EmptyChat(state.workspace?.let { ChatSync.displayPath(it, state.workspaces?.home) }, { actions.onMenu(ChatMenu.Workspace) })
                 else -> Transcript(state, actions, listState, searchQuery = search.query.takeIf { search.open }, searchAt = found.getOrNull(search.index.coerceIn(0, maxOf(found.lastIndex, 0))))
             }
@@ -749,6 +764,21 @@ private fun Transcript(
     }
 }
 
+/** A chat with nothing to show that failed to open: why ([ChatUiState.openError]), and Retry ([ChatActions.onRetryOpen]). */
+@Composable
+private fun OpenFailed(message: String, onRetry: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(start = Dimens.gutter, end = Dimens.gutter, top = 40.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Text(message, style = TsukaimaType.caption, color = MaterialTheme.tsukaima.ink2, textAlign = TextAlign.Center)
+        SecondaryButton("Retry", onClick = onRetry)
+    }
+}
+
 /**
  * One transcript row with the chat's own components and callbacks; shared by the chat and the voice screen. With
  * [revealed] (voice mode, [VoiceState.revealed]) a reply shows only what was spoken so far ([voiceText]). [onUnfold]
@@ -771,6 +801,8 @@ internal fun TranscriptItem(item: ChatItem, state: ChatUiState, actions: ChatAct
             // Voice mode reveals the reply as it is spoken, without its reasoning (the transcript is the spoken conversation).
             val text = if (revealed == null) item.text else voiceText(item, revealed)
             val streaming = item.streaming || text.length < item.text.length
+            // Read here, not in the toggle: a lambda holding `state` would be new on every emission, and the row never skip.
+            val open = ChatReducer.reasoningOpen(state.chat, item)
             AssistantMessage(
                 text,
                 streaming,
@@ -778,10 +810,10 @@ internal fun TranscriptItem(item: ChatItem, state: ChatUiState, actions: ChatAct
                 media = media,
                 onLongPress = { actions.onMessageMenu(item.id) }.takeIf { !streaming },
                 // A match that is only in the reasoning has to be readable: the search's row shows all of it.
-                reasoningOpen = ChatReducer.reasoningOpen(state.chat, item) ||
+                reasoningOpen = open ||
                     LocalChatSearch.current?.let { it.current && ChatSearch.onlyInReasoning(item, it.query) } == true,
                 onToggleReasoning = {
-                    if (!ChatReducer.reasoningOpen(state.chat, item)) onUnfold()
+                    if (!open) onUnfold()
                     actions.onToggleReasoning(item.id)
                 },
                 model = item.model,
@@ -939,15 +971,19 @@ internal fun messageItems(state: ChatUiState, actions: ChatActions): List<MenuIt
 @Composable
 private fun ChatSheets(state: ChatUiState, actions: ChatActions, overflow: List<MenuItem>) {
     val dismiss = { actions.onMenu(null) }
-    PickerSheet(state.menu == ChatMenu.Model, dismiss, "Model", modelNodes(state, actions))
-    MenuSheet(state.menu == ChatMenu.Workspace, dismiss, workspaceItems(state, actions))
+    // A sheet's items are built only while it is the open one: this runs on every emission (each streamed delta).
+    PickerSheet(state.menu == ChatMenu.Model, dismiss, "Model", if (state.menu == ChatMenu.Model) modelNodes(state, actions) else emptyList())
+    MenuSheet(state.menu == ChatMenu.Workspace, dismiss, if (state.menu == ChatMenu.Workspace) workspaceItems(state, actions) else emptyList())
     MenuSheet(state.menu == ChatMenu.Overflow && overflow.isNotEmpty(), dismiss, overflow)
-    MenuSheet(state.menu == ChatMenu.Reasoning, dismiss, reasoningItems(state, actions))
-    MenuSheet(state.menu == ChatMenu.Attach, dismiss, attachItems(state, actions))
-    val sendMenu = sendItems(state, actions)
+    MenuSheet(state.menu == ChatMenu.Reasoning, dismiss, if (state.menu == ChatMenu.Reasoning) reasoningItems(state, actions) else emptyList())
+    MenuSheet(state.menu == ChatMenu.Attach, dismiss, if (state.menu == ChatMenu.Attach) attachItems(state, actions) else emptyList())
+    val sendMenu = if (state.menu == ChatMenu.Send) sendItems(state, actions) else emptyList()
     MenuSheet(state.menu == ChatMenu.Send && sendMenu.isNotEmpty(), dismiss, sendMenu)
-    MenuSheet(state.menu == ChatMenu.VoiceLanguage, dismiss, voiceLanguageItems(state.voiceLanguages, state.voiceLanguage, actions.onVoiceLanguage))
-    val messageMenu = messageItems(state, actions)
+    MenuSheet(
+        state.menu == ChatMenu.VoiceLanguage, dismiss,
+        if (state.menu == ChatMenu.VoiceLanguage) voiceLanguageItems(state.voiceLanguages, state.voiceLanguage, actions.onVoiceLanguage) else emptyList(),
+    )
+    val messageMenu = if (state.messageMenu != null) messageItems(state, actions) else emptyList()
     MenuSheet(messageMenu.isNotEmpty(), { actions.onMessageMenu(null) }, messageMenu)
     state.chat.items.firstOrNull { it.id == state.selecting }?.let { SelectTextView(it, onClose = { actions.onSelectText(null) }) }
     if (state.processSheet) ProcessSheet(state.processes, canAct = !state.offline, onDismiss = actions.onProcessesClose, onStop = actions.onProcessStop)
@@ -1114,6 +1150,14 @@ class ChatSearchState {
         open = false
         query = ""
         index = 0
+    }
+
+    companion object {
+        /** Keeps the bar, its query and its match across a rotation or fold/unfold, like the rest of the screen. */
+        val Saver = listSaver<ChatSearchState, Any>(
+            save = { listOf(it.open, it.query, it.index) },
+            restore = { ChatSearchState().apply { open = it[0] as Boolean; query = it[1] as String; index = it[2] as Int } },
+        )
     }
 }
 

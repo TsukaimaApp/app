@@ -325,6 +325,7 @@ class ChatViewModel(
     fun open() {
         if (opened || opening) return
         opening = true
+        _state.update { it.copy(openError = null) }
         launch {
             var notConnected = false
             try {
@@ -352,6 +353,7 @@ class ChatViewModel(
             } catch (e: Exception) {
                 val message = "Couldn’t open the chat: ${e.message ?: "gateway error"}"
                 backend.toast(message)
+                _state.update { it.copy(openError = message) } // nothing retries while the socket stays up: the chat offers Retry
                 // Voice stops waiting for the history and shows why (a later Connected may still retry the open).
                 if (history.value == ChatHistory.Loading) history.value = ChatHistory.Failed(message)
             } finally {

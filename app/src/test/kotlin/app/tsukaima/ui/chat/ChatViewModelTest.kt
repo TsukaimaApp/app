@@ -3456,6 +3456,27 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun aChatThatFailedToOpenKeepsWhyUntilARetryOnTheSameConnectionSucceeds() = runTest(dispatcher) {
+        val b = backend().apply {
+            transport.on("session.resume", obj(resumeJson))
+            transport.crashing += "session.resume"
+        }
+        val vm = vm(b, stored)
+        advanceUntilIdle()
+        assertEquals("Couldn’t open the chat: boom", vm.state.value.openError)
+        assertFalse(vm.state.value.loading)
+        assertTrue(vm.state.value.chat.items.isEmpty())
+
+        // The socket stays up, so nothing retries by itself: the chat's Retry calls open() again.
+        b.transport.crashing -= "session.resume"
+        vm.open()
+        advanceUntilIdle()
+        val s = vm.state.value
+        assertNull(s.openError)
+        assertEquals(2, s.chat.items.size)
+    }
+
+    @Test
     fun clearingTheViewModelClosesVoice() = runTest(dispatcher) {
         val b = backend()
         val store = ViewModelStore()

@@ -56,6 +56,11 @@ data class ProcessRow(
 data class ChatUiState(
     val chat: ChatState = ChatState(),
     val loading: Boolean = false,
+    /**
+     * Why the last open of the session failed (not for a socket that was not connected: that retries on Connected
+     * by itself); cleared when the next attempt starts. With nothing on screen the chat shows it with a Retry.
+     */
+    val openError: String? = null,
     val input: String = "",
     val models: ModelOptionsDto? = null,
     val workspaces: WorkspacesDto? = null,
