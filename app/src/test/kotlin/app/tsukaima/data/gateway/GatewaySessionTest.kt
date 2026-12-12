@@ -29,6 +29,9 @@ class GatewaySessionTest {
             return true
         }
         override fun respondError(id: String, code: Int, message: String): Boolean = true
+
+        /** True: the connection speaks Hermes 1.0's wire. */
+        override var stopKeepsQueue = false
     }
 
     private fun obj(s: String) = HermesJson.parseToJsonElement(s).jsonObject
@@ -156,6 +159,17 @@ class GatewaySessionTest {
         val params = t.calls.single().second
         assertEquals(setOf("session_id", "text", "queued"), params.keys)
         assertEquals(JsonPrimitive(true), params["queued"])
+    }
+
+    @Test
+    fun submitCarriesTheSubmissionIdOnlyOnHermesOneZero() = runBlocking {
+        val t = FakeTransport(obj("""{"status":"streaming"}"""))
+        GatewaySession(t).submit("s1", "hi", submissionId = "sub-1")
+        assertEquals("Hermes 0.23 refuses keys it does not know", setOf("session_id", "text"), t.calls.single().second.keys)
+
+        t.stopKeepsQueue = true
+        GatewaySession(t).submit("s1", "hi", submissionId = "sub-1")
+        assertEquals("sub-1", t.calls.last().second["submission_id"]!!.jsonPrimitive.content)
     }
 
     @Test

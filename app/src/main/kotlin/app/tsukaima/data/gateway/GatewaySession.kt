@@ -62,6 +62,11 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
      * (`confirm_empty_truncate`, editing the first message): the user asked for exactly that rewind. [queued]: sent
      * while a turn runs, the server holds it until that turn ends (result `status` `queued`) instead of applying its
      * `display.busy_input_mode` (by default a redirect of the live turn).
+     *
+     * [submissionId]: the message's own identity, the same on every Retry of it. Hermes 1.0's gateway admits a
+     * submission once per id and answers a repeat with the first admission, so a send whose reply was lost in a drop
+     * does not run twice when it is retried. Sent only on that wire ([stopKeepsQueue] names it): Hermes 0.23 refuses
+     * a `prompt.submit` with keys it does not know. Without one [CanonicalWire] mints a fresh id per call.
      */
     suspend fun submit(
         sessionId: String,
@@ -72,10 +77,12 @@ class GatewaySession(private val transport: RpcTransport, private val profile: (
         queued: Boolean = false,
         surface: String? = null,
         voiceContext: String? = null,
+        submissionId: String? = null,
     ): SubmitResult {
         val result = rpc("prompt.submit", buildJsonObject {
             put("session_id", sessionId)
             put("text", text)
+            if (submissionId != null && transport.stopKeepsQueue) put("submission_id", submissionId)
             if (voice) put("voice_turn", true)
             if (interrupted) put("interrupted", true)
             if (queued) put("queued", true)

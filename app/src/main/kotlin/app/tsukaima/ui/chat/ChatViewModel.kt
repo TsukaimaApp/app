@@ -44,6 +44,7 @@ import app.tsukaima.data.gateway.ApprovalChoice
 import app.tsukaima.data.gateway.ConnectionState
 import app.tsukaima.data.gateway.GatewayClosedException
 import app.tsukaima.data.gateway.GatewaySession
+import app.tsukaima.data.gateway.RpcException
 import app.tsukaima.data.gatewayStatus
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
@@ -129,6 +130,12 @@ class ChatViewModel(
          * chat the assistant model was set on, is sent without the mark.
          */
         val ownModel: Boolean = false,
+        /**
+         * The message's identity on Hermes 1.0 ([GatewaySession.submit]): a Retry after a drop that lost the reply
+         * sends the same one, so a submission the server already took is answered with it instead of running twice.
+         * A send the server refused, or purged from its queue, is retried under a new one ([retrySend]).
+         */
+        val submissionId: String = newSubmissionId(),
     )
 
     private val failedSends = mutableMapOf<String, FailedSend>()
@@ -601,6 +608,9 @@ class ChatViewModel(
     private var screenSource: (() -> PickedFile?)? = null
     private var screenPart: PickedFile? = null
 
+    /** The circled part not yet sent: waiting for the turn it stopped to end, or for the chat's live session. */
+    private var screenPartJob: Job? = null
+
     /**
      * The assistant sheet: where the whole screen comes from when the user speaks without circling. [source] is asked
      * only when a spoken turn is actually sent ([sendText] with `voice`, or a live delegation), so a word the
@@ -616,8 +626,13 @@ class ChatViewModel(
      * turn, [SCREEN_PART_PROMPT] with the picture; the answer being spoken stops, and [interruptRunning] (a corrected
      * frame) first stops the turn still answering the earlier part. Live voice: the app puts the same
      * question to Hermes itself and the voice speaks the answer ([LiveVoiceController.ask]).
+     *
+     * A part circled before the chat has its live session (the sheet shows the screen at once, the session follows)
+     * waits for it. One part waits at a time ([screenPartJob]): a newer frame replaces it, so a frame the user
+     * corrected is never answered.
      */
     fun sendScreenPart(image: PickedFile, interruptRunning: Boolean) {
+        screenPartJob?.cancel()
         if (voice.liveOpen) {
             // The app asks Hermes itself ([sendLive] takes the picture): the voice model cannot read it and may not
             // hand over. Before the session is up the picture waits for the voice's first request instead.
@@ -628,15 +643,17 @@ class ChatViewModel(
         // An answer still being read aloud is about something else now.
         if (_state.value.voice?.phase == VoicePhase.Speaking) voice.tapIndicator()
         val live = chat.liveSessionId
-            ?: return _state.update { it.copy(assistNote = "Still connecting to Hermes") }
-        if (interruptRunning && _state.value.status.turnLive) {
-            interrupt()
-            launch {
-                withTimeoutOrNull(SCREEN_INTERRUPT_MS) { _state.first { !it.status.turnLive } }
-                startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
-            }
-        } else {
-            startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
+        val stop = interruptRunning && _state.value.status.turnLive
+        if (live != null && !stop) {
+            return startTurn(live, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
+        }
+        if (live == null) _state.update { it.copy(assistNote = "Still connecting to Hermes") }
+        if (stop && !chat.stopRequested) interrupt() // an earlier correction may have stopped it already
+        screenPartJob = launch {
+            val bound = live ?: liveSession() ?: return@launch
+            if (live == null) _state.update { if (it.assistNote == "Still connecting to Hermes") it.copy(assistNote = null) else it }
+            if (stop) withTimeoutOrNull(SCREEN_INTERRUPT_MS) { _state.first { !it.status.turnLive } }
+            startTurn(bound, SCREEN_PART_PROMPT, emptyList(), fromComposer = false, voice = true, screen = image)
         }
     }
 
@@ -724,7 +741,7 @@ class ChatViewModel(
         try {
             val accepted = session.submit(
                 live, request.prompt ?: Attachments.promptText(text, sent), request.voice && !request.ownModel, request.interrupted, queued = queued,
-                surface = request.surface, voiceContext = request.voiceContext,
+                surface = request.surface, voiceContext = request.voiceContext, submissionId = request.submissionId,
             )
             attachments.sent(sent)
             if (queued && accepted.status == QUEUED) queuedSends[localId] = request
@@ -732,7 +749,8 @@ class ChatViewModel(
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
-            failedSends[localId] = request
+            // A refusal ran nothing; a drop or a timeout may have reached Hermes, so Retry keeps the identity.
+            failedSends[localId] = if (e is RpcException) request.copy(submissionId = newSubmissionId()) else request
             // A queued send that failed leaves the live turn running.
             setChat { c -> c.copy(items = c.items.markFailed(localId, true), status = if (queued) c.status else unlessOffline(c.status, AgentStatus.Idle)) }
             backend.toast("Message not sent: ${e.message ?: "gateway error"}")
@@ -759,14 +777,15 @@ class ChatViewModel(
             dismissFailed(localId)
             return backend.toast("Attach the images again, then send")
         }
-        failedSends.remove(localId)
+        // A queued send the turn end purged was taken and dropped: under its old identity Hermes 1.0 would not run it.
+        val request = if (failedSends.remove(localId) != null) failed else failed.copy(submissionId = newSubmissionId())
         queuedSends.remove(localId)
         val queued = mustQueue(failed.voice, failed.surface)
         setChat { c ->
             val items = c.items.markFailed(localId, false, queued)
             c.copy(items = items, status = if (queued) c.status else AgentStatus.Thinking(flair()))
         }
-        launch { submit(live, localId, failed.text, failed.attachments, failed, queued) }
+        launch { submit(live, localId, failed.text, failed.attachments, request, queued) }
     }
 
     /** The reasoning header of message [id] was tapped. */
@@ -1475,6 +1494,9 @@ class ChatViewModel(
         }
 
     private companion object {
+        /** A `submission_id` for a new message ([FailedSend.submissionId]), in the gateway's own form. */
+        fun newSubmissionId(): String = java.util.UUID.randomUUID().toString().replace("-", "")
+
         /** What goes with a circled part of the screen. */
         const val SCREEN_PART_PROMPT = "Look at this part of my screen."
 

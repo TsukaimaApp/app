@@ -131,6 +131,9 @@ class ChatViewModelTest {
         /** What [respond] reports: false = not enqueued on a live socket. */
         var respondOk = true
 
+        /** True: the connection speaks Hermes 1.0's wire (see [RpcTransport.stopKeepsQueue]). */
+        override var stopKeepsQueue = false
+
         override fun respond(id: String, result: JsonObject): Boolean {
             responses += id to result
             return respondOk
@@ -2161,6 +2164,61 @@ class ChatViewModelTest {
     }
 
     @Test
+    fun aPartCircledBeforeTheSessionIsOpenIsSentOnceItOpens() = runTest(dispatcher) {
+        val gate = CompletableDeferred<Unit>()
+        val b = backend().apply {
+            cannedAttach()
+            transport.gateNext["session.create"] = gate
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+        assertNull(vm.state.value.chat.liveSessionId)
+
+        vm.sendScreenPart(png, interruptRunning = false)
+        runCurrent() // not advanceUntilIdle: virtual time would run out the 30 s wait for the session
+        assertEquals("Still connecting to Hermes", vm.state.value.assistNote)
+        assertFalse("prompt.submit" in b.transport.methods())
+
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertNull(vm.state.value.assistNote)
+        assertEquals(1, b.transport.methods().count { it == "prompt.submit" })
+        assertEquals(live, b.transport.last("prompt.submit")["session_id"]!!.jsonPrimitive.content)
+        assertEquals(listOf("screen.jpg"), vm.state.value.chat.items.filterIsInstance<ChatItem.UserMessage>().single().attachments)
+    }
+
+    @Test
+    fun aSecondCorrectionWhileTheTurnStopsReplacesTheFirstSoOnlyTheNewestFrameIsAsked() = runTest(dispatcher) {
+        val b = backend().apply {
+            cannedAttach()
+            transport.on("session.interrupt", obj("""{"status":"interrupted"}"""))
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+        vm.sendScreenPart(png, interruptRunning = false)
+        b.events.emit(ev("message.start", 1))
+        advanceUntilIdle()
+
+        val second = FakeFile("two.png", "image/png", byteArrayOf(2, 2))
+        val third = FakeFile("three.png", "image/png", byteArrayOf(3, 3, 3))
+        vm.sendScreenPart(second, interruptRunning = true)
+        runCurrent() // not advanceUntilIdle: virtual time would run out the wait for the stopped turn
+        vm.sendScreenPart(third, interruptRunning = true)
+        runCurrent()
+        b.events.emit(ev("message.complete", 2, """{"text":"","status":"interrupted"}"""))
+        advanceUntilIdle()
+
+        val calls = b.transport.methods()
+        assertEquals("one Stop for both corrections", 1, calls.count { it == "session.interrupt" })
+        assertEquals("the first frame's turn and the newest one's", 2, calls.count { it == "prompt.submit" })
+        assertEquals(2, calls.count { it == "image.attach_bytes" })
+        assertEquals(
+            java.util.Base64.getEncoder().encodeToString(third.bytes),
+            b.transport.last("image.attach_bytes")["content_base64"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
     fun theFirstTurnWaitsForTheAssistantModel() = runTest(dispatcher) {
         val gate = CompletableDeferred<Unit>()
         val b = backend().apply {
@@ -2698,6 +2756,46 @@ class ChatViewModelTest {
         vm.retrySend(failed.id) // nothing left to retry
         advanceUntilIdle()
         assertEquals(2, b.transport.methods().count { it == "prompt.submit" })
+    }
+
+    @Test
+    fun aRetryAfterADropKeepsTheMessagesSubmissionIdSoHermesOneZeroRunsItOnce() = runTest(dispatcher) {
+        val b = backend()
+        b.transport.stopKeepsQueue = true
+        val vm = vm(b)
+        advanceUntilIdle()
+        b.transport.failNext["prompt.submit"] = null // the socket dropped: Hermes may have taken it
+        vm.setInput("hello")
+        vm.send()
+        advanceUntilIdle()
+        fun submissionId() = b.transport.last("prompt.submit")["submission_id"]!!.jsonPrimitive.content
+        val first = submissionId()
+
+        vm.retrySend(vm.state.value.chat.items.single().id)
+        advanceUntilIdle()
+        assertEquals("the gateway answers a repeat with the first admission", first, submissionId())
+
+        vm.setInput("next")
+        vm.send()
+        advanceUntilIdle()
+        assertNotEquals("each message has its own", first, submissionId())
+    }
+
+    @Test
+    fun aRetryAfterARefusalIsANewSubmission() = runTest(dispatcher) {
+        val b = backend()
+        b.transport.stopKeepsQueue = true
+        val vm = vm(b)
+        advanceUntilIdle()
+        b.transport.rpcErrors["prompt.submit"] = RpcException(4000, "refused")
+        vm.setInput("hello")
+        vm.send()
+        advanceUntilIdle()
+        val refused = b.transport.last("prompt.submit")["submission_id"]!!.jsonPrimitive.content
+
+        vm.retrySend(vm.state.value.chat.items.single().id)
+        advanceUntilIdle()
+        assertNotEquals(refused, b.transport.last("prompt.submit")["submission_id"]!!.jsonPrimitive.content)
     }
 
     private val pdf = FakeFile("report.pdf", "application/pdf", "%PDF-1.7\n".toByteArray())
