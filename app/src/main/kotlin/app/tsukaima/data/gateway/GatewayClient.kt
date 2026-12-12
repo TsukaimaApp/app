@@ -391,7 +391,7 @@ class GatewayClient(
                 is Frame.Response -> pending.remove(frame.id)?.let { reply ->
                     val error = frame.error
                     if (error != null) {
-                        reply.completeExceptionally(RpcException(error.code, error.message))
+                        reply.completeExceptionally(RpcException(error.code, error.message, error.data))
                     } else {
                         reply.complete(frame.result ?: JsonObject(emptyMap()))
                     }

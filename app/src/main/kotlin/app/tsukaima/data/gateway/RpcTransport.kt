@@ -1,5 +1,6 @@
 package app.tsukaima.data.gateway
 
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import java.io.IOException
 
@@ -35,8 +36,12 @@ interface RpcTransport {
     fun respondError(id: String, code: Int, message: String): Boolean
 }
 
-/** The server answered a request with a JSON-RPC error frame. */
-class RpcException(val code: Int, message: String) : IOException(message)
+/**
+ * The server answered a request with a JSON-RPC error frame. [data] is the frame's `error.data`, null when absent:
+ * Hermes 1.0 refuses with code 4001 and the reason as the message (`session_busy`, `invalid_params`), and names the
+ * check that fired and why only there (`{"reason", "field", "detail"}`).
+ */
+class RpcException(val code: Int, message: String, val data: JsonElement? = null) : IOException(message)
 
 /** The socket closed, or the client was disconnected, while a request was pending. */
 class GatewayClosedException : IOException("gateway closed")

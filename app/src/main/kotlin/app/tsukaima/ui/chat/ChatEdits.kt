@@ -5,6 +5,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import app.tsukaima.data.gateway.GatewaySession
 import app.tsukaima.data.gateway.RewoundThenFailed
 import app.tsukaima.data.gateway.RpcException
@@ -128,9 +131,10 @@ internal class ChatEdits(
      * A refused rewind. Storage failures (5070–5072) come after the server archived the cut rows, so the history is
      * reloaded; anything else changed nothing there, so the transcript snapshot comes back, with what arrived during
      * the request ([afterRefusal]; unless a rebuild from history replaced it meanwhile). An edit keeps its text and
-     * attachments in the composer, and its row unless the row is gone (4018) or the composer was changed since the
-     * rewind put the draft back. The draft goes aside again, or above the text when edit mode ends (what was typed
-     * meanwhile stays in the composer then, the edit's text under it).
+     * attachments in the composer, and its row unless the row is gone (4018; on Hermes 1.0 `invalid_params` naming
+     * `target_message_id`, see [REFUSED]) or the composer was changed since the rewind put the draft back. The draft
+     * goes aside again, or above the text when edit mode ends (what was typed meanwhile stays in the composer then,
+     * the edit's text under it).
      *
      * Hermes 1.0 cuts with its own call before the submit ([RewoundThenFailed]): the cut stands and the target row is
      * gone with it, so the cut transcript stays (without the unsent bubble), the history is reloaded, and the text
@@ -142,8 +146,13 @@ internal class ChatEdits(
     ) {
         if (e is RewoundThenFailed) return cutThenFailed(e, live, localId, text, sent, fromComposer)
         val code = (e as? RpcException)?.code
+        // Hermes 1.0's `rewind` refuses with 4001 and the reason as the message; `data` names the check and why.
+        val reason = e.message.takeIf { code == REFUSED }
+        val data = (e as? RpcException)?.data as? JsonObject
         val archived = code in STORAGE_FAILURES
-        val gone = code == TARGET_GONE
+        val busy = code == SESSION_BUSY || reason == "session_busy"
+        val gone = code == TARGET_GONE || (reason == "invalid_params" && data.string("field") == "target_message_id")
+        val compacted = gone && data.string("detail")?.startsWith("compacted:") == true
         state.update { s ->
             val rewound = !archived && s.chat.items.any { it.id == localId }
             val items = if (rewound) afterRefusal(before.chat.items, s.chat.items, localId) else s.chat.items
@@ -169,10 +178,13 @@ internal class ChatEdits(
         val what = if (fromComposer) "Couldn’t edit the message" else "Couldn’t regenerate the reply"
         backend.toast(
             when {
-                code == SESSION_BUSY -> WAIT
+                busy && data.string("field") == "compression" -> "Wait for the compaction to finish"
+                busy -> WAIT
+                compacted && fromComposer -> "That message was summarized when the chat was compacted — send it as a new message or cancel"
+                compacted -> "$what: that message was summarized when the chat was compacted"
                 gone && fromComposer -> "That message is gone — send it as a new message or cancel"
                 archived -> e.message ?: "$what: storage error"
-                else -> "$what: ${e.message ?: "gateway error"}"
+                else -> "$what: ${reason?.let { data.string("detail") } ?: e.message ?: "gateway error"}"
             },
         )
     }
@@ -198,6 +210,14 @@ internal class ChatEdits(
     companion object {
         private const val WAIT = "Wait for the reply to finish"
 
+        /**
+         * Hermes 1.0: every refusal of the state authority, with the reason as the message. The `rewind` mutation's:
+         * `session_busy` (a turn is still settling; `field: compression` while a compaction holds the session) and
+         * `invalid_params` with `field: target_message_id` (the row is gone; `detail` starts `compacted:` when a
+         * compaction summarized it).
+         */
+        private const val REFUSED = 4001
+
         /** `prompt.submit`: a turn (or a subagent) is still running. */
         private const val SESSION_BUSY = 4009
 
@@ -206,6 +226,10 @@ internal class ChatEdits(
 
         /** `prompt.submit`: session storage failed after the cut was written (disk full, write error, unavailable). */
         private val STORAGE_FAILURES = 5070..5072
+
+        /** A string member of a refusal's `error.data`, null when absent or not a string. */
+        private fun JsonObject?.string(key: String): String? =
+            (this?.get(key) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull
 
         /** [text] left in the composer when edit mode ends, after the [draft] from before the edit (if any). */
         fun withDraft(draft: String?, text: String): String {

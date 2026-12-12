@@ -7,8 +7,10 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
+import kotlinx.serialization.json.put
 import app.tsukaima.data.gateway.GatewayClosedException
 import app.tsukaima.data.gateway.GatewaySession
 import app.tsukaima.data.gateway.RewoundThenFailed
@@ -152,6 +154,102 @@ class ChatEditsTest {
         assertEquals("$draft\n\nand the init system?", h.s.input)
         assertNull(h.s.pendingEdit)
         assertNull(h.s.draftBeforeEdit)
+    }
+
+    /** Hermes 1.0's refusal of the `rewind` mutation: code 4001, the reason as the message, the check in `data`. */
+    private fun refusal(reason: String, field: String? = null, detail: String? = null) = RpcException(
+        4001, reason,
+        buildJsonObject {
+            put("reason", reason)
+            field?.let { put("field", it) }
+            detail?.let { put("detail", it) }
+        },
+    )
+
+    @Test
+    fun anEditRefusedAsSessionBusyOnHermes10ShowsTheWaitToastAndStaysArmed() = runTest {
+        val h = Harness(this)
+        h.transport.submitError = refusal("session_busy")
+        h.edits.edit("u3")
+
+        h.edits.send(live, "and the init system?", 3)
+        advanceUntilIdle()
+
+        assertEquals(listOf("Wait for the reply to finish"), h.toasts)
+        assertEquals("and the init system?", h.s.input)
+        assertEquals(3L, h.s.pendingEdit)
+        assertEquals(draft, h.s.draftBeforeEdit)
+    }
+
+    @Test
+    fun anEditRefusedWhileACompactionHoldsTheSessionSaysToWaitForTheCompaction() = runTest {
+        val h = Harness(this)
+        h.transport.submitError = refusal("session_busy", field = "compression")
+        h.edits.edit("u3")
+
+        h.edits.send(live, "and the init system?", 3)
+        advanceUntilIdle()
+
+        assertEquals(listOf("Wait for the compaction to finish"), h.toasts)
+        assertEquals(3L, h.s.pendingEdit)
+    }
+
+    @Test
+    fun anEditWhoseRowIsGoneOnHermes10LeavesEditModeAndStaysUnderTheDraft() = runTest {
+        val h = Harness(this)
+        h.transport.submitError = refusal("invalid_params", "target_message_id", "target user message is no longer in session history")
+        h.edits.edit("u3")
+
+        h.edits.send(live, "and the init system?", 3)
+        advanceUntilIdle()
+
+        assertEquals("$draft\n\nand the init system?", h.s.input)
+        assertNull(h.s.pendingEdit)
+        assertNull(h.s.draftBeforeEdit)
+        assertEquals(listOf("That message is gone — send it as a new message or cancel"), h.toasts)
+    }
+
+    @Test
+    fun anEditOfAMessageACompactionSummarizedSaysSo() = runTest {
+        val h = Harness(this)
+        h.transport.submitError = refusal(
+            "invalid_params", "target_message_id", "compacted: target user message was summarized when the session was compressed",
+        )
+        h.edits.edit("u3")
+
+        h.edits.send(live, "and the init system?", 3)
+        advanceUntilIdle()
+
+        assertNull(h.s.pendingEdit)
+        assertEquals("$draft\n\nand the init system?", h.s.input)
+        assertEquals(listOf("That message was summarized when the chat was compacted — send it as a new message or cancel"), h.toasts)
+    }
+
+    @Test
+    fun aRegenerateRefusedOnHermes10ToastsTheRefusalDetailNotTheBareReason() = runTest {
+        val h = Harness(this)
+        h.state.value = h.s.copy(chat = h.s.chat.copy(items = h.s.chat.items + ChatItem.AssistantMessage("a4", "Debian", streaming = false, reasoning = null, rowId = 4)))
+        h.transport.submitError = refusal("invalid_params", "target_message_id", "target user message is no longer in session history")
+
+        h.edits.regenerate("a4")
+        advanceUntilIdle()
+
+        assertEquals(listOf("Couldn’t regenerate the reply: target user message is no longer in session history"), h.toasts)
+        assertEquals(draft, h.s.input)
+        assertEquals(listOf("u1", "u3", "a4"), h.s.chat.items.map { it.id })
+    }
+
+    @Test
+    fun anInvalidParamsRefusalOfAnotherFieldKeepsTheEditArmed() = runTest {
+        val h = Harness(this)
+        h.transport.submitError = refusal("invalid_params", field = "payload")
+        h.edits.edit("u3")
+
+        h.edits.send(live, "and the init system?", 3)
+        advanceUntilIdle()
+
+        assertEquals(3L, h.s.pendingEdit)
+        assertEquals(listOf("Couldn’t edit the message: invalid_params"), h.toasts)
     }
 
     @Test
