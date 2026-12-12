@@ -1,5 +1,6 @@
 package app.tsukaima.domain.chat
 
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -40,6 +41,9 @@ object ChatReducer {
 
     /** Events that end a turn ([afterTurnEnd]). */
     private val TURN_ENDS = setOf("message.complete", "error", "turn.error")
+
+    /** `message.complete.outcome` of a queued admission settled without running ([settlesQueuedAdmission]). */
+    private val QUEUED_SETTLEMENTS = setOf("cancelled", "steered")
 
     /** Hermes' orphan-recovery notices start with this (`agent/replay_cleanup.py`). */
     private const val ORPHAN_PREFIX = "[Orphan recovery:"
@@ -145,6 +149,7 @@ object ChatReducer {
      * Tool rows already share their key ([fromHistory]); a user or assistant message takes the id its row had in
      * [before] (matched by the persisted row id, or, for the message directly above a tool row, by that tool row). With [carry], rows the history never holds — pending side notes, server notices,
      * command outputs and the todo checklist — are kept where they were: after the nearest row above them that survived, else last.
+     * User echoes the history does not hold yet (queued, an unread steer, a send with no row) are kept too, last.
      */
     fun rebuild(history: List<ChatItem>, before: List<ChatItem>, carry: Boolean = true): List<ChatItem> {
         val idByRow = before.mapNotNull { item -> item.persistedRow?.let { it to item.id } }.toMap()
@@ -177,6 +182,8 @@ object ChatReducer {
             if (m.thoughtMs == null && m.reasoning != null) timed[m.id]?.let { items[i] = m.copy(thoughtMs = it) }
         }
         if (!carry) return items
+        val kept = items.mapTo(HashSet()) { it.id }
+        val lastKept = before.indexOfLast { it.id in kept }
         var anchor: String? = null
         for (item in before) {
             val carried = item is ChatItem.SideNote && item.pending || item is ChatItem.Notice || item is ChatItem.Todos ||
@@ -189,6 +196,18 @@ object ChatReducer {
                     anchor = item.id
                 }
             }
+        }
+        // User echoes with no row yet that the history may not hold: Hermes 1.0 lists queued input only in the
+        // resume's `pending`, an unread steer has no row, and a send flushed during the reconnect is newer than the
+        // snapshot. A queued echo, an unread steer, or a send below every surviving row (not failed: the caller puts
+        // those back) goes last, in order, unless a history user row nobody on screen had takes its text.
+        val unclaimed = items.filter { it is ChatItem.UserMessage && it.rowId !in idByRow.keys }.toMutableList()
+        before.forEachIndexed { at, item ->
+            val echo = item as? ChatItem.UserMessage ?: return@forEachIndexed
+            if (echo.rowId != null || echo.failed || echo.id in kept) return@forEachIndexed
+            if (!echo.queued && !echo.steerWaiting && at < lastKept) return@forEachIndexed
+            val twin = unclaimed.firstOrNull { (it as ChatItem.UserMessage).text.let { t -> t == echo.text || t == echo.promptText } }
+            if (twin != null) unclaimed.remove(twin) else items.add(echo)
         }
         return items
     }
@@ -372,15 +391,17 @@ object ChatReducer {
     /**
      * Binds the chat to a live session ([liveId]) and its stored id; called after every `session.create` and
      * `session.resume`, including the resume after a reconnect. A new live id has its own seq numbering, so the
-     * replay watermark (to [NO_SEQ]: nothing seen, so even a seq of 0 applies) and the local id counter reset. When the server re-attached the
-     * same live session (a reconnect inside its grace window) the seq continues, so both are kept and a
-     * `session.events.since(lastSeq)` replay stays a true delta. A null [storedId] keeps the known one. A new live id
+     * replay watermark resets (to [NO_SEQ]: nothing seen, so even a seq of 0 applies). When the server re-attached the
+     * same live session (a reconnect inside its grace window) the seq continues, so it is kept and a
+     * `session.events.since(lastSeq)` replay stays a true delta. The local id counter is never reset: the transcript
+     * (and the ids its rows had) outlives the bind, so a counter from 0 would mint `a-l1` again beside the kept one,
+     * a duplicate list key. A null [storedId] keeps the known one. A new live id
      * also drops a pending Stop ([ChatState.stopRequested]): the stopped turn's end will never come from it.
      */
     fun onSessionBound(state: ChatState, liveId: String, storedId: String?): ChatState {
         val ids = state.copy(liveSessionId = liveId, storedSessionId = storedId ?: state.storedSessionId)
         return if (state.liveSessionId == liveId) ids
-        else ids.copy(lastSeq = NO_SEQ, localCounter = 0, stopRequested = false, todoRevision = -1, compacting = false, fallback = false)
+        else ids.copy(lastSeq = NO_SEQ, stopRequested = false, todoRevision = -1, compacting = false, fallback = false)
     }
 
     fun onConnectionLost(state: ChatState): ChatState =
@@ -408,6 +429,7 @@ object ChatReducer {
         val bound = state.liveSessionId != null && ev.sessionId == state.liveSessionId
         if (bound && ev.seq != null && ev.seq <= state.lastSeq) return state
         val seen = if (bound && ev.seq != null) state.copy(lastSeq = ev.seq) else state
+        if (ev.type == "message.complete" && settlesQueuedAdmission(ev.payload)) return seen
         val started = if (seen.queuedTurnNext && ev.type in QUEUED_TURN_STARTS) startQueuedTurn(seen) else seen
         // A compaction the server refused or gave up sends no done line; the turn's next output is its end.
         val s = if (started.compacting && ev.type in TURN_OUTPUT) started.copy(compacting = false) else started
@@ -486,6 +508,16 @@ object ChatReducer {
             else -> if (ev.type.startsWith(SUBAGENT_PREFIX)) onSubagent(s, ev.type, p) else s
         })
     }
+
+    /**
+     * A Hermes 1.0 `message.complete` that settles a queued admission, not the running turn: another client cancelled
+     * or edited a queued message, or it was steered into a turn (`_settle_cancelled`: `{text: "", admission_id,
+     * outcome: cancelled | steered}`, never a `status`). The running turn's own end always has a `status` (an
+     * interrupted one reads `outcome: cancelled, status: interrupted`), and Hermes 0.23 sends no `outcome`. It ends
+     * nothing here and starts no queued turn.
+     */
+    private fun settlesQueuedAdmission(p: JsonObject): Boolean =
+        "status" !in p && p.string("outcome") in QUEUED_SETTLEMENTS
 
     /**
      * Queued sends (`prompt.submit {queued: true}`) run one per turn after the live one: when a turn ends with echoes
@@ -1059,20 +1091,24 @@ object ChatReducer {
     }
 
     /**
-     * `tool.complete`. Failed ⇔ `result.error` truthy, `result.success == false`, or a non-zero `result.exit_code`
-     * (any one: tools report failure differently). A terminal command the user stopped (exit 130 whose last line is
-     * [INTERRUPT_MARKER], with no truthy `result.error`) is [ToolStatus.Interrupted] instead, its partial output kept
-     * without that final line; a truthy error wins over the marker (Failed, output kept whole).
+     * `tool.complete`. Failed ⇔ `result.error` truthy, `result.success == false`, a non-zero `result.exit_code`, or
+     * `is_error: true` (any one: tools report failure differently). A terminal command the user stopped (exit 130
+     * whose last line is [INTERRUPT_MARKER], with no truthy `result.error`) is [ToolStatus.Interrupted] instead, its
+     * partial output kept without that final line; a truthy error wins over the marker (Failed, output kept whole).
+     * Hermes 0.23 sends `result` as an object; Hermes 1.0's gateway sends it as that object's JSON text (and
+     * `is_error` beside it), which is read the same way.
      */
     private fun onToolComplete(s: ChatState, p: JsonObject, flair: () -> String): ChatState {
         val toolId = p.string("tool_id") ?: return s
-        val result = p["result"] as? JsonObject
+        val result = p["result"] as? JsonObject ?: (p["result"] as? JsonPrimitive)?.takeIf { it.isString }?.let {
+            runCatching { Json.parseToJsonElement(it.content) as? JsonObject }.getOrNull()
+        }
         val exitCode = result?.get("exit_code")?.primitive()?.intOrNull
         val rawOutput = result?.get("output")?.asText()
         val lines = rawOutput?.trimEnd()?.lines()
         val error = result?.get("error").truthy()
         val interrupted = exitCode == INTERRUPTED_EXIT && lines?.last() == INTERRUPT_MARKER && !error
-        val failed = error ||
+        val failed = error || p.bool("is_error") == true ||
             (result?.get("success") as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == false ||
             (exitCode != null && exitCode != 0)
         val output = if (interrupted) {
@@ -1269,10 +1305,15 @@ object ChatReducer {
             }
         }
 
-    /** `"<prefix>-<seq>"` when the event has a seq, else `"<prefix>-l<n>"` from the local counter. */
+    /**
+     * `"<prefix>-<seq>"` when the event has a seq not taken yet, else `"<prefix>-l<n>"` from the local counter,
+     * skipping any `n` a row already has (rows a rebuild carried, or a counter restored with an older state): the id
+     * is the transcript list's key, and a duplicate crashes it.
+     */
     private fun nextId(s: ChatState, seq: Long?, prefix: String): Pair<ChatState, String> {
         if (seq != null && s.items.none { it.id == "$prefix-$seq" }) return s to "$prefix-$seq"
-        val n = s.localCounter + 1
+        var n = s.localCounter
+        do { n++ } while (s.items.any { it.id == "$prefix-l$n" })
         return s.copy(localCounter = n) to "$prefix-l$n"
     }
 
