@@ -56,44 +56,69 @@ class PrefsAlarmBook(private val context: Context) : AlarmBook {
      * and [DeviceRefusal] is thrown, so Hermes is told it was not set rather than keeping one that would never ring.
      */
     override suspend fun add(alarm: PhoneAlarm) {
-        save(load() + alarm)
-        if (!schedule(alarm)) {
-            save(load().filterNot { it.id == alarm.id })
-            throw DeviceRefusal("alarms and reminders are not allowed for Tsukaima")
+        synchronized(lock) {
+            save(load() + alarm)
+            if (!schedule(alarm)) {
+                save(load().filterNot { it.id == alarm.id })
+                throw DeviceRefusal("alarms and reminders are not allowed for Tsukaima")
+            }
         }
     }
 
     override suspend fun cancel(id: String): Boolean {
-        val all = load()
-        val alarm = all.firstOrNull { it.id == id } ?: return false
-        save(all - alarm)
-        manager?.cancel(fireIntent(id))
-        NotificationManagerCompat.from(context).cancel(id.hashCode())
-        return true
+        synchronized(lock) {
+            val all = load()
+            val alarm = all.firstOrNull { it.id == id } ?: return false
+            save(all - alarm)
+            manager?.cancel(fireIntent(id))
+            NotificationManagerCompat.from(context).cancel(id.hashCode())
+            return true
+        }
     }
 
     /** After a ring: a weekly alarm is scheduled for its next day, any other is gone. Returns the alarm that rang. */
     fun rang(id: String): PhoneAlarm? {
-        val all = load()
-        val alarm = all.firstOrNull { it.id == id } ?: return null
-        val time = alarm.time?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
-        if (alarm.weekdays.isNotEmpty() && time != null) {
-            val next = alarm.copy(fireAt = AlarmHandler.nextFire(time, alarm.weekdays, Instant.now().atZone(ZoneId.systemDefault())))
-            save(all - alarm + next)
-            if (!schedule(next)) Log.w("Tsukaima", "Weekly alarm could not be scheduled again: exact alarms not allowed")
-        } else {
-            save(all - alarm)
+        synchronized(lock) {
+            val all = load()
+            val alarm = all.firstOrNull { it.id == id } ?: return null
+            val time = alarm.time?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+            if (alarm.weekdays.isNotEmpty() && time != null) {
+                val next = alarm.copy(fireAt = AlarmHandler.nextFire(time, alarm.weekdays, Instant.now().atZone(ZoneId.systemDefault())))
+                save(all - alarm + next)
+                if (!schedule(next)) Log.w("Tsukaima", "Weekly alarm could not be scheduled again: exact alarms not allowed")
+            } else {
+                save(all - alarm)
+            }
+            return alarm
         }
-        return alarm
     }
 
-    /** After a restart of the phone, which drops every scheduled alarm: the ones still to come are scheduled again. */
-    fun rescheduleAll() {
-        val now = Instant.now()
-        val (due, coming) = load().partition { it.fireAt <= now && it.weekdays.isEmpty() }
-        if (due.isNotEmpty()) save(coming)
-        val refused = coming.count { !schedule(it) }
-        if (refused > 0) Log.w("Tsukaima", "$refused alarm(s) could not be scheduled after restart: exact alarms not allowed")
+    /**
+     * Schedules the stored alarms again: after a restart of the phone ([afterBoot]), which drops every scheduled alarm,
+     * and at every start of the app, because before Android 15 a force-stop drops them too and nothing else tells the
+     * app. An alarm still to come is scheduled as it is (the same PendingIntent, so a second call changes nothing). A
+     * weekly alarm whose time passed is moved to its next day after now and stored so, rather than ringing late at
+     * once. A one-shot whose time passed is dropped after a restart, as is a weekly one whose time does not parse
+     * ([rang] treats that one as a one-shot too). At an app start it is left alone: the app may have been started just
+     * to deliver its ring, and [rang] has to find it.
+     */
+    fun rescheduleAll(afterBoot: Boolean = true) {
+        synchronized(lock) {
+            val now = Instant.now()
+            val all = load()
+            val kept = all.mapNotNull { alarm ->
+                val time = alarm.time?.takeIf { alarm.weekdays.isNotEmpty() }?.let { runCatching { LocalTime.parse(it) }.getOrNull() }
+                when {
+                    alarm.fireAt > now -> alarm
+                    time != null -> alarm.copy(fireAt = AlarmHandler.nextFire(time, alarm.weekdays, now.atZone(ZoneId.systemDefault())))
+                    afterBoot -> null
+                    else -> alarm
+                }
+            }
+            if (kept != all) save(kept)
+            val refused = kept.filter { it.fireAt > now }.count { !schedule(it) }
+            if (refused > 0) Log.w("Tsukaima", "$refused alarm(s) could not be scheduled again: exact alarms not allowed")
+        }
     }
 
     /**
@@ -139,6 +164,17 @@ class PrefsAlarmBook(private val context: Context) : AlarmBook {
             } as JsonObject
         })
         prefs.edit { putString("alarms", json.toString()) }
+    }
+
+    private companion object {
+        /**
+         * One lock for the whole process, held around every load-change-save of the list together with its
+         * [AlarmManager] call. The device pipeline and every [AlarmReceiver] build their own book, on different threads,
+         * over the same preferences; without it a ring could save its stale copy over an alarm just added, or re-arm a
+         * weekly one just cancelled. A plain monitor, not a coroutine Mutex: [rang] and [rescheduleAll] run on the
+         * main thread of a receiver.
+         */
+        val lock = Any()
     }
 }
 

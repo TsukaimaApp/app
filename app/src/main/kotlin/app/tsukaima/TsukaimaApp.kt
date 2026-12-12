@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
+import app.tsukaima.device.PrefsAlarmBook
 import app.tsukaima.di.AppContainer
 import app.tsukaima.diagnostics.Diagnostics
 import app.tsukaima.notifications.Channels
@@ -29,6 +30,15 @@ class TsukaimaApp : Application() {
                 container.sharedFiles.prune()
             } catch (e: Exception) {
                 Log.w("Tsukaima", "pruning shared files failed", e)
+            }
+        }
+        // Alarms Hermes set are re-armed at every start, not only after a reboot: before Android 15 a force-stop
+        // drops them from AlarmManager and nothing else tells the app (see PrefsAlarmBook.rescheduleAll).
+        container.appScope.launch(Dispatchers.IO) {
+            try {
+                PrefsAlarmBook(this@TsukaimaApp).rescheduleAll(afterBoot = false)
+            } catch (e: Exception) {
+                Log.w("Tsukaima", "re-arming phone alarms failed", e)
             }
         }
         // Poll and hold the gateway while some activity is started: the process lifecycle's ON_STOP is
