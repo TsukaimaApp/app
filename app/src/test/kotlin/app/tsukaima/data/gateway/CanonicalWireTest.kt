@@ -583,6 +583,52 @@ class CanonicalWireTest {
     }
 
     @Test
+    fun aReplaysPromptEventsReadLikeLiveOnesSettledOnesWithdrawnInPlaceAndOpenOnesListedForTheChat() = runBlocking {
+        val w = wire()
+        val replay = obj(
+            """{"events":[
+                {"type":"approval.request","session_id":"$sid","seq":13,"payload":{"prompt_id":"a1","execution_generation":4,"command":"rm x","choices":["once","deny"]}},
+                {"type":"clarify.request","session_id":"$sid","seq":14,"payload":{"prompt_id":"q1","question":"which?"}},
+                {"type":"clarify.settled","session_id":"$sid","seq":15,"payload":{"prompt_id":"q1"}},
+                {"type":"approval.settled","session_id":"$sid","seq":16,"payload":{"prompt_id":"gone"}},
+                {"type":"message.delta","session_id":"$sid","seq":17,"payload":{"text":"hi"}}
+            ],"latest_seq":17,"truncated":false,"open_requests":[]}""",
+        )
+        val g = Gateway { method, _ -> if (method == "session.events.since") replay else null }
+        val result = w.request("session.events.since", obj("""{"session_id":"$sid","last_seen":12}"""), 1000, g.send)
+        val events = result["events"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(
+            listOf("approval.request", "clarify.request", "request.cancel", "request.cancel", "message.delta"),
+            events.map { it.str("type") },
+        )
+        assertEquals((13L..17L).toList(), events.map { it["seq"]!!.jsonPrimitive.long })
+        assertEquals(obj("""{"id":"prompt-q1","method":"clarify","reason":"resolved"}"""), events[2]["payload"])
+        assertEquals(obj("""{"id":"prompt-gone","method":"approval","reason":"resolved"}"""), events[3]["payload"])
+        // Only the prompt still open after the replay is listed; the one opened and settled inside it is not.
+        val open = result["open_requests"]!!.jsonArray.map { it.jsonObject }
+        assertEquals(listOf("prompt-a1"), open.map { it.str("id") })
+        assertEquals("approval", open.single().str("method"))
+        assertEquals("rm x", open.single()["params"]!!.jsonObject.str("command"))
+        // Answered under the generation the replayed request named; a settled one has nothing left to send.
+        val (method, params) = w.answer("prompt-a1", obj("""{"choice":"once"}"""))!!
+        assertEquals("approval.respond", method)
+        assertEquals(4L, params["execution_generation"]!!.jsonPrimitive.long)
+        assertEquals("", w.answer("prompt-q1", obj("{}"))!!.first)
+    }
+
+    @Test
+    fun aReplayedSettlementOfAPromptThisClientAnsweredStaysAsSent() = runBlocking {
+        val w = wire()
+        w.inbound(event("approval.request", """{"prompt_id":"a1","execution_generation":2}"""))
+        w.answer("prompt-a1", obj("""{"choice":"once"}"""))
+        val settled = obj("""{"type":"approval.settled","session_id":"$sid","seq":20,"payload":{"prompt_id":"a1"}}""")
+        val g = Gateway { _, _ -> obj("""{"events":[$settled],"latest_seq":20,"truncated":false}""") }
+        val result = w.request("session.events.since", obj("""{"session_id":"$sid","last_seen":19}"""), 1000, g.send)
+        assertEquals(listOf(settled), result["events"]!!.jsonArray.toList())
+        assertEquals(0, result["open_requests"]!!.jsonArray.size)
+    }
+
+    @Test
     fun modelPickReadsThePickersValueOnly() {
         assertEquals("m" to "p", CanonicalWire.modelPick("m --provider p --session"))
         assertEquals("m" to "p", CanonicalWire.modelPick("m --provider p"))

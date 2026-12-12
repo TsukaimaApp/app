@@ -52,7 +52,7 @@ typealias RawSend = suspend (method: String, params: JsonObject, timeoutMs: Long
  * - Stop and steer name the running turn's `execution_generation`.
  * - Approval and clarify prompts are `approval.request` / `clarify.request` events answered with
  *   `approval.respond` / `clarify.respond {prompt_id, execution_generation}`; they are turned into the server
- *   requests the chat already handles, and the chat's answers are turned back.
+ *   requests the chat already handles, and the chat's answers are turned back; those inside a replay too.
  *
  * Thread-safe: requests run on callers' coroutines, [inbound] on the client's actor.
  */
@@ -185,6 +185,38 @@ class CanonicalWire(
     }
 
     /**
+     * A `session.events.since` result whose prompt events went through [inbound] as the live socket's would have.
+     * A replayed `*.settled` becomes, in its place and under its seq, the withdrawal [inbound] makes of it (none: it
+     * stays as sent), so a card settled while the socket was down goes. A replayed `*.request` stays among the events
+     * and is listed in `open_requests` as the server request the chat adopts after the events, unless it was settled
+     * since. The chat reads the result as before; one without prompt events comes back as the gateway sent it.
+     */
+    private fun replayed(result: JsonObject): JsonObject {
+        val events = result["events"] as? JsonArray ?: return result
+        val opened = mutableListOf<Frame.ServerRequest>()
+        var changed = false
+        val rewritten = events.map { entry ->
+            val o = entry as? JsonObject ?: return@map entry
+            val type = o.string("type") ?: return@map entry
+            if (type !in OPEN && type !in SETTLED) return@map entry
+            changed = true
+            val frame = Frame.Event(type, o.string("session_id").orEmpty(), o.long("seq"), o["payload"] as? JsonObject ?: EMPTY, o.long("execution_generation"))
+            val out = inbound(frame)
+            opened += out.filterIsInstance<Frame.ServerRequest>()
+            val cancel = out.firstOrNull { it is Frame.Event && it.type == "request.cancel" } as Frame.Event?
+            cancel?.let { JsonObject(o + ("type" to JsonPrimitive(it.type)) + ("payload" to it.payload)) } ?: entry
+        }
+        if (!changed) return result
+        val open = buildJsonArray {
+            (result["open_requests"] as? JsonArray)?.forEach { add(it) }
+            opened.distinctBy { it.id }
+                .filter { it.id.removePrefix(PROMPT_PREFIX).let { id -> prompts.containsKey(id) && id !in settled } }
+                .forEach { add(buildJsonObject { put("id", it.id); put("method", it.method); put("params", it.params) }) }
+        }
+        return JsonObject(result + ("events" to JsonArray(rewritten)) + ("open_requests" to open))
+    }
+
+    /**
      * A mutation's outcome, sent to every viewer. A model pick deferred mid-turn and held at the turn's end for
      * the user's confirmation names its owner token here only: kept like a receipt's, for the confirmed resend.
      * A compress seen here is answered, so a later Compact is a new one.
@@ -236,8 +268,12 @@ class CanonicalWire(
 
     // ---- app -> gateway ---------------------------------------------------------------------------------------
 
-    /** Sends [method] as the gateway takes it and returns the result in the shape the app reads. */
-    suspend fun request(method: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+    /**
+     * Sends [method] as the gateway takes it and returns the result in the shape the app reads. [onRewound] runs once
+     * an edit's `rewind` committed, before its `prompt.submit` goes out: a caller whose own deadline then ends the call
+     * knows the cut is durable and reports a [RewoundThenFailed] too ([GatewayClient.request]).
+     */
+    suspend fun request(method: String, params: JsonObject, timeoutMs: Long, send: RawSend, onRewound: () -> Unit = {}): JsonObject {
         // `through_row_id` is this class's own key ([GatewaySession.branch]); the old wire refuses unknown keys.
         if (!active) return send(method, if (method == "session.branch") JsonObject(params - "through_row_id") else params, timeoutMs)
         val sid = params.string("session_id").orEmpty()
@@ -261,9 +297,9 @@ class CanonicalWire(
             "session.resume" -> resume(params, timeoutMs, send)
             "session.events.since" -> {
                 val epoch = replayEpochs.remove(sid)
-                send(method, if (epoch == null || params["replay_epoch"] != null) params else JsonObject(params + ("replay_epoch" to JsonPrimitive(epoch))), timeoutMs)
+                replayed(send(method, if (epoch == null || params["replay_epoch"] != null) params else JsonObject(params + ("replay_epoch" to JsonPrimitive(epoch))), timeoutMs))
             }
-            "prompt.submit" -> submit(sid, params, timeoutMs, send)
+            "prompt.submit" -> submit(sid, params, timeoutMs, send, onRewound)
             "session.interrupt" -> interrupt(sid, params, timeoutMs, send)
             "session.steer" -> steer(sid, params, timeoutMs, send)
             "session.title" -> mutate(sid, params, "rename", obj("title" to params["title"]), false, timeoutMs, send)
@@ -350,11 +386,12 @@ class CanonicalWire(
         return JsonObject(snapshot - "display_messages" + ("open_requests" to open) + ("messages" to (messages ?: JsonArray(emptyList()))))
     }
 
-    private suspend fun submit(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend): JsonObject {
+    private suspend fun submit(sid: String, params: JsonObject, timeoutMs: Long, send: RawSend, onRewound: () -> Unit): JsonObject {
         val row = params.long("truncate_before_row_id")
         if (row != null) {
             // Edit / regenerate: the gateway has no truncation keys on a submit; the cut is its own mutation.
             mutate(sid, params, "rewind", obj("target_message_id" to JsonPrimitive(row)), true, timeoutMs, send)
+            onRewound()
         }
         val images = staged[sid].orEmpty()
         val request = buildJsonObject {

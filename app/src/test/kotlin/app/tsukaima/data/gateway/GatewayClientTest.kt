@@ -1,6 +1,7 @@
 package app.tsukaima.data.gateway
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
@@ -562,6 +563,55 @@ class GatewayClientTest {
             gw.request("image.detach", buildJsonObject { put("session_id", "s1"); put("path", "/img/1.png") })
         }
         assertEquals(JsonObject(emptyMap()), detached)
+    }
+
+    /** Reads the next [m] call on [ws] and answers it with [result]. */
+    private fun FakeServer.answer(ws: WebSocket, m: String, result: String) {
+        val id = next(m)["id"]!!.jsonPrimitive.content
+        ws.send("""{"jsonrpc":"2.0","id":"$id","result":$result}""")
+    }
+
+    /**
+     * Starts an edit of row 412 of `s1` on Hermes 1.0's wire under a 1.5 s deadline and answers its describe and fence
+     * read; returns the server socket and the edit's outcome.
+     */
+    private fun CoroutineScope.edit(fake: FakeServer, gw: GatewayClient): Pair<WebSocket, Deferred<Result<JsonObject>>> {
+        val ws = fake.socket()
+        val params = HermesJson.parseToJsonElement("""{"session_id":"s1","text":"again","truncate_before_row_id":412,"confirm_truncate":true}""").jsonObject
+        val outcome = async(Dispatchers.Default) { runCatching { gw.request("prompt.submit", params, 1_500) } }
+        fake.answer(ws, "runtime.describe", "{}")
+        fake.answer(ws, "session.resume", """{"session_id":"s1","revision":3,"execution_generation":2}""")
+        return ws to outcome
+    }
+
+    @Test
+    fun anEditWhoseSubmitTheRequestsOwnDeadlineEndsAfterTheRewindCommittedIsRewoundThenFailed() = runBlocking {
+        val fake = FakeServer(ready = CANONICAL_READY)
+        upgrade(fake)
+        val gw = gateway()
+        gw.connect()
+        gw.awaitState(ConnectionState.Connected)
+        val (ws, outcome) = edit(fake, gw)
+        fake.answer(ws, "session.mutate", """{"session_id":"s1","revision":4}""")
+        fake.next("prompt.submit") // never answered: the request's own deadline, which started first, ends it
+        val ex = withTimeout(TIMEOUT_S * 1000) { outcome.await() }.exceptionOrNull()
+        assertTrue("expected RewoundThenFailed, got $ex", ex is RewoundThenFailed)
+        assertEquals("gateway request 'prompt.submit' timed out after 1500ms", ex!!.message)
+        assertEquals(IOException::class, ex.cause!!::class)
+    }
+
+    @Test
+    fun anEditWhoseRewindTheRequestsOwnDeadlineEndsIsAPlainTimeout() = runBlocking {
+        val fake = FakeServer(ready = CANONICAL_READY)
+        upgrade(fake)
+        val gw = gateway()
+        gw.connect()
+        gw.awaitState(ConnectionState.Connected)
+        val (_, outcome) = edit(fake, gw)
+        fake.next("session.mutate") // never answered: nothing was cut
+        val ex = withTimeout(TIMEOUT_S * 1000) { outcome.await() }.exceptionOrNull()
+        assertEquals(IOException::class, ex!!::class)
+        assertEquals("gateway request 'prompt.submit' timed out after 1500ms", ex.message)
     }
 
     private companion object {

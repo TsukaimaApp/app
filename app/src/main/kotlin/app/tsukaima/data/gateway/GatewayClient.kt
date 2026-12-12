@@ -129,7 +129,7 @@ class GatewayClient(
     private sealed interface Input {
         data object Connect : Input
         data object Disconnect : Input
-        class Send(val text: String, val id: String?, val reply: CompletableDeferred<JsonObject>?) : Input
+        class Send(val text: String, val id: String, val reply: CompletableDeferred<JsonObject>) : Input
         class TicketReady(val epoch: Long, val ticket: String) : Input
         class TicketFailed(val epoch: Long, val error: Throwable) : Input
         class Opened(val epoch: Long) : Input
@@ -197,19 +197,22 @@ class GatewayClient(
      * and suspends for the response; [timeoutMs] covers both the wait and the round trip.
      * @throws RpcException on an error frame.
      * @throws GatewayClosedException if the socket closes while pending, or the client is not wanted.
-     * @throws IOException (plain) on timeout.
+     * @throws IOException (plain) on timeout; a [RewoundThenFailed] wrapping it when the timeout ended the submit of
+     *   an edit whose rewind had committed (this deadline started first, so it fires before the submit's own).
      */
     suspend fun request(
         method: String,
         params: JsonObject = JsonObject(emptyMap()),
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
-    ): JsonObject =
-        withTimeoutOrNull(timeoutMs) {
+    ): JsonObject {
+        var rewound = false
+        return withTimeoutOrNull(timeoutMs) {
             // Which wire the server speaks is known once it said `gateway.ready`. A call the wire answers itself
             // (a removed image) does not wait for a reconnect.
             if (!wire.local(method)) awaitConnected()
-            wire.request(method, params, timeoutMs, ::send)
-        } ?: throw IOException("gateway request '$method' timed out after ${timeoutMs}ms")
+            wire.request(method, params, timeoutMs, ::send) { rewound = true }
+        } ?: IOException("gateway request '$method' timed out after ${timeoutMs}ms").let { throw if (rewound) RewoundThenFailed(it) else it }
+    }
 
     /** One request frame on the socket, as given. */
     private suspend fun send(method: String, params: JsonObject, timeoutMs: Long): JsonObject {
@@ -430,10 +433,6 @@ class GatewayClient(
     private fun send(input: Input.Send) {
         val reply = input.reply
         val id = input.id
-        if (reply == null || id == null) {
-            socket?.send(input.text) // respond(): best effort on whatever socket is open
-            return
-        }
         if (reply.isCompleted) return // timed out or cancelled before reaching the actor
         val s = socket
         if (s == null || _state.value != ConnectionState.Connected) {
