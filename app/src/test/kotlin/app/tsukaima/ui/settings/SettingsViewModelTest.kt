@@ -706,6 +706,62 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun skillToggleIsOptimisticAndPutsTheFlag() = runBlocking<Unit> {
+        routes["/api/skills"] = { json("""[{"name":"airtable","enabled":true}]""") }
+        routes["/api/skills/toggle"] = { json("{}") }
+        signedInStore()
+        val vm = vm()
+        vm.await { it.skills.singleOrNull()?.enabled == true }
+
+        vm.toggleSkill("airtable", false)
+        assertEquals(false, vm.state.value.skills.single().enabled)
+        withTimeout(STORE_TIMEOUT_MS) { while ("PUT /api/skills/toggle" !in requests) kotlinx.coroutines.delay(10) }
+        kotlinx.coroutines.delay(100)
+        assertEquals(false, vm.state.value.skills.single().enabled)
+        assertTrue(toasts.isEmpty())
+    }
+
+    @Test
+    fun skillToggleRevertsSilentlyWhenRefused() = runBlocking<Unit> {
+        routes["/api/skills"] = { json("""[{"name":"airtable","enabled":true}]""") }
+        routes["/api/skills/toggle"] = { MockResponse.Builder().code(400).body("""{"detail":"Unknown skill"}""").build() }
+        signedInStore()
+        val vm = vm()
+        vm.await { it.skills.singleOrNull()?.enabled == true }
+
+        vm.toggleSkill("airtable", false)
+        assertEquals(false, vm.state.value.skills.single().enabled)
+        withTimeout(STORE_TIMEOUT_MS) { while ("PUT /api/skills/toggle" !in requests) kotlinx.coroutines.delay(10) }
+        vm.await { it.skills.single().enabled == true }
+        // Pins today's behaviour: unlike a toolset, a refused skill toggle shows no toast.
+        assertTrue(toasts.isEmpty())
+    }
+
+    @Test
+    fun remoteSectionsReloadWhenHermesBecomesReachableAgain() = runBlocking<Unit> {
+        // The first load fails (Hermes "unreachable"), every later one succeeds.
+        val skillCalls = java.util.concurrent.atomic.AtomicInteger()
+        routes["/api/skills"] = {
+            if (skillCalls.getAndIncrement() == 0) MockResponse.Builder().code(503).build()
+            else json("""[{"name":"airtable","enabled":true}]""")
+        }
+        signedInStore()
+        val vm = vm()
+        vm.await { it.passwordSaved }
+        withTimeout(STORE_TIMEOUT_MS) { while (skillCalls.get() == 0) kotlinx.coroutines.delay(10) }
+        kotlinx.coroutines.delay(100)
+        assertTrue(vm.state.value.skills.isEmpty())
+
+        vm.setSimulateOffline(true)
+        withTimeout(STORE_TIMEOUT_MS) { connection.hermes.first { !it.reachable } }
+        kotlinx.coroutines.delay(100) // the ViewModel's collector has seen it too
+        vm.setSimulateOffline(false)
+
+        assertEquals("airtable", vm.await { it.skills.isNotEmpty() }.skills.single().name)
+        assertEquals(2, skillCalls.get())
+    }
+
+    @Test
     fun notificationTogglesPersist() = runBlocking<Unit> {
         store.update { it.copy(theme = ThemeMode.Dark) }
         val vm = vm()

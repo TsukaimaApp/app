@@ -15,6 +15,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -235,6 +239,18 @@ class SettingsViewModel(
             }
         }
         viewModelScope.launch { connection.simulateOffline.collect { v -> _state.update { it.copy(simulateOffline = v) } } }
+        // Hermes came back (unreachable -> reachable): the server-backed pages reload, since a load made while it was
+        // unreachable kept every list empty. The load waits for a profile write in flight, as [setProfile]'s does.
+        viewModelScope.launch {
+            connection.hermes.map { it.reachable }.distinctUntilChanged().drop(1).filter { it }.collect {
+                val s = _state.value
+                if (s.passwordSaved && s.storedUrl.isNotEmpty() && !s.signingOut) {
+                    loadJob?.cancel()
+                    val write = profileWrite
+                    loadJob = viewModelScope.launch { write?.join(); loadRemote() }
+                }
+            }
+        }
     }
 
     // ---- form ----------------------------------------------------------------------------
