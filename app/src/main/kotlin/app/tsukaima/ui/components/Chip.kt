@@ -38,7 +38,8 @@ import app.tsukaima.ui.theme.tsukaima
  * Outlined pill chip (model/profile pickers, filters). [selected] fills with the pale lavender
  * `accentSelected` and switches the label to ink1; [borderless] drops the hairline (the top-bar
  * model chip). A null [onClick] makes the chip passive: a label, not a button
- * (and without the `selected` semantics).
+ * (and without the `selected` semantics). A null [selected] is a plain button, such as a picker
+ * opener: it looks unselected but announces no selected state.
  *
  * Visual height follows `Chip.jsx` (min 36dp, 7/12 padding); the touch target is 44dp.
  */
@@ -47,7 +48,7 @@ fun Chip(
     label: String,
     onClick: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    selected: Boolean = false,
+    selected: Boolean? = null,
     leading: IconName? = null,
     trailing: IconName? = null,
     borderless: Boolean = false,
@@ -55,23 +56,25 @@ fun Chip(
     val colors = MaterialTheme.tsukaima
     val source = remember { MutableInteractionSource() }
     val shape = TsukaimaShapes.pill
+    val on = selected == true
     val fill by animateColorAsState(
-        targetValue = if (selected) colors.accentSelected else Color.Transparent,
+        targetValue = if (on) colors.accentSelected else Color.Transparent,
         animationSpec = tween(Motion.quick, easing = Motion.easing),
         label = "chipFill",
     )
-    val content = if (selected) colors.ink1 else colors.ink2
-    val border = if (selected || borderless) Color.Transparent else colors.hairline
+    val content = if (on) colors.ink1 else colors.ink2
+    val border = if (on || borderless) Color.Transparent else colors.hairline
 
     // The visual pill is 36dp; the clickable wrapper guarantees the 44dp touch target.
     Box(
         modifier = modifier
             .sizeIn(minHeight = Dimens.hit)
             .then(
-                // A passive chip is a label: no selectable state to announce.
+                // A passive chip is a label, and a null `selected` is a plain button: neither has a
+                // selectable state to announce.
                 if (onClick == null) Modifier
                 else Modifier
-                    .semantics { this.selected = selected }
+                    .then(if (selected != null) Modifier.semantics { this.selected = selected } else Modifier)
                     .clickable(
                         interactionSource = source,
                         indication = null,

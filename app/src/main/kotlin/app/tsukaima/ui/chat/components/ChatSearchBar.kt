@@ -18,6 +18,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
@@ -129,8 +130,8 @@ fun ChatSearchBar(
             )
             if (count.isNotEmpty()) Text(count, style = TsukaimaType.caption, color = colors.ink2, maxLines = 1)
         }
-        IconButton44(IconName.ExpandMore, "Next match", onClick = onNext, enabled = total > 0)
-        IconButton44(IconName.ArrowUpward, "Previous match", onClick = onPrevious, enabled = total > 0)
+        IconButton44(IconName.ArrowDownward, "Next match", onClick = onNext, enabled = total > 0, modifier = Modifier.alpha(if (total > 0) 1f else 0.45f))
+        IconButton44(IconName.ArrowUpward, "Previous match", onClick = onPrevious, enabled = total > 0, modifier = Modifier.alpha(if (total > 0) 1f else 0.45f))
         IconButton44(IconName.Close, "Close search", onClick = onClose)
     }
 }

@@ -28,7 +28,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
@@ -150,7 +153,10 @@ fun VoiceScreen(
                     style = TsukaimaType.caption,
                     color = colors.danger,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 4.dp),
+                    // Errors arrive asynchronously while focus is elsewhere: announce them.
+                    modifier = Modifier
+                        .padding(start = 20.dp, end = 20.dp, top = 4.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
             Spacer(Modifier.height(22.dp))

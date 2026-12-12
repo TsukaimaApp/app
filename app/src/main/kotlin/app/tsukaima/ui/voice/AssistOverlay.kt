@@ -40,7 +40,10 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -189,7 +192,11 @@ fun AssistOverlay(
             if (screen == ScreenAskState.Unreadable) {
                 Text(AssistSheetPolicy.UNREADABLE, style = TsukaimaType.caption, color = colors.ink2)
             }
-            state.assistNote?.let { Text(it, style = TsukaimaType.caption, color = colors.danger) }
+            // Announced as it appears. The voice.error below stays silent on purpose: it sits in a
+            // merging clickable Row, so a live region there would re-read the ticking live clock.
+            state.assistNote?.let {
+                Text(it, style = TsukaimaType.caption, color = colors.danger, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            }
             val live = voice.live
             Row(
                 modifier = Modifier.clickable(interactionSource = noInteraction, indication = null, role = Role.Button, onClick = onTap),
