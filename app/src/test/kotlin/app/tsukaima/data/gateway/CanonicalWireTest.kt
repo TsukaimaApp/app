@@ -167,6 +167,36 @@ class CanonicalWireTest {
     }
 
     @Test
+    fun aPromptOfAChatOnAnotherProfileIsAnsweredUnderThatProfile() = runBlocking {
+        val w = wire()
+        val snapshot = recorded["snapshot_with_prompt"]!!.jsonObject
+        val live = snapshot.str("session_id")!!
+        w.request("session.resume", obj("""{"session_id":"$live","profile":"work"}"""), 1000, Gateway { _, _ -> snapshot }.send)
+        assertEquals("work", w.answer("prompt-d71bc25b7b", obj("""{"answers":{"d71bc25b7b":"tea"}}"""))!!.second.str("profile"))
+        // A prompt raised later in that chat too.
+        w.inbound(event("approval.request", """{"prompt_id":"a2","choices":["once","deny"]}""", generation = 2, session = live))
+        assertEquals("work", w.answer("prompt-a2", obj("""{"choice":"once"}"""))!!.second.str("profile"))
+        // A chat opened on the default profile names none.
+        w.request("session.resume", obj("""{"session_id":"$live"}"""), 1000, Gateway { _, _ -> snapshot }.send)
+        assertNull(w.answer("prompt-d71bc25b7b", JsonObject(emptyMap()))!!.second["profile"])
+    }
+
+    @Test
+    fun aPromptFromBeforeAReconnectIsNotAnsweredAsIfSent() {
+        val w = wire()
+        w.inbound(event("approval.request", """{"prompt_id":"a1","choices":["once","deny"]}""", generation = 4))
+        w.onReady(obj("""{"session_authority":true}"""))
+        // This socket does not hold it: no call can answer it, and the caller is told so.
+        assertEquals(CanonicalWire.UNKNOWN_PROMPT, w.answer("prompt-a1", obj("""{"choice":"once"}"""))!!.first)
+        // Offered again on this socket, it is answered; settled, there is nothing left to send, after a reconnect too.
+        w.inbound(event("approval.request", """{"prompt_id":"a1","choices":["once","deny"]}""", generation = 4))
+        assertEquals("approval.respond", w.answer("prompt-a1", obj("""{"choice":"once"}"""))!!.first)
+        w.inbound(event("approval.settled", """{"prompt_id":"a1"}"""))
+        w.onReady(obj("""{"session_authority":true}"""))
+        assertEquals("", w.answer("prompt-a1", obj("""{"choice":"once"}"""))!!.first)
+    }
+
+    @Test
     fun anApprovalIsAnsweredWithItsChoiceAndGeneration() {
         val w = wire()
         val shown = w.inbound(event("approval.request", """{"kind":"approval","prompt_id":"a1","command":"rm x","description":"delete","choices":["once","session","always","deny"]}""", generation = 4))
@@ -330,6 +360,9 @@ class CanonicalWireTest {
         assertEquals(obj("""{"through_message_id":406}"""), g.params("session.mutate")["payload"])
         val branched = HermesJson.decodeFromJsonElement(SessionBranched.serializer(), answer)
         assertEquals(g.params("session.transcript").str("session_id"), branched.sessionId)
+        // The newest page: the default (oldest) page of a long chat ends far before the cut the caller checks.
+        assertEquals("latest", g.params("session.transcript").str("order"))
+        assertEquals("20", g.params("session.transcript").str("limit"))
         assertEquals(branched.sessionId, branched.storedSessionId)
         assertEquals(2, branched.messageCount)
         assertEquals(listOf("Reply with exactly: one", "one"), branched.messages.map { it.text })
@@ -410,6 +443,24 @@ class CanonicalWireTest {
         // Sent once.
         w.request("prompt.submit", obj("""{"session_id":"$sid","text":"again"}"""), 1000, g.send)
         assertNull(g.params("prompt.submit")["attachments"])
+    }
+
+    @Test
+    fun imagesAttachedBeforeAReconnectAreListedOnTheNextSubmit() = runBlocking {
+        val w = wire()
+        var n = 0
+        val g = Gateway { method, _ ->
+            if (method == "image.attach_bytes") obj("""{"attached":true,"path":"/img/${++n}.png","mime":"image/png","count":1}""") else result("prompt.submit")
+        }
+        val upload = obj("""{"session_id":"$sid","content_base64":"aGk=","filename":"a.png"}""")
+        w.request("image.attach_bytes", upload, 1000, g.send)
+        w.request("image.attach_bytes", upload, 1000, g.send)
+        // The files stay on the server; the gateway takes them on a submit from any connection.
+        w.onReady(obj("""{"session_authority":true}"""))
+        // Removed while the socket was down: taken off without a call.
+        w.request("image.detach", obj("""{"session_id":"$sid","path":"/img/1.png"}"""), 1000, g.send)
+        w.request("prompt.submit", obj("""{"session_id":"$sid","text":"look"}"""), 1000, g.send)
+        assertEquals(HermesJson.parseToJsonElement("""[{"path":"/img/2.png","mime":"image/png"}]"""), g.params("prompt.submit")["attachments"])
     }
 
     @Test

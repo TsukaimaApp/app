@@ -200,8 +200,9 @@ class GatewayClient(
         timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     ): JsonObject =
         withTimeoutOrNull(timeoutMs) {
-            // Which wire the server speaks is known once it said `gateway.ready`.
-            awaitConnected()
+            // Which wire the server speaks is known once it said `gateway.ready`. A call the wire answers itself
+            // (a removed image) does not wait for a reconnect.
+            if (!wire.local(method)) awaitConnected()
             wire.request(method, params, timeoutMs, ::send)
         } ?: throw IOException("gateway request '$method' timed out after ${timeoutMs}ms")
 
@@ -223,12 +224,16 @@ class GatewayClient(
 
     /**
      * Enqueues the answer directly on the live (ready) socket; OkHttp's [WebSocket.send] is thread-safe.
-     * Returns false when there is no live socket or it refused the frame (closing, queue full): the answer
+     * Returns false when there is no live socket, it refused the frame (closing, queue full), or the gateway
+     * prompt [id] names is not one this socket holds ([CanonicalWire.UNKNOWN_PROMPT]): the answer
      * was not sent and the caller may let the user try again. The server re-offers open requests on resume.
      */
     override fun respond(id: String, result: JsonObject): Boolean {
         val socket = liveSocket ?: return false
         val (method, params) = wire.answer(id, result) ?: return socket.send(JsonRpc.encodeResult(id, result))
+        // A prompt this socket does not hold (opened before a reconnect, not resumed since) cannot be answered:
+        // not sent, so the card or notification stays answerable.
+        if (method == CanonicalWire.UNKNOWN_PROMPT) return false
         // A prompt of the gateway's wire is answered with a call. An empty method: the prompt is gone already.
         return method.isEmpty() || socket.send(JsonRpc.encodeRequest("g${internalIds.incrementAndGet()}", method, params))
     }

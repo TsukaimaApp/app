@@ -46,7 +46,7 @@ class GatewayClientTest {
     private val gateways = mutableListOf<GatewayClient>()
 
     /** Server side of one upgraded socket: records inbound text, optionally answers capabilities with ready. */
-    private inner class FakeServer(private val autoReady: Boolean = true) : WebSocketListener() {
+    private inner class FakeServer(private val autoReady: Boolean = true, private val ready: String = READY) : WebSocketListener() {
         val received = LinkedBlockingQueue<String>()
         val sockets = LinkedBlockingQueue<WebSocket>()
         val closeCodes = LinkedBlockingQueue<Int>()
@@ -57,7 +57,7 @@ class GatewayClientTest {
 
         override fun onMessage(webSocket: WebSocket, text: String) {
             received.add(text)
-            if (autoReady && method(text) == "client.capabilities") webSocket.send(READY)
+            if (autoReady && method(text) == "client.capabilities") webSocket.send(ready)
         }
 
         override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -421,8 +421,48 @@ class GatewayClientTest {
         assertEquals("tk-second", server.takeRequest().url.queryParameter("ticket"))
     }
 
+    // ---- Hermes 1.0's gateway wire ----
+
+    @Test
+    fun anAnswerToAPromptThisSocketDoesNotHoldIsNotReportedSent() = runBlocking {
+        val fake = FakeServer(ready = CANONICAL_READY)
+        upgrade(fake)
+        val gw = gateway()
+        val srq = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(TIMEOUT_S * 1000) { gw.serverRequests.first() }
+        }
+        gw.connect()
+        gw.awaitState(ConnectionState.Connected)
+        fake.next("client.capabilities")
+        fake.socket().send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"approval.request","session_id":"s1","payload":{"prompt_id":"p1","execution_generation":2,"choices":["once","deny"]}}}""",
+        )
+        assertEquals("prompt-p1", srq.await().id)
+        // Opened before a reconnect and not offered again: nothing can be sent, so the caller keeps it answerable.
+        assertFalse(gw.respond("prompt-p0", buildJsonObject { put("choice", "once") }))
+        assertTrue(gw.respond("prompt-p1", buildJsonObject { put("choice", "once") }))
+        assertEquals("p1", fake.next("approval.respond")["params"]!!.jsonObject["prompt_id"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun aRemovedImageDoesNotWaitForTheReconnect() = runBlocking {
+        val fake = FakeServer(ready = CANONICAL_READY)
+        upgrade(fake)
+        val gw = gateway(backoffMs = listOf(60_000L))
+        gw.connect()
+        gw.awaitState(ConnectionState.Connected)
+        fake.socket().close(1001, "going away")
+        gw.awaitState(ConnectionState.Reconnecting)
+        val detached = withTimeout(TIMEOUT_S * 1000) {
+            gw.request("image.detach", buildJsonObject { put("session_id", "s1"); put("path", "/img/1.png") })
+        }
+        assertEquals(JsonObject(emptyMap()), detached)
+    }
+
     private companion object {
         const val TIMEOUT_S = 5L
+        const val CANONICAL_READY =
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","session_id":"","payload":{"session_authority":{}}}}"""
         const val READY =
             """{"jsonrpc":"2.0","method":"event","params":{"type":"gateway.ready","session_id":"","payload":{"replay_epoch":1}}}"""
 

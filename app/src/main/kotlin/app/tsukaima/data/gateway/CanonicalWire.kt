@@ -54,15 +54,28 @@ class CanonicalWire(
     var active: Boolean = false
         private set
 
-    private class Prompt(val sessionId: String, val generation: Long, val kind: String)
+    /** An open prompt; [profile] is the routing `profile` its session was opened under, which its answer names too. */
+    private class Prompt(val sessionId: String, val generation: Long, val kind: String, val profile: JsonElement?)
 
     private val revisions = ConcurrentHashMap<String, Long>()
     private val generations = ConcurrentHashMap<String, Long>()
     private val subscriptions = ConcurrentHashMap<String, String>()
     private val prompts = ConcurrentHashMap<String, Prompt>()
 
+    /**
+     * The routing `profile` each session was last created or resumed under. The gateway hands a call that names
+     * no profile to its launch profile, which does not hold a chat of another profile and refuses the answer.
+     */
+    private val profiles = ConcurrentHashMap<String, JsonElement>()
+
     /** Prompt ids this client answered: their `*.settled` is not a withdrawal to show. */
     private val answered = ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * Prompt ids whose `*.settled` arrived: an answer to one has nothing left to do. Kept across sockets, unlike
+     * [prompts]: a prompt this socket does not hold may still be open, a settled one never opens again.
+     */
+    private val settled = ConcurrentHashMap.newKeySet<String>()
 
     /** Owner tokens of guarded model picks (`confirmation_required`), by "session|model|provider". */
     private val modelTokens = ConcurrentHashMap<String, String>()
@@ -78,11 +91,14 @@ class CanonicalWire(
 
     private class Contract(val parameters: Set<String>, val capabilities: Set<String>)
 
-    /** A new socket's `gateway.ready`: decides the wire and forgets what belonged to the old socket. */
+    /**
+     * A new socket's `gateway.ready`: decides the wire and forgets what belonged to the old socket. [staged] is
+     * not the socket's: the uploaded files stay on the server and are listed explicitly on the next submit, which
+     * the gateway takes from any connection, while the composer still shows their chips as ready to send.
+     */
     fun onReady(payload: JsonObject) {
         active = payload["session_authority"].let { it != null && it !is JsonNull }
         subscriptions.clear()
-        staged.clear()
         prompts.clear()
         answered.clear()
         contract = null
@@ -108,11 +124,12 @@ class CanonicalWire(
         val promptId = payload.string("prompt_id")
         if (kind != null && promptId != null) {
             val generation = payload.long("execution_generation") ?: event.generation ?: generations[sid] ?: 0L
-            prompts[promptId] = Prompt(sid, generation, kind)
+            prompts[promptId] = Prompt(sid, generation, kind, profiles[sid])
             return listOf(Frame.ServerRequest(PROMPT_PREFIX + promptId, kind, promptParams(kind, sid, promptId, payload)))
         }
         if (event.type in SETTLED && promptId != null) {
             val prompt = prompts.remove(promptId)
+            settled.add(promptId)
             if (answered.remove(promptId)) return emptyList()
             val cancel = buildJsonObject {
                 put("id", PROMPT_PREFIX + promptId)
@@ -126,17 +143,20 @@ class CanonicalWire(
 
     /**
      * The call that answers server request [id] with [result] on the new wire, or null when [id] is not one of
-     * this class's prompts (the caller then answers with a plain response frame).
+     * this class's prompts (the caller then answers with a plain response frame). An empty method: the prompt was
+     * settled already and nothing is sent. [UNKNOWN_PROMPT]: this socket does not hold the prompt (it opened on an
+     * earlier socket and no resume offered it again), so no answer can be sent and the caller must not report one.
      */
     fun answer(id: String, result: JsonObject): Pair<String, JsonObject>? {
         if (!active || !id.startsWith(PROMPT_PREFIX)) return null
         val promptId = id.removePrefix(PROMPT_PREFIX)
-        val prompt = prompts[promptId] ?: return NOTHING
+        val prompt = prompts[promptId] ?: return if (promptId in settled) NOTHING else (UNKNOWN_PROMPT to EMPTY)
         answered.add(promptId)
         val params = buildJsonObject {
             put("session_id", prompt.sessionId)
             put("execution_generation", prompt.generation)
             put("prompt_id", promptId)
+            prompt.profile?.let { put("profile", it) }
             if (prompt.kind == "approval") {
                 put("choice", result.string("choice") ?: "deny")
             } else {
@@ -146,6 +166,9 @@ class CanonicalWire(
         }
         return (if (prompt.kind == "approval") "approval.respond" else "clarify.respond") to params
     }
+
+    /** Whether [request] answers [method] here, with no call: it then needs no connected socket. */
+    fun local(method: String): Boolean = active && method == "image.detach"
 
     /** Whether [id] is a prompt of this class: a declined one gets no frame at all (it stays open, then times out). */
     fun owns(id: String): Boolean = active && id.startsWith(PROMPT_PREFIX)
@@ -157,6 +180,9 @@ class CanonicalWire(
         // `through_row_id` is this class's own key ([GatewaySession.branch]); the old wire refuses unknown keys.
         if (!active) return send(method, if (method == "session.branch") JsonObject(params - "through_row_id") else params, timeoutMs)
         val sid = params.string("session_id").orEmpty()
+        // Nothing is queued on the gateway: an image that is not listed on the next submit is not sent. Taken off
+        // here before any call, so a chip removed while the socket is down does not ride along after the reconnect.
+        if (method == "image.detach") return EMPTY.also { staged.computeIfPresent(sid) { _, list -> list.filter { it.string("path") != params.string("path") }.ifEmpty { null } } }
         // Asked first on every connection: it also tells the gateway that this client lists its attachments itself.
         describe(send)
         return when (method) {
@@ -168,8 +194,6 @@ class CanonicalWire(
                     staged.merge(sid, listOf(obj("path" to JsonPrimitive(path), "mime" to JsonPrimitive(mime)))) { old, new -> old + new }
                 }
             }
-            // Nothing is queued on the gateway: an image that is not listed on the next submit is not sent.
-            "image.detach" -> EMPTY.also { staged.computeIfPresent(sid) { _, list -> list.filter { it.string("path") != params.string("path") }.ifEmpty { null } } }
             // The gateway renders no PDF pages; the caller attaches the PDF as a file instead.
             "pdf.attach" -> throw PdfPagesUnavailable()
             "session.resume" -> resume(params, timeoutMs, send)
@@ -204,7 +228,10 @@ class CanonicalWire(
                 })
             }
         }
-        return send("session.create", request, timeoutMs).also(::adopt)
+        return send("session.create", request, timeoutMs).also { created ->
+            adopt(created)
+            created.string("session_id")?.let { route(it, params) }
+        }
     }
 
     /** `runtime.describe`, once per connection; empty when the gateway does not serve it (nothing optional is sent). */
@@ -228,6 +255,7 @@ class CanonicalWire(
         val snapshot = send("session.resume", request, timeoutMs)
         adopt(snapshot)
         val sid = snapshot.string("session_id") ?: params.string("session_id").orEmpty()
+        route(sid, params)
         // The gateway's display rows (`text`, tool rows labelled, steers unwrapped) are what the old wire returned
         // as `messages`; its own `messages` are stored rows (`content`).
         val messages = snapshot["display_messages"] as? JsonArray ?: (snapshot["messages"] as? JsonArray)?.let(::storedRows)
@@ -238,7 +266,7 @@ class CanonicalWire(
                 val kind = prompt.string("kind")?.takeIf { it in KINDS } ?: return@forEach
                 val id = prompt.string("prompt_id") ?: return@forEach
                 val generation = prompt.long("execution_generation") ?: generations[sid] ?: 0L
-                prompts[id] = Prompt(sid, generation, kind)
+                prompts[id] = Prompt(sid, generation, kind, params["profile"])
                 answered.remove(id)
                 add(buildJsonObject {
                     put("id", PROMPT_PREFIX + id)
@@ -283,8 +311,10 @@ class CanonicalWire(
         val through = params.long("through_row_id") ?: throw IOException("This message is not saved yet; try again in a moment")
         val receipt = mutate(sid, params, "branch", obj("through_message_id" to JsonPrimitive(through)), true, timeoutMs, send)
         val child = receipt.string("branched_session_id") ?: throw IOException("session.branch: malformed result: no branched_session_id")
-        // The receipt carries counts only. The child's rows are read without attaching to it.
-        val rows = runCatching { send("session.transcript", profiled(params, obj("session_id" to JsonPrimitive(child))), timeoutMs) }
+        // The receipt carries counts only. The child's rows are read without attaching to it: the newest page, whose
+        // last row is the cut the caller checks (rows are oldest first in either order; the default page is the oldest).
+        val read = obj("session_id" to JsonPrimitive(child), "order" to JsonPrimitive("latest"), "limit" to JsonPrimitive(BRANCH_ROWS))
+        val rows = runCatching { send("session.transcript", profiled(params, read), timeoutMs) }
             .getOrNull()?.get("rows") as? JsonArray
         return buildJsonObject {
             put("session_id", child)
@@ -426,6 +456,12 @@ class CanonicalWire(
         map.merge(key, value) { old, new -> maxOf(old, new) }
     }
 
+    /** Keeps the routing `profile` of [source] (none: the default) as the one [sid]'s prompts are answered under. */
+    private fun route(sid: String, source: JsonObject) {
+        if (sid.isEmpty()) return
+        source["profile"]?.let { profiles[sid] = it } ?: profiles.remove(sid)
+    }
+
     /** [body] with the routing `profile` of [source], which belongs to the envelope of every call. */
     private fun profiled(source: JsonObject, body: JsonObject): JsonObject =
         source["profile"]?.let { JsonObject(body + ("profile" to it)) } ?: body
@@ -491,6 +527,12 @@ class CanonicalWire(
 
         /** An answer to a prompt that is gone: nothing is sent. */
         private val NOTHING = "" to EMPTY
+
+        /** The method [answer] names for a prompt this socket does not hold: nothing can be sent. */
+        const val UNKNOWN_PROMPT = "unknown-prompt"
+
+        /** Rows read back from a new branch: the caller checks only the last one, so a small page will do. */
+        private const val BRANCH_ROWS = 20
         private const val DESCRIBE_TIMEOUT_MS = 15_000L
         private const val REFRESH_TIMEOUT_MS = 30_000L
 
