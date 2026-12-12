@@ -68,6 +68,7 @@ fun ConversationItem(
                     interactionSource = source,
                     indication = null,
                     role = Role.Button,
+                    onLongClickLabel = "Session options",
                     onLongClick = onLongClick,
                     onClick = onClick,
                 )

@@ -4,11 +4,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -17,6 +19,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -30,6 +35,11 @@ import app.tsukaima.ui.theme.tsukaima
  * Two-line list row (settings, cron jobs, menu items). Tappable when [onClick] is set,
  * long-pressable (480 ms) when [onLongClick] is set; with neither it is a static row.
  * Rows that are paused/disabled are dimmed by the caller via [modifier].
+ *
+ * A switch row passes [checked] (the value its trailing switch shows): the whole row then becomes one
+ * `Role.Switch` toggle for accessibility services, read as its title with the on/off state, and [onClick]
+ * flips it. The trailing slot is cleared from the semantics tree so TalkBack does not stop on the switch a
+ * second time; it still takes touches.
  */
 @Composable
 fun TsukaimaRow(
@@ -41,6 +51,7 @@ fun TsukaimaRow(
     onClick: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     danger: Boolean = false,
+    checked: Boolean? = null,
 ) {
     val colors = MaterialTheme.tsukaima
     val shape = TsukaimaShapes.row
@@ -54,13 +65,24 @@ fun TsukaimaRow(
                 .defaultMinSize(minHeight = 52.dp)
                 .clip(shape)
                 .then(
-                    if (interactive) {
+                    if (checked != null) {
+                        Modifier
+                            .pressWash(source, shape)
+                            .toggleable(
+                                value = checked,
+                                interactionSource = source,
+                                indication = null,
+                                role = Role.Switch,
+                                onValueChange = { onClick?.invoke() },
+                            )
+                    } else if (interactive) {
                         Modifier
                             .pressWash(source, shape)
                             .combinedClickable(
                                 interactionSource = source,
                                 indication = null,
                                 role = Role.Button,
+                                onLongClickLabel = "More options",
                                 onLongClick = onLongClick,
                                 onClick = onClick ?: {},
                             )
@@ -93,7 +115,7 @@ fun TsukaimaRow(
                     )
                 }
             }
-            trailing()
+            if (checked != null) Box(Modifier.clearAndSetSemantics {}) { trailing() } else trailing()
         }
     }
 }
@@ -107,7 +129,8 @@ fun SectionLabel(text: String, modifier: Modifier = Modifier) {
         color = MaterialTheme.tsukaima.ink3,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = Dimens.gutter, vertical = 8.dp),
+            .padding(horizontal = Dimens.gutter, vertical = 8.dp)
+            .semantics { heading() },
     )
 }
 

@@ -620,7 +620,7 @@ private fun SettingsPageBody(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
                 state.signInError?.let { Text(it, style = TsukaimaType.caption, color = colors.danger) }
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SecondaryButton(
                         if (state.testing) "Testing…" else "Test connection",
                         onClick = actions.onTest,
@@ -674,6 +674,7 @@ private fun SettingsPageBody(
                         TsukaimaRow(
                             title = tool.label ?: tool.name,
                             trailing = { TsukaimaSwitch(on, { actions.onToolset(tool.name, it) }) },
+                            checked = on,
                             onClick = { actions.onToolset(tool.name, !on) },
                             modifier = Modifier.bleed(12.dp),
                         )
@@ -741,6 +742,7 @@ private fun SettingsPageBody(
                     subtitle = state.liveVoiceCaption.ifEmpty { null },
                     leading = IconName.GraphicEq,
                     trailing = { TsukaimaSwitch(state.liveVoice, actions.onLiveVoice) },
+                    checked = state.liveVoice,
                     onClick = { actions.onLiveVoice(!state.liveVoice) },
                     modifier = Modifier.bleed(12.dp),
                 )
@@ -780,6 +782,7 @@ private fun SettingsPageBody(
                     subtitle = READ_SCREEN_NOTE,
                     leading = IconName.Visibility,
                     trailing = { TsukaimaSwitch(state.readScreen, actions.onReadScreen) },
+                    checked = state.readScreen,
                     onClick = { actions.onReadScreen(!state.readScreen) },
                     modifier = Modifier.bleed(12.dp),
                 )
@@ -808,6 +811,7 @@ private fun SettingsPageBody(
                                 subtitle = state.phone.shared[capability]?.takeIf { on && it.isNotBlank() } ?: phoneAccessHint(capability),
                                 leading = phoneAccessIcon(capability),
                                 trailing = { TsukaimaSwitch(on, { if (!state.phoneBusy) actions.onPhoneAccess(capability, it) }) },
+                                checked = on,
                                 onClick = { if (!state.phoneBusy) actions.onPhoneAccess(capability, !on) },
                             )
                         }
@@ -835,6 +839,7 @@ private fun SettingsPageBody(
                             subtitle = if (secure || state.appLock) null else "Set a screen lock on this phone first",
                             leading = IconName.Lock,
                             trailing = { TsukaimaSwitch(state.appLock, { if (secure || !it) actions.onAppLock(it) }) },
+                            checked = state.appLock,
                             onClick = { if (secure || state.appLock) actions.onAppLock(!state.appLock) },
                         )
                         TsukaimaRow(
@@ -859,6 +864,7 @@ private fun SettingsPageBody(
                     title = "Material You dynamic color",
                     subtitle = "Off keeps the fixed warm palette.",
                     trailing = { TsukaimaSwitch(state.materialYou, actions.onMaterialYou) },
+                    checked = state.materialYou,
                     onClick = { actions.onMaterialYou(!state.materialYou) },
                     modifier = Modifier.bleed(12.dp),
                 )
@@ -891,6 +897,7 @@ private fun SettingsPageBody(
                             subtitle = "Preview the offline state",
                             leading = IconName.CloudOff,
                             trailing = { TsukaimaSwitch(state.simulateOffline, actions.onSimulateOffline) },
+                            checked = state.simulateOffline,
                             onClick = { actions.onSimulateOffline(!state.simulateOffline) },
                         )
                     }
@@ -962,6 +969,7 @@ private fun SkillsPage(skills: List<SkillDto>, onSkill: (String, Boolean) -> Uni
                     TsukaimaRow(
                         title = skill.name,
                         trailing = { TsukaimaSwitch(enabled, { onSkill(skill.name, it) }) },
+                        checked = enabled,
                         onClick = { onSkill(skill.name, !enabled) },
                         modifier = Modifier.bleed(12.dp),
                     )
@@ -1073,6 +1081,7 @@ private fun NotifyRow(title: String, subtitle: String, on: Boolean, onChange: (B
         title = title,
         subtitle = subtitle,
         trailing = { TsukaimaSwitch(on, onChange) },
+        checked = on,
         onClick = { onChange(!on) },
     )
 }
@@ -1097,7 +1106,7 @@ private fun Section(title: String?, hint: String? = null, content: @Composable (
         // The jsx pulls the hint up by 6dp into the 10dp gap, leaving 4dp under the title.
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // A page that is one section has its title in the bar above: only the hint is left.
-            if (title != null) Text(title, style = TsukaimaType.sectionTitle, color = colors.ink1)
+            if (title != null) Text(title, style = TsukaimaType.sectionTitle, color = colors.ink1, modifier = Modifier.semantics { heading() })
             if (hint != null) Text(hint, style = TsukaimaType.caption, color = colors.ink3)
         }
         content()

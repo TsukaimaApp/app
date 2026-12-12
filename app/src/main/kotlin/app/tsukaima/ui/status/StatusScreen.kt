@@ -4,6 +4,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -50,6 +52,7 @@ import app.tsukaima.ui.components.PrimaryButton
 import app.tsukaima.ui.components.RaisedCard
 import app.tsukaima.ui.components.SecondaryButton
 import app.tsukaima.ui.components.SectionLabel
+import app.tsukaima.ui.components.SkeletonBlock
 import app.tsukaima.ui.components.Tone
 import app.tsukaima.ui.components.TsukaimaIcon
 import app.tsukaima.ui.components.TsukaimaRow
@@ -179,6 +182,7 @@ internal fun StatusContent(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OnlineBody(
     state: StatusUiState,
@@ -211,13 +215,19 @@ private fun OnlineBody(
             PairingCard(pending.platform, pending.who, pending.userId, onApprove = { onApprove(pending) })
         }
         SectionLabel("Status")
+        // The first poll has not answered yet: placeholder rows instead of an empty section.
+        if (state.hermes.status == null && state.refreshing) {
+            SkeletonBlock(Modifier.padding(horizontal = 16.dp).fillMaxWidth(0.7f).height(14.dp))
+            SkeletonBlock(Modifier.padding(horizontal = 16.dp).fillMaxWidth(0.5f).height(14.dp))
+        }
         state.facts().forEach { FactRow(it) }
         if (state.hermes.status != null) {
-            Row(
+            FlowRow(
                 Modifier
                     .fillMaxWidth()
                     .padding(start = 8.dp, end = 8.dp, top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (state.running) {
                     SecondaryButton("Restart gateway", onAskRestart, icon = IconName.RestartAlt, enabled = !state.busy)
@@ -230,6 +240,7 @@ private fun OnlineBody(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun OfflineBody(state: StatusUiState, lastKnownLabel: String, actions: StatusActions, onRetry: () -> Unit) {
     val colors = MaterialTheme.tsukaima
@@ -250,7 +261,7 @@ private fun OfflineBody(state: StatusUiState, lastKnownLabel: String, actions: S
                     color = colors.ink2,
                     modifier = Modifier.padding(top = 6.dp, bottom = 16.dp),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     PrimaryButton(if (state.refreshing) "Retrying…" else "Retry", onRetry, icon = IconName.Refresh, enabled = !state.refreshing)
                     GhostButton("Settings", actions.onSettings)
                 }

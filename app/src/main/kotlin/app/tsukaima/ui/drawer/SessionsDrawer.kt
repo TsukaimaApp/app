@@ -9,12 +9,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -25,12 +28,15 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -52,8 +58,9 @@ import app.tsukaima.ui.theme.tsukaima
  * rows, sessions grouped by profile, the archived view, and a Settings footer. Stateless apart from the open
  * long-press menu and its dialogs; the session to act on is held by id, so it survives a list refresh.
  *
- * Fills its width with the raised surface and pads itself for the system bars. The right hairline is drawn by
- * the shell (a `VerticalDivider` beside it).
+ * Fills its width with the raised surface and pads itself for the system bars, a start-edge display cutout
+ * (landscape) and the keyboard, so the search hits and the Settings footer stay reachable while typing. The
+ * right hairline is drawn by the shell (a `VerticalDivider` beside it).
  */
 @Composable
 fun SessionsDrawer(
@@ -79,13 +86,14 @@ fun SessionsDrawer(
     var renameFor by rememberSaveable { mutableStateOf<String?>(null) }
     var renameText by rememberSaveable { mutableStateOf("") }
     var deleteFor by rememberSaveable { mutableStateOf<String?>(null) }
-    val byId = (state.sessions + state.searchResults.orEmpty()).associateBy { it.id }
+    val byId = remember(state.sessions, state.searchResults) { (state.sessions + state.searchResults.orEmpty()).associateBy { it.id } }
 
     Column(
         modifier
             .fillMaxHeight()
             .background(colors.surfaceRaised)
-            .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)),
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout).only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))
+            .imePadding(),
     ) {
         DrawerHeader(state.query, onQuery)
         LazyColumn(
@@ -299,7 +307,8 @@ private fun DrawerLabel(text: String) {
         color = MaterialTheme.tsukaima.ink3,
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 12.dp, top = 16.dp, end = 12.dp, bottom = 6.dp),
+            .padding(start = 12.dp, top = 16.dp, end = 12.dp, bottom = 6.dp)
+            .semantics { heading() },
     )
 }
 

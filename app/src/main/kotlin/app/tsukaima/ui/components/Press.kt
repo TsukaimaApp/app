@@ -79,7 +79,7 @@ fun Modifier.pressWash(
  */
 fun Modifier.longPressMenu(onLongPress: () -> Unit): Modifier = this
     .semantics {
-        onLongClick {
+        onLongClick(label = "Message options") {
             onLongPress()
             true
         }
