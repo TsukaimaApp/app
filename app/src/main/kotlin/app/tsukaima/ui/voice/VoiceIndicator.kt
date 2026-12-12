@@ -48,9 +48,17 @@ private val BarAmplitude = floatArrayOf(0.3f, 0.65f, 1f, 0.65f, 0.3f)
  * expanding rings), Thinking a pulsing dot on a breathing disc, Idle (and Approval, which rests as Idle) a mic, Muted a
  * struck-through mic on a sunken disc. Flat colour only. When [onTap] is set (barge-in while speaking) the orb is a
  * button, without ripple or press feedback. Every animation is read inside `graphicsLayer`, so frames only redraw.
+ * [tapLabel] is the button's spoken action ("Interrupt", "Nudge to answer"); the caller picks it because what a tap
+ * does depends on whether live voice is on, which the orb cannot see.
  */
 @Composable
-fun VoiceIndicator(phase: VoicePhase, size: Dp, modifier: Modifier = Modifier, onTap: (() -> Unit)? = null) {
+fun VoiceIndicator(
+    phase: VoicePhase,
+    size: Dp,
+    modifier: Modifier = Modifier,
+    onTap: (() -> Unit)? = null,
+    tapLabel: String? = null,
+) {
     val shown = if (phase == VoicePhase.Approval) VoicePhase.Idle else phase
     val s = size.value
     val disc = (s * 0.62f).roundToInt().dp
@@ -71,6 +79,7 @@ fun VoiceIndicator(phase: VoicePhase, size: Dp, modifier: Modifier = Modifier, o
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
+                        onClickLabel = tapLabel,
                         onClick = onTap,
                     )
                 } else {

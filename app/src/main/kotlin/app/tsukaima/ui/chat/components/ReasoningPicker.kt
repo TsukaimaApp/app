@@ -181,7 +181,7 @@ fun ReasoningStatusLine(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClickLabel = "Server status", onClick = onClick) else Modifier)
             .heightIn(min = Dimens.hit)
             .padding(horizontal = Dimens.gutter),
         verticalAlignment = Alignment.CenterVertically,

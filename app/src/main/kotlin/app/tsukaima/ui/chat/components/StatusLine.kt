@@ -96,7 +96,7 @@ fun StatusLine(
             .then(if (meter != null || trailing != null) Modifier.fillMaxWidth() else Modifier)
             .then(
                 if (onClick != null) {
-                    Modifier.heightIn(min = Dimens.hit).clickable(role = Role.Button, onClick = onClick)
+                    Modifier.heightIn(min = Dimens.hit).clickable(role = Role.Button, onClickLabel = "Server status", onClick = onClick)
                 } else {
                     Modifier
                 },

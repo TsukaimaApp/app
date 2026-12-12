@@ -231,7 +231,8 @@ private fun AttachmentChip(a: PendingAttachment, onRemove: () -> Unit, onRetry: 
         // reaches it separately instead of losing it inside the merge.
         Row(
             modifier = Modifier
-                .clickable(enabled = failed, role = Role.Button, onClickLabel = "Retry upload", onClick = onRetry)
+                // Only a failed chip is a button: a disabled clickable would read "button, disabled" on a fine one.
+                .then(if (failed) Modifier.clickable(role = Role.Button, onClickLabel = "Retry upload", onClick = onRetry) else Modifier)
                 .semantics(mergeDescendants = true) {
                     stateDescription = when (a.status) {
                         AttachmentStatus.Uploading -> "Uploading"

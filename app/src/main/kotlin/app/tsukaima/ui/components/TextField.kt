@@ -29,6 +29,10 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -43,6 +47,10 @@ import app.tsukaima.ui.theme.tsukaima
  * accent focus ring (drawn outside the border, as the design's `0 0 0 2px` shadow), optional
  * [helper] caption, replaced by a danger-coloured [error] (with a danger border) while it is non-null. [mono] switches to Plex Mono for URLs and tokens; for a textarea pass
  * `singleLine = false`, [minLines] and optionally [maxLines] (it then scrolls).
+ *
+ * For accessibility the field itself carries [label] (original case, so TalkBack does not spell the uppercase out) as
+ * its name, so it is read with the value once the placeholder is gone, and [error] as its error state; the visual
+ * label is cleared so it is not read twice.
  */
 @Composable
 fun TsukaimaTextField(
@@ -70,10 +78,11 @@ fun TsukaimaTextField(
         label = "focusRing",
     )
     val textStyle = (if (mono) TsukaimaType.mono else TsukaimaType.body).copy(color = colors.ink1)
+    val fieldError = error
 
     Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (label != null) {
-            Text(label.uppercase(), style = TsukaimaType.label, color = colors.ink3)
+            Text(label.uppercase(), style = TsukaimaType.label, color = colors.ink3, modifier = Modifier.clearAndSetSemantics {})
         }
         BasicTextField(
             value = value,
@@ -96,7 +105,12 @@ fun TsukaimaTextField(
                 }
                 .background(colors.surfaceRaised, TsukaimaShapes.input)
                 .border(1.dp, if (error != null) colors.danger else colors.hairline, TsukaimaShapes.input)
-                .defaultMinSize(minHeight = 44.dp),
+                .defaultMinSize(minHeight = 44.dp)
+                .semantics {
+                    if (label != null) contentDescription = label
+                    // `this.` pins the semantics error() extension; a bare error() could resolve to kotlin.error() and throw.
+                    if (fieldError != null) this.error(fieldError)
+                },
             textStyle = textStyle,
             singleLine = singleLine,
             minLines = minLines,

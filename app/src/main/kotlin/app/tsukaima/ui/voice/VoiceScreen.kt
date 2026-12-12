@@ -131,7 +131,7 @@ fun VoiceScreen(
                 .padding(top = topPad, bottom = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            VoiceIndicator(voice.phase, 180.dp, onTap = actions.onVoiceTap)
+            VoiceIndicator(voice.phase, 180.dp, onTap = actions.onVoiceTap, tapLabel = voiceTapLabel(voice.phase, voice.live))
             VoiceStatusLine(
                 voiceLine(voice.phase, state.status, VoiceMode.InApp, voice.transcribing, voice.live),
                 modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 2.dp),
@@ -245,6 +245,17 @@ private fun VoiceScreenPreview(dark: Boolean, voice: VoiceState, status: AgentSt
             onModel = {},
         )
     }
+}
+
+/**
+ * The orb's spoken tap action. Live voice nudges the model to answer in every phase while the session is up (nothing
+ * once it has ended); standard voice barges in while speaking and listens again when idle, other phases ignore taps.
+ */
+internal fun voiceTapLabel(phase: VoicePhase, live: LiveInfo?): String? = when {
+    live != null -> if (live.ended == null) "Nudge to answer" else null
+    phase == VoicePhase.Speaking -> "Interrupt"
+    phase == VoicePhase.Idle -> "Listen"
+    else -> null
 }
 
 private val previewSpeaking = VoiceState(phase = VoicePhase.Speaking, startIndex = 1, revealed = mapOf("a1" to 62))

@@ -316,7 +316,7 @@ private fun FormulaDialog(tex: String, style: TextStyle, color: Color, onDismiss
         Box(
             Modifier
                 .fillMaxSize()
-                .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
+                .clickable(remember { MutableInteractionSource() }, indication = null, onClickLabel = "Dismiss", onClick = onDismiss)
                 .padding(16.dp),
             contentAlignment = Alignment.Center,
         ) {
@@ -324,8 +324,10 @@ private fun FormulaDialog(tex: String, style: TextStyle, color: Color, onDismiss
                 Modifier
                     .fillMaxWidth()
                     .background(colors.surfaceRaised, TsukaimaShapes.card)
-                    // Swallow taps so they do not reach the scrim (no click action for accessibility to announce).
+                    // Swallow taps so they do not reach the scrim (no click action for accessibility to announce), and
+                    // merge the title and formula here so they are not read as part of the scrim's Dismiss action.
                     .pointerInput(Unit) { detectTapGestures { } }
+                    .semantics(mergeDescendants = true) {}
                     .padding(start = 18.dp, end = 4.dp, top = 4.dp, bottom = 18.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {

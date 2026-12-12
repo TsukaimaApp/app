@@ -22,7 +22,9 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -128,7 +130,8 @@ fun ChatSearchBar(
                     field()
                 },
             )
-            if (count.isNotEmpty()) Text(count, style = TsukaimaType.caption, color = colors.ink2, maxLines = 1)
+            // Focus stays in the field while typing: announce "3 of 12" / "No match" as it changes.
+            if (count.isNotEmpty()) Text(count, style = TsukaimaType.caption, color = colors.ink2, maxLines = 1, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         }
         IconButton44(IconName.ArrowDownward, "Next match", onClick = onNext, enabled = total > 0, modifier = Modifier.alpha(if (total > 0) 1f else 0.45f))
         IconButton44(IconName.ArrowUpward, "Previous match", onClick = onPrevious, enabled = total > 0, modifier = Modifier.alpha(if (total > 0) 1f else 0.45f))

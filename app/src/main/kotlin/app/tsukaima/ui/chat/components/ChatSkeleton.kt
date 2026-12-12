@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.tsukaima.ui.components.SkeletonBlock
@@ -19,14 +21,16 @@ import app.tsukaima.ui.theme.tsukaima
 
 /**
  * Loading placeholder for the transcript: a user bubble, assistant text lines and a tool row; [caption] (a
- * `session.resume_progress` line) above them when the server reports one.
+ * `session.resume_progress` line) above them when the server reports one. Without a caption the skeleton reads
+ * "Loading chat" to TalkBack, since the blocks themselves have no semantics.
  */
 @Composable
 fun ChatSkeleton(modifier: Modifier = Modifier, caption: String? = null) {
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = Dimens.gutter, vertical = 8.dp),
+            .padding(horizontal = Dimens.gutter, vertical = 8.dp)
+            .then(if (caption == null) Modifier.semantics { contentDescription = "Loading chat" } else Modifier),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         if (caption != null) Text(caption, style = TsukaimaType.caption, color = MaterialTheme.tsukaima.ink3)

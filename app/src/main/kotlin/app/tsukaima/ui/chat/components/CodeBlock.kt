@@ -87,7 +87,7 @@ fun CodeBlock(
             Text(
                 text = (lang?.takeIf { it.isNotBlank() } ?: "code").uppercase(),
                 style = TsukaimaType.label,
-                color = colors.codeInk.copy(alpha = 0.55f),
+                color = colors.codeInk.copy(alpha = 0.62f), // 0.62: >= 4.5:1 on codeBg in both themes
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CodeAction(if (wrap) "Unwrap" else "Wrap", null, onClickLabel = if (wrap) "Scroll long lines sideways" else "Wrap long lines") { wrap = !wrap }
