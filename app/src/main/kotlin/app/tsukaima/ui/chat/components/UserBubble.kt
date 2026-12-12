@@ -4,10 +4,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -50,17 +50,19 @@ fun UserBubble(
     onLongPress: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.tsukaima
-    BoxWithConstraints(
+    Box(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = Dimens.gutter, vertical = 4.dp),
         contentAlignment = Alignment.CenterEnd,
     ) {
-        val bubbleMax = maxWidth * 0.82f
         Column(horizontalAlignment = Alignment.End) {
             Column(
+                // 82 % of the row, then shrink-wrapped to the text and pushed right: same cap as measuring the width
+                // with BoxWithConstraints, without its subcomposition on every transcript row.
                 modifier = Modifier
-                    .widthIn(max = bubbleMax)
+                    .fillMaxWidth(0.82f)
+                    .wrapContentWidth(Alignment.End)
                     .then(if (onLongPress != null) Modifier.longPressMenu(onLongPress) else Modifier)
                     .alpha(if (failed) 0.7f else 1f)
                     .background(colors.accentWash, BubbleShape)
@@ -87,14 +89,15 @@ fun UserBubble(
             if (waiting) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TsukaimaIcon(IconName.Schedule, contentDescription = null, size = 14.dp, tint = colors.ink3)
-                    Text("Sends when you are back online", style = TsukaimaType.caption, color = colors.ink3, modifier = Modifier.padding(start = 4.dp, end = 4.dp))
+                    // weight(fill = false): the caption wraps at large font scales instead of squeezing the button.
+                    Text("Sends when you are back online", style = TsukaimaType.caption, color = colors.ink3, modifier = Modifier.weight(1f, fill = false).padding(start = 4.dp, end = 4.dp))
                     GhostButton("Cancel", onCancel, size = ButtonSize.Sm)
                 }
             }
             if (failed) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     TsukaimaIcon(IconName.Error, contentDescription = null, size = 14.dp, tint = colors.danger)
-                    Text("Not sent", style = TsukaimaType.caption, color = colors.danger, modifier = Modifier.padding(start = 4.dp, end = 4.dp))
+                    Text("Not sent", style = TsukaimaType.caption, color = colors.danger, modifier = Modifier.weight(1f, fill = false).padding(start = 4.dp, end = 4.dp))
                     GhostButton("Dismiss", onDismiss, size = ButtonSize.Sm)
                     GhostButton("Retry", onRetry, size = ButtonSize.Sm, icon = IconName.Refresh)
                 }

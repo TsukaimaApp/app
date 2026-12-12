@@ -207,7 +207,8 @@ fun OfflineBar(savedAt: Long?, onClick: () -> Unit, modifier: Modifier = Modifie
             },
             style = TsukaimaType.ui,
             color = colors.ink1,
-            maxLines = 1,
+            // Two lines so the saved copy's date and time survive large font scales; the row grows from its min height.
+            maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
     }

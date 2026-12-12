@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -115,16 +117,25 @@ internal fun ConfirmDialogContent(
                 .semantics(mergeDescendants = true) {}
                 .padding(22.dp),
         ) {
-            Text(title, style = TsukaimaType.titleSmall, color = colors.ink1)
-            if (body != null) {
-                Text(
-                    body,
-                    style = TsukaimaType.body.copy(fontSize = 14.5.sp),
-                    color = colors.ink2,
-                    modifier = Modifier.padding(top = 8.dp),
-                )
+            // Title, body and content scroll when the card is taller than the space above the keyboard (landscape
+            // rename, a long server message at large font scales); the button row stays outside the scroll so Cancel
+            // and confirm are always reachable. fill = false keeps the card at its natural height when it fits.
+            Column(
+                Modifier
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                Text(title, style = TsukaimaType.titleSmall, color = colors.ink1)
+                if (body != null) {
+                    Text(
+                        body,
+                        style = TsukaimaType.body.copy(fontSize = 14.5.sp),
+                        color = colors.ink2,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                Column(Modifier.padding(top = if (body != null) 20.dp else 12.dp)) { content() }
             }
-            Column(Modifier.padding(top = if (body != null) 20.dp else 12.dp)) { content() }
             Row(
                 Modifier
                     .fillMaxWidth()
