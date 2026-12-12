@@ -37,4 +37,15 @@ class ImageOriginTest {
         assertEquals("tiles.example.org", ImageOrigin.host("https://Tiles.Example.org:8443/x.png"))
         assertNull(ImageOrigin.host("data:image/png;base64,AAAA"))
     }
+
+    @Test
+    fun aServerAddressWithAPathOwnsOnlyWhatIsUnderThatPath() {
+        val base = "https://hermes.example.com/hermes"
+        assertTrue(ImageOrigin.sameOrigin("https://hermes.example.com/hermes/api/files/a.png", base))
+        assertTrue("default port", ImageOrigin.sameOrigin("https://hermes.example.com:443/hermes/a.png", base))
+        assertFalse("sibling path", ImageOrigin.sameOrigin("https://hermes.example.com/other/a.png", base))
+        assertFalse("prefix trick", ImageOrigin.sameOrigin("https://hermes.example.com/hermes-evil/a.png", base))
+        assertFalse("root", ImageOrigin.sameOrigin("https://hermes.example.com/a.png", base))
+        assertFalse("dot-dot", ImageOrigin.sameOrigin("https://hermes.example.com/hermes/../a.png", base))
+    }
 }

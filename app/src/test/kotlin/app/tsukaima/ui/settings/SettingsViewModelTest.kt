@@ -513,6 +513,44 @@ class SettingsViewModelTest {
     }
 
     @Test
+    fun aSignInFromAPastedDashboardPageShowsTheRootItSavedInTheFormAndAsStored() = runBlocking<Unit> {
+        // D20: the page's own health route is the web app (404 here), Hermes answers at the root.
+        routes["/api/health"] = { json("""{"ok":true}""") }
+        routes["/auth/password-login"] = ::loginOk
+        val vm = vm()
+        vm.setServerUrl("${hostPort()}/sessions?x=1")
+        vm.setUsername("alice")
+        vm.setPassword("pw")
+
+        assertTrue(vm.signIn().isSuccess)
+
+        val expected = "http://${hostPort()}"
+        assertEquals(expected, store.settings.first().serverUrl)
+        val ui = vm.await { !it.signingIn && it.passwordSaved }
+        assertEquals(expected, ui.serverUrl)
+        assertEquals(expected, ui.storedUrl)
+        assertEquals(listOf("GET /sessions/api/health", "GET /api/health", "POST /auth/password-login"), requests.take(3))
+    }
+
+    @Test
+    fun aSignInAtAReverseProxyPathKeepsThePathInTheFormAndAsStored() = runBlocking<Unit> {
+        routes["/hermes/api/health"] = { json("""{"ok":true}""") }
+        routes["/hermes/auth/password-login"] = ::loginOk
+        val vm = vm()
+        vm.setServerUrl("${hostPort()}/hermes/")
+        vm.setUsername("alice")
+        vm.setPassword("pw")
+
+        assertTrue(vm.signIn().isSuccess)
+
+        val expected = "http://${hostPort()}/hermes"
+        val ui = vm.await { !it.signingIn && it.passwordSaved }
+        assertEquals(expected, ui.serverUrl)
+        assertEquals(expected, ui.storedUrl)
+        assertEquals(expected, creds.origin())
+    }
+
+    @Test
     fun signInFailureKeepsOldCredentials() = runBlocking<Unit> {
         routes["/auth/password-login"] = ::loginOk
         val vm = vm()

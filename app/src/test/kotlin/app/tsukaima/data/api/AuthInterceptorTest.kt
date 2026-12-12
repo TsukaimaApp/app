@@ -28,6 +28,8 @@ class AuthInterceptorTest {
     private var expectedPassword = "pw"
     private var loginResult: () -> String = { "new-token" }
     private var configuredUrl: (() -> String)? = null
+    /** The address a re-login must be made against; the server's root unless a test stores one with a path. */
+    private var loginUrl: (() -> String)? = null
     private var cleartextAllowed = true
 
     @Before
@@ -46,7 +48,7 @@ class AuthInterceptorTest {
         val settings = { Settings(serverUrl = (configuredUrl ?: ::baseUrl)(), username = "u") }
         val interceptor = AuthInterceptor(creds, settings, { cleartextAllowed }) { url, user, password ->
             loginCalls.incrementAndGet()
-            assertEquals(baseUrl(), url)
+            assertEquals((loginUrl ?: ::baseUrl)(), url)
             assertEquals("u", user)
             assertEquals(expectedPassword, password)
             loginResult()
@@ -367,5 +369,84 @@ class AuthInterceptorTest {
         val e = assertThrows(AuthException::class.java) { get(client()) }
         assertEquals("Sign in again — automatic login is disabled over unencrypted http", e.message)
         assertEquals(0, loginCalls.get())
+    }
+
+    /** Stores the credential for, and points the settings at, the server address [path] under the mock's root. */
+    private fun signedInAt(path: String): String {
+        val address = baseUrl() + path
+        creds.save("pw", "tok", address)
+        configuredUrl = { address }
+        loginUrl = { address }
+        return address
+    }
+
+    @Test
+    fun theBearerGoesToRequestsUnderAStoredAddressWithAPath() {
+        signedInAt("/hermes")
+        server.enqueue(ok())
+        assertEquals(200, get(client(), "/hermes/api/sessions"))
+        assertEquals("Bearer tok", server.takeRequest(1, TimeUnit.SECONDS)!!.headers["Authorization"])
+    }
+
+    @Test
+    fun aReloginForAnAddressWithAPathLogsInThereAndRetriesUnderIt() {
+        signedInAt("/hermes")
+        loginResult = { "fresh" }
+        server.enqueue(ok(401))
+        server.enqueue(ok())
+        assertEquals(200, get(client(), "/hermes/api/sessions"))
+        assertEquals(1, loginCalls.get())
+        assertEquals("fresh", creds.accessToken())
+        assertEquals(baseUrl() + "/hermes", creds.origin())
+        server.takeRequest(1, TimeUnit.SECONDS)!!
+        assertEquals("Bearer fresh", server.takeRequest(1, TimeUnit.SECONDS)!!.headers["Authorization"])
+    }
+
+    @Test
+    fun aSiblingPathOnTheSameHostGetsNoBearerAndItsUnauthorizedIsReturnedAsIs() {
+        signedInAt("/hermes")
+        val client = client()
+        for (path in listOf("/other/api/sessions", "/hermes-evil/api/sessions", "/hermesx/api", "/Hermes/api/sessions", "/api/sessions")) {
+            server.enqueue(ok(401))
+            assertEquals(path, 401, get(client, path))
+            val sent = server.takeRequest(1, TimeUnit.SECONDS)!!
+            assertNull(path, sent.headers["Authorization"])
+            assertNull(path, sent.headers["Cookie"])
+        }
+        assertEquals(0, loginCalls.get())
+        assertEquals("tok", creds.accessToken())
+    }
+
+    @Test
+    fun aCookieCredentialStaysUnderItsPathToo() {
+        signedInAt("/hermes")
+        creds.save("pw", "cookie:hermes_session_at=at", baseUrl() + "/hermes")
+        server.enqueue(ok())
+        server.enqueue(ok())
+        val client = client()
+        get(client, "/hermes/api/sessions")
+        get(client, "/other/api/sessions")
+        assertEquals("hermes_session_at=at", server.takeRequest(1, TimeUnit.SECONDS)!!.headers["Cookie"])
+        assertNull(server.takeRequest(1, TimeUnit.SECONDS)!!.headers["Cookie"])
+    }
+
+    @Test
+    fun noReloginWhileTheConfiguredServerIsAnotherPathOnTheSameOrigin() {
+        signedInAt("/a")
+        for (other in listOf("/b", "", "/a/b")) {
+            configuredUrl = { baseUrl() + other }
+            server.enqueue(ok(401))
+            assertEquals(other, 401, get(client(), "/a/api/sessions"))
+        }
+        assertEquals(0, loginCalls.get())
+        assertEquals("tok", creds.accessToken())
+    }
+
+    @Test
+    fun aRootAddressStillSendsTheBearerToEveryPathOfItsOrigin() {
+        creds.save("pw", "tok", baseUrl())
+        server.enqueue(ok())
+        assertEquals(200, get(client(), "/elsewhere/deep/x"))
+        assertEquals("Bearer tok", server.takeRequest(1, TimeUnit.SECONDS)!!.headers["Authorization"])
     }
 }

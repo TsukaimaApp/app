@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import app.tsukaima.data.api.ApiException
 import app.tsukaima.data.api.AuthException
 import app.tsukaima.data.api.AuthMeDto
 import app.tsukaima.data.api.CronJobDto
@@ -40,6 +41,8 @@ import app.tsukaima.data.api.WorkspacesDto
 import app.tsukaima.data.prefs.CredentialStore
 import app.tsukaima.data.prefs.ServerUrl
 import app.tsukaima.data.prefs.SettingsStore
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.io.IOException
 
 /**
  * The UI's entry point to Hermes REST: sign-in/out plus every [HermesApi] call, each returning a [Result].
@@ -74,11 +77,11 @@ class HermesRepository(
     }.flowOn(io).distinctUntilChanged()
 
     /**
-     * Normalizes [url], logs in against it, then persists the token, password, URL and username and marks
-     * onboarding done. Bad credentials yield `Result.failure(AuthException)` and persist nothing.
+     * Normalizes [url] ([probeBase]), logs in against it, then persists the token, password, URL and username and
+     * marks onboarding done. Bad credentials yield `Result.failure(AuthException)` and persist nothing.
      */
     suspend fun signIn(url: String, username: String, password: String): Result<Unit> = attempt {
-        val base = ServerUrl.normalize(url) ?: throw IllegalArgumentException("Invalid server URL: '$url'")
+        val base = probeBase(url).first
         val token = loginApi(base).login(username, password)
         withContext(io) { creds.save(password, token, base) }
         credsVersion.value++
@@ -128,8 +131,30 @@ class HermesRepository(
 
     /** Unauthenticated health check against an arbitrary [url] (the sign-in form's, before it is saved). */
     suspend fun health(url: String): Result<HealthDto> = attempt {
+        val (base, health) = probeBase(url)
+        health ?: loginApi(base).health()
+    }
+
+    /**
+     * The server address for the sign-in form's [url], with its health when that was fetched on the way. A root
+     * address is [ServerUrl.normalize]d and nothing is asked (null health). An address with a path is checked first:
+     * a pasted page of the dashboard (`/login`, `/sessions`) is no reverse-proxy sub-path, and the server answers its
+     * health route there with an error or the web app's HTML. Only when it answered so (an [ApiException] or
+     * [AuthException]; no reply at all is the path's own failure) is the root of the same scheme, host and port
+     * asked, and taken when Hermes answers there; else the path's failure is thrown.
+     */
+    private suspend fun probeBase(url: String): Pair<String, HealthDto?> {
         val base = ServerUrl.normalize(url) ?: throw IllegalArgumentException("Invalid server URL: '$url'")
-        loginApi(base).health()
+        val root = ServerUrl.normalize(base.toHttpUrl().resolve("/").toString())!!
+        if (root == base) return base to null
+        val failure = try {
+            return base to loginApi(base).health()
+        } catch (e: IOException) {
+            if (e !is ApiException && e !is AuthException) throw e
+            e
+        }
+        val rootHealth = try { loginApi(root).health() } catch (e: IOException) { throw failure }
+        return root to rootHealth
     }
 
     suspend fun status(): Result<StatusDto> = call { api.status() }

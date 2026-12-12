@@ -1,6 +1,7 @@
 package app.tsukaima.data.api
 
 import app.tsukaima.data.prefs.CredentialStore
+import app.tsukaima.data.prefs.ServerUrl
 import app.tsukaima.data.prefs.Settings
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -13,10 +14,16 @@ import kotlin.concurrent.withLock
 /**
  * Adds the bearer token and, on a 401, re-runs the password login once (single-flight) and retries.
  *
- * Credentials are bound to the origin they were saved for ([CredentialStore.origin]). The bearer is attached,
- * and a re-login attempted, only for requests to that exact `scheme://host:port`; any other request goes out
- * without a bearer and its 401 is returned as-is. A re-login also requires the configured server to be that
- * origin (so the username matches) and, over cleartext http, a [cleartextReplayAllowed] host.
+ * Credentials are bound to the server address they were saved for ([CredentialStore.origin]). The bearer is
+ * attached, and a re-login attempted, only for requests under that address ([ServerUrl.covers]: the same
+ * `scheme://host:port` and, when the address has a path such as `https://host/hermes`, a path under it); any other
+ * request, a sibling path on the same host included, goes out without a bearer and its 401 is returned as-is. A
+ * re-login also requires the configured server to be exactly that address, path included (so the username matches)
+ * and, over cleartext http, a [cleartextReplayAllowed] host.
+ *
+ * Known limit: this is an application interceptor, so it sees only the request as the app made it. A redirect that
+ * Hermes answers with, to a sibling path on the same host, is followed by OkHttp with the headers already added here
+ * (the `Authorization` or `Cookie` header) on the general client; only the image client refuses redirects.
  *
  * OkHttp interceptors are blocking, so [login] is a plain blocking function executed on the OkHttp
  * thread; it is called with the stored origin as `url`. Requests tagged [NoAuth] are passed through untouched;
@@ -37,14 +44,15 @@ class AuthInterceptor(
         // One read: a token saved for another origin can never be paired with this one.
         val stored = creds.originAndToken()
         val origin = stored.origin?.toHttpUrlOrNull()
-        if (origin == null || !sameOrigin(request.url, origin)) return chain.proceed(request)
+        if (origin == null || !ServerUrl.covers(origin, request.url)) return chain.proceed(request)
 
         val usedToken = stored.accessToken
         val first = chain.proceed(request.withBearer(usedToken))
         if (first.code != 401) keepRotatedCookies(first, usedToken)
         if (first.code != 401 || request.tag(NoReLogin::class.java) != null) return first
         val configured = settings().serverUrl.toHttpUrlOrNull()
-        if (configured == null || !sameOrigin(configured, origin)) return first // origin is mid-switch: no replay
+        // The server is mid-switch (another host, port or path): no replay.
+        if (configured == null || !sameAddress(configured, origin)) return first
         first.close()
 
         val token = refreshToken(usedToken, origin)
@@ -120,7 +128,8 @@ class AuthInterceptor(
         fresh
     }
 
-    private fun sameOrigin(a: HttpUrl, b: HttpUrl) = a.scheme == b.scheme && a.host == b.host && a.port == b.port
+    /** [a] and [b] are the same server address, path included: each covers the other. */
+    private fun sameAddress(a: HttpUrl, b: HttpUrl) = ServerUrl.covers(a, b) && ServerUrl.covers(b, a)
 
     /**
      * The stored credential on the request: a bearer token, or the sign-in cookies themselves ([COOKIE_CREDENTIAL])

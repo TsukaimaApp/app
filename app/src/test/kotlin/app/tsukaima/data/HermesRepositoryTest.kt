@@ -82,6 +82,9 @@ class HermesRepositoryTest {
 
     @Test
     fun signInPersistsSettingsAndCredsAndClearsAuthRequired() = runBlocking<Unit> {
+        // D20: the pasted path is asked first; it is no Hermes (404), the root is, so the root is what gets saved.
+        server.enqueue(MockResponse.Builder().code(404).body("""{"detail":"Not Found"}""").build())
+        server.enqueue(MockResponse.Builder().code(200).body("""{"ok":true}""").build())
         server.enqueue(
             MockResponse.Builder().code(200).addHeader("Set-Cookie", "hermes_session_at=tok1; Path=/").body("{}").build(),
         )
@@ -268,5 +271,86 @@ class HermesRepositoryTest {
         } finally {
             foreign.close()
         }
+    }
+
+    private fun health(version: String = "1.0") =
+        MockResponse.Builder().code(200).addHeader("Content-Type", "application/json").body("""{"ok":true,"version":"$version"}""").build()
+
+    private fun loginOk(token: String = "tok1") =
+        MockResponse.Builder().code(200).addHeader("Set-Cookie", "hermes_session_at=$token; Path=/").body("{}").build()
+
+    private fun nextLine() = server.takeRequest(1, TimeUnit.SECONDS)!!.let { "${it.method} ${it.url.encodedPath}" }
+
+    @Test
+    fun signInAtARootAddressSendsExactlyTheLoginAsBefore() = runBlocking<Unit> {
+        server.enqueue(loginOk())
+        assertTrue(repo.signIn(serverUrl() + "/", "alice", "pw").isSuccess)
+        assertEquals("POST /auth/password-login", nextLine())
+        assertEquals(1, server.requestCount)
+        assertEquals(serverUrl(), store.settings.first().serverUrl)
+    }
+
+    @Test
+    fun signInAtAPathWhereHermesAnswersKeepsThePath() = runBlocking<Unit> {
+        server.enqueue(health())
+        server.enqueue(loginOk())
+        assertTrue(repo.signIn(serverUrl() + "/hermes/", "alice", "pw").isSuccess)
+        assertEquals("GET /hermes/api/health", nextLine())
+        assertEquals("POST /hermes/auth/password-login", nextLine())
+        assertEquals(serverUrl() + "/hermes", store.settings.first().serverUrl)
+        assertEquals(serverUrl() + "/hermes", creds.origin())
+    }
+
+    @Test
+    fun signInAtAPastedDashboardPageFallsBackToTheRootWhereHermesAnswers() = runBlocking<Unit> {
+        // The web app's HTML at the page's health route: no Hermes there.
+        server.enqueue(MockResponse.Builder().code(200).addHeader("Content-Type", "text/html").body("<!doctype html><html></html>").build())
+        server.enqueue(health())
+        server.enqueue(loginOk())
+        assertTrue(repo.signIn(serverUrl() + "/login?next=%2F", "alice", "pw").isSuccess)
+        assertEquals("GET /login/api/health", nextLine())
+        assertEquals("GET /api/health", nextLine())
+        assertEquals("POST /auth/password-login", nextLine())
+        assertEquals(serverUrl(), store.settings.first().serverUrl)
+        assertEquals(serverUrl(), creds.origin())
+    }
+
+    @Test
+    fun signInFailsWithThePathsErrorWhenNeitherThePathNorTheRootIsHermes() = runBlocking<Unit> {
+        server.enqueue(MockResponse.Builder().code(404).body("""{"detail":"path"}""").build())
+        server.enqueue(MockResponse.Builder().code(502).body("""{"detail":"root"}""").build())
+        val error = repo.signIn(serverUrl() + "/hermes", "alice", "pw").exceptionOrNull()
+        assertEquals(404, (error as app.tsukaima.data.api.ApiException).code)
+        assertEquals(2, server.requestCount)
+        assertNull(creds.password())
+        assertEquals("", store.settings.first().serverUrl)
+    }
+
+    @Test
+    fun signInAtAPathThatCannotBeReachedFailsWithItsConnectionError() = runBlocking<Unit> {
+        val gone = MockWebServer().apply { start() }
+        val origin = gone.url("/").toString().trimEnd('/')
+        gone.close()
+        val error = repo.signIn("$origin/hermes", "alice", "pw").exceptionOrNull()
+        assertTrue(error.toString(), error is java.io.IOException && error !is app.tsukaima.data.api.ApiException)
+        assertNull(creds.password())
+    }
+
+    @Test
+    fun theFormsHealthCheckFollowsTheSameAddressRules() = runBlocking<Unit> {
+        server.enqueue(health("root"))
+        assertEquals("root", repo.health(serverUrl()).getOrThrow().version)
+        assertEquals("GET /api/health", nextLine())
+
+        server.enqueue(health("path"))
+        assertEquals("path", repo.health(serverUrl() + "/hermes").getOrThrow().version)
+        assertEquals("GET /hermes/api/health", nextLine())
+
+        server.enqueue(MockResponse.Builder().code(404).build())
+        server.enqueue(health("root"))
+        assertEquals("root", repo.health(serverUrl() + "/sessions").getOrThrow().version)
+        assertEquals("GET /sessions/api/health", nextLine())
+        assertEquals("GET /api/health", nextLine())
+        assertEquals(4, server.requestCount)
     }
 }

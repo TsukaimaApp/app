@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -336,13 +337,15 @@ class SettingsViewModel(
         _state.update { it.copy(signingIn = true, signInError = null) }
         val result = repo.signIn(s.serverUrl, s.username, s.password)
         result.onSuccess {
+            // The address actually saved: a pasted dashboard page can have become its server's root (repo.signIn).
+            val saved = settings.settings.first().serverUrl
             _state.update {
                 it.copy(
                     signingIn = false,
                     password = "",
                     passwordSaved = true,
-                    serverUrl = ServerUrl.normalize(s.serverUrl) ?: s.serverUrl,
-                    storedUrl = ServerUrl.normalize(s.serverUrl) ?: it.storedUrl,
+                    serverUrl = saved,
+                    storedUrl = saved,
                 )
             }
             _signedIn.trySend(Unit)
