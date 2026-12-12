@@ -384,6 +384,73 @@ class LiveVoiceControllerTest {
         assertEquals(listOf("interrupt", "send:list files"), r.log)
     }
 
+    /** Lets the [LiveVoiceController.INTERRUPT_SETTLE_MS] cap expire on a turn that stays live: the capped submit. */
+    private fun TestScope.cappedSubmit(r: Rig, said: String) {
+        r.status(AgentStatus.Replying)
+        settle()
+        user(r, said)
+        delegate(r, "d1")
+        advanceTimeBy(LiveVoiceController.INTERRUPT_SETTLE_MS)
+        runCurrent()
+        assertEquals(listOf("interrupt", "send:$said"), r.log)
+        // As ChatReducer.onSubmitted would: the send's turn shows live at once (the fake send leaves the status).
+        r.status(AgentStatus.Thinking("hm"))
+        settle()
+    }
+
+    @Test fun aDelegationSubmittedAtTheCapIsNotSettledByTheInterruptedTurnsEndButByItsOwn() = liveTest {
+        val r = rig()
+        cappedSubmit(r, "list files")
+        r.status(AgentStatus.Idle) // the interrupted turn's message.complete
+        settle()
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertFalse(noResult in r.thinks)
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+        r.status(AgentStatus.Thinking("hm"))
+        settle()
+        r.add(reply("a1", "Three files.", streaming = false), AgentStatus.Replying)
+        settle()
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+        r.status(AgentStatus.Idle)
+        settle()
+        assertEquals(listOf("Three files."), r.says)
+        assertFalse(noResult in r.thinks)
+        assertEquals(VoicePhase.Listening, r.state.phase)
+    }
+
+    @Test fun aCappedDelegationWhoseOwnTurnNeverComesSettlesTheGraceAfterTheInterruptedTurnsEnd() = liveTest {
+        val r = rig()
+        cappedSubmit(r, "list files")
+        advanceTimeBy(2_000)
+        runCurrent()
+        r.status(AgentStatus.Idle) // the interrupted turn's end; the own turn never shows
+        settle()
+        advanceTimeBy(LiveVoiceController.SUBMIT_SETTLE_GRACE_MS)
+        runCurrent()
+        assertTrue(r.thinks.isEmpty())
+        assertEquals(VoicePhase.Thinking, r.state.phase)
+        advanceTimeBy(LiveVoiceController.TICK_MS * 2)
+        runCurrent()
+        assertEquals(listOf(noResult), r.thinks)
+        assertEquals(VoicePhase.Listening, r.state.phase)
+    }
+
+    @Test fun aCappedDelegationWhoseStatusStaysLiveIntoItsOwnReplySpeaksItOnceAndSettlesWithinTheGrace() = liveTest {
+        val r = rig()
+        cappedSubmit(r, "list files")
+        r.add(reply("a1", "Three files. All", streaming = true), AgentStatus.Replying)
+        settle()
+        r.replace(reply("a1", "Three files. All small.", streaming = false), AgentStatus.Idle)
+        settle()
+        assertEquals(listOf("Three files.", "All small."), r.says)
+        advanceTimeBy(LiveVoiceController.SUBMIT_SETTLE_GRACE_MS + LiveVoiceController.TICK_MS * 2)
+        runCurrent()
+        assertEquals(listOf("Three files.", "All small."), r.says)
+        assertTrue(r.thinks.isEmpty())
+        assertEquals(VoicePhase.Listening, r.state.phase)
+    }
+
     @Test fun newerDelegationReplacesADeferredOne() = liveTest {
         val r = rig()
         r.status(AgentStatus.Replying)

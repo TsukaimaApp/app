@@ -231,6 +231,9 @@ One live voice session, from the controller's construction to its single end.
   `session.started` is applied again (track and `session.input_audio.mute`) once the session is up (sm-b22).
 - The voice phase is Idle unless `LiveStage.isUp` (Up, or Closing after Up). Delegation and the reply feed stay
   outside the machine and check only the stage.
+- A delegation submitted at the `INTERRUPT_SETTLE_MS` cap with the old turn still live ignores the next turn end
+  (`awaitingOldEnd`) and settles on its own turn's end, or `SUBMIT_SETTLE_GRACE_MS` after the ignored one (sm-w14,
+  sm-b20); known residual: text the old turn emits after the new bubble is still spoken.
 - Threading: runs in the controller's scope, single-threaded; fields unguarded.
 - Tests: `LiveSessionTest`, `LiveVoiceStageTest`, `LiveVoiceLifecycleBaselineTest`, `LiveVoiceControllerTest`.
 
@@ -248,7 +251,6 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 | sm-w07 | Selection frames normalised to 0..1; no coerceIn crash after rotation | |
 | sm-w08 | Assistant model apply state (attempted vs applied) | |
 | sm-w12 | Device request queue with per-request leases (DeviceQueue) | sm-b14 fixed in place |
-| sm-w14 | Live delegation: the old turn's end never settles a capped delegation | |
 | sm-w15 | Chat reducer fixes: restored status, failed echoes, fallback exit | ChatReducer's private `waiting` copy is still to be replaced by `AgentStatus.awaitsUser` |
 | sm-w17 | Connection manager account scoping: auth epoch, account pointers, wake drain, per-URL poll | |
 | sm-w18 | Drawer list and search: one superseding load per server | |

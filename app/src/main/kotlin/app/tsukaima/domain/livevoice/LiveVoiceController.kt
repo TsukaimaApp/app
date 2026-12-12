@@ -36,7 +36,9 @@ import kotlinx.serialization.json.put
  *
  * One delegation is active at a time; a newer one supersedes it at once (its tail is never spoken). When the chat's
  * turn is live it [interrupt]s it first and submits only once that turn ended (at most [INTERRUPT_SETTLE_MS]); a
- * newer delegation meanwhile replaces the waiting one. The reply is every [ChatItem.AssistantMessage] after the
+ * newer delegation meanwhile replaces the waiting one. Submitted at the cap with the old turn still live, the
+ * delegation ignores the next turn end (the old turn's) and settles only on one after it, or after
+ * [SUBMIT_SETTLE_GRACE_MS] from that ignored end. The reply is every [ChatItem.AssistantMessage] after the
  * submit's user bubble, in order (a tool-using turn shows several bubbles, often empty ones before its tools), each
  * spoken as it streams.
  * A spoken stop phrase (judged on the whole user utterance after [UTTERANCE_SETTLE_MS] of quiet, or as a delegation's
@@ -90,6 +92,18 @@ class LiveVoiceController(
     private var itemsAtSubmit = 0
     private var submittedAt = 0L
     private var turnObserved = false
+
+    /**
+     * Submitted at the [INTERRUPT_SETTLE_MS] cap while the interrupted turn was still live: the next turn end seen
+     * is that old turn's, not this delegation's, so it is ignored for settling.
+     */
+    private var awaitingOldEnd = false
+
+    /**
+     * Once the old turn's end was ignored: the first item index whose [ChatItem.AssistantMessage] proves this
+     * delegation's own turn ran (the old turn's leftovers after the new bubble do not). 0 when not restricted.
+     */
+    private var ownFrom = 0
     private var lastToolLabel: String? = null
     private var spokeAny = false // a reply sentence of the active delegation reached the voice
     private val cursors = ArrayList<ReplyCursor>() // by ordinal: the k-th assistant message since the submit
@@ -227,6 +241,8 @@ class LiveVoiceController(
         if (delegationId != null) {
             val lastUser = items.indexOfLast { it is ChatItem.UserMessage }
             itemsAtSubmit = if (lastUser >= 0) lastUser + 1 else moved(itemsAtSubmit)
+            // The own turn's start moves with the submit point (the rebuilt turn restarts after the last user bubble).
+            if (ownFrom > 0) ownFrom = if (lastUser >= 0) itemsAtSubmit else moved(ownFrom)
             var remaining = cursors.sumOf { it.consumed }
             cursors.clear()
             for (i in itemsAtSubmit until items.size) {
@@ -330,7 +346,8 @@ class LiveVoiceController(
         deferredId = null
         if (!chat.value.status.turnLive) return submit(id, prompt, context)
         // The answer spoken must be for what the user asked last: stop the running turn, and submit only once it
-        // ended (else its end would settle this delegation, and its final text could land after the new bubble).
+        // ended (its final text could land after the new bubble). Submitted at the cap with it still live, its end
+        // is ignored for settling ([awaitingOldEnd]).
         clearDelegation()
         interrupt()
         deferredId = id
@@ -351,6 +368,9 @@ class LiveVoiceController(
         itemsAtSubmit = Int.MAX_VALUE // nothing is this turn's until send appended its user bubble
         submittedAt = now()
         turnObserved = false
+        // Live only on the cap's path: begin submits at once only when idle, and the wait ends on a turn end.
+        awaitingOldEnd = chat.value.status.turnLive
+        ownFrom = 0
         lastToolLabel = null
         spokeAny = false
         offlineSince = null
@@ -422,7 +442,7 @@ class LiveVoiceController(
         for (i in itemsAtSubmit.coerceAtMost(c.items.size) until c.items.size) {
             val item = c.items[i]
             if (item is ChatItem.AssistantMessage) {
-                turnObserved = true
+                if (i >= ownFrom) turnObserved = true
                 streaming = streaming || item.streaming
                 val cursor = cursorAt(ordinal++)
                 if (cursor.cut && !cursor.flushed) {
@@ -445,6 +465,15 @@ class LiveVoiceController(
         if ((c.items.getOrNull(itemsAtSubmit - 1) as? ChatItem.UserMessage)?.failed == true) {
             speak(id, SUBMIT_FAILED) // the submit RPC failed after the bubble went in: no turn will come
             clearDelegation()
+            return
+        }
+        if (awaitingOldEnd && !live) {
+            // The interrupted turn's end, seen after a capped submit: not this delegation's. Its own turn (live
+            // status, or a reply after what is here now) settles it, else the grace counted from here does.
+            awaitingOldEnd = false
+            turnObserved = false
+            submittedAt = now()
+            ownFrom = c.items.size
             return
         }
         if (!live && !streaming && !held && (turnObserved || now() - submittedAt > SUBMIT_SETTLE_GRACE_MS)) {
@@ -534,6 +563,7 @@ class LiveVoiceController(
 
     private fun clearDelegation() {
         delegationId = null
+        awaitingOldEnd = false
         offlineSince = null
         resumedAt = null
         tickJob?.cancel()
