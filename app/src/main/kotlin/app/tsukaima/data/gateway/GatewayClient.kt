@@ -22,7 +22,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.put
 import app.tsukaima.data.api.AuthException
 import app.tsukaima.data.api.CleartextGuard
@@ -230,6 +232,12 @@ class GatewayClient(
      * Returns false when there is no live socket, it refused the frame (closing, queue full), or the gateway
      * prompt [id] names is not one this socket holds ([CanonicalWire.UNKNOWN_PROMPT]): the answer
      * was not sent and the caller may let the user try again. The server re-offers open requests on resume.
+     *
+     * On Hermes 1.0 the answer is a call (`approval.respond` / `clarify.respond`) sent under a [pending] id, so
+     * its reply is read on [scope] (pr:F3): an error reply (permission_denied, stale_generation, invalid_params)
+     * or `status: already_resolved` (the prompt timed out on the server) means the answer did not count, and a
+     * `request.cancel {id, method, reason: "refused"}` goes out on [events] so the card and notification do not
+     * keep claiming it was answered. A closed socket or no reply in time is not a refusal: nothing is emitted.
      */
     override fun respond(id: String, result: JsonObject): Boolean {
         val socket = liveSocket ?: return false
@@ -238,7 +246,36 @@ class GatewayClient(
         // not sent, so the card or notification stays answerable.
         if (method == CanonicalWire.UNKNOWN_PROMPT) return false
         // A prompt of the gateway's wire is answered with a call. An empty method: the prompt is gone already.
-        return method.isEmpty() || socket.send(JsonRpc.encodeRequest("g${internalIds.incrementAndGet()}", method, params))
+        if (method.isEmpty()) return true
+        val callId = "t${requestIds.incrementAndGet()}"
+        val reply = CompletableDeferred<JsonObject>()
+        pending[callId] = reply // before the send, so a fast reply finds it
+        if (!socket.send(JsonRpc.encodeRequest(callId, method, params))) {
+            pending.remove(callId)
+            return false
+        }
+        scope.launch {
+            val refused = try {
+                withTimeoutOrNull(DEFAULT_TIMEOUT_MS) { reply.await() }?.get("status")
+                    .let { (it as? JsonPrimitive)?.contentOrNull == ALREADY_RESOLVED }
+            } catch (_: RpcException) {
+                true
+            } catch (_: GatewayClosedException) {
+                false
+            } finally {
+                pending.remove(callId)
+            }
+            if (refused) {
+                val cancel = buildJsonObject {
+                    put("id", id)
+                    put("method", method.substringBefore('.'))
+                    put("reason", REFUSED_REASON)
+                }
+                val sid = (params["session_id"] as? JsonPrimitive)?.contentOrNull.orEmpty()
+                _events.tryEmit(Frame.Event("request.cancel", sid, null, cancel))
+            }
+        }
+        return true
     }
 
     /** Like [respond], with a JSON-RPC error frame. */
@@ -480,5 +517,11 @@ class GatewayClient(
         const val READY_EVENT = "gateway.ready"
         const val NORMAL_CLOSE_CODE = 1000
         const val HEARTBEAT_CLOSE_CODE = 4000
+
+        /** The gateway's reply to an answer for a prompt that is gone (it timed out, or another client answered). */
+        const val ALREADY_RESOLVED = "already_resolved"
+
+        /** `request.cancel` reason for an answer the gateway did not take (not `resolved`, which marks an answered card). */
+        const val REFUSED_REASON = "refused"
     }
 }

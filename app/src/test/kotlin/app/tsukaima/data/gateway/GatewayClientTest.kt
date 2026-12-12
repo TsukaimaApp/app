@@ -8,6 +8,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.CoroutineStart
@@ -468,6 +469,84 @@ class GatewayClientTest {
         assertFalse(gw.respond("prompt-p0", buildJsonObject { put("choice", "once") }))
         assertTrue(gw.respond("prompt-p1", buildJsonObject { put("choice", "once") }))
         assertEquals("p1", fake.next("approval.respond")["params"]!!.jsonObject["prompt_id"]!!.jsonPrimitive.content)
+    }
+
+    /**
+     * Connects on Hermes 1.0's wire, offers approval prompt `p1` of session `s1`, answers it, and returns the
+     * server socket, the id the `approval.respond` call went out under, and every event the client emits from
+     * before the connect on.
+     */
+    private fun answeredApproval(fake: FakeServer): Triple<WebSocket, String, LinkedBlockingQueue<Frame.Event>> = runBlocking {
+        val gw = gateway()
+        val events = LinkedBlockingQueue<Frame.Event>()
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { gw.events.collect { events.add(it) } }
+        val srq = async(Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(TIMEOUT_S * 1000) { gw.serverRequests.first() }
+        }
+        gw.connect()
+        gw.awaitState(ConnectionState.Connected)
+        fake.next("client.capabilities")
+        val ws = fake.socket()
+        ws.send(
+            """{"jsonrpc":"2.0","method":"event","params":{"type":"approval.request","session_id":"s1","payload":{"prompt_id":"p1","execution_generation":2,"choices":["once","deny"]}}}""",
+        )
+        assertEquals("prompt-p1", srq.await().id)
+        assertTrue(gw.respond("prompt-p1", buildJsonObject { put("choice", "once") }))
+        Triple(ws, fake.next("approval.respond")["id"]!!.jsonPrimitive.content, events)
+    }
+
+    private fun LinkedBlockingQueue<Frame.Event>.nextCancel(waitMs: Long = TIMEOUT_S * 1000): Frame.Event? {
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
+        while (true) {
+            val left = deadline - System.nanoTime()
+            val ev = poll(left.coerceAtLeast(0), TimeUnit.NANOSECONDS) ?: return null
+            if (ev.type == "request.cancel") return ev
+        }
+    }
+
+    private fun assertRefusedCancel(ev: Frame.Event?) {
+        assertNotNull("expected a request.cancel", ev)
+        assertEquals("s1", ev!!.sessionId)
+        assertEquals("prompt-p1", ev.payload["id"]!!.jsonPrimitive.content)
+        assertEquals("approval", ev.payload["method"]!!.jsonPrimitive.content)
+        assertEquals("refused", ev.payload["reason"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun anAnswerTheGatewayRefusesWithAnErrorWithdrawsThePromptAsRefused() {
+        val fake = FakeServer(ready = CANONICAL_READY)
+        upgrade(fake)
+        val (ws, callId, events) = answeredApproval(fake)
+        ws.send("""{"jsonrpc":"2.0","id":"$callId","error":{"code":4003,"message":"permission_denied"}}""")
+        assertRefusedCancel(events.nextCancel())
+    }
+
+    @Test
+    fun anAnswerToAPromptTheGatewayAlreadyResolvedWithdrawsThePromptAsRefused() {
+        val fake = FakeServer(ready = CANONICAL_READY)
+        upgrade(fake)
+        val (ws, callId, events) = answeredApproval(fake)
+        ws.send("""{"jsonrpc":"2.0","id":"$callId","result":{"status":"already_resolved"}}""")
+        assertRefusedCancel(events.nextCancel())
+    }
+
+    @Test
+    fun anAnswerTheGatewayTakesWithdrawsNothing() {
+        val fake = FakeServer(ready = CANONICAL_READY)
+        upgrade(fake)
+        val (ws, callId, events) = answeredApproval(fake)
+        ws.send("""{"jsonrpc":"2.0","id":"$callId","result":{"status":"resolved"}}""")
+        assertEquals(null, events.nextCancel(waitMs = 300))
+    }
+
+    @Test
+    fun aSocketThatClosesBeforeTheAnswerIsRepliedToIsNotARefusal() {
+        val fake = FakeServer(ready = CANONICAL_READY)
+        upgrade(fake)
+        upgrade(FakeServer(ready = CANONICAL_READY)) // the client reconnects after the close
+        val (ws, _, events) = answeredApproval(fake)
+        ws.close(1001, "going away")
+        assertEquals(null, events.nextCancel(waitMs = 300))
     }
 
     @Test
