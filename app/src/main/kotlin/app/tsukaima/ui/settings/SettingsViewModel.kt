@@ -79,6 +79,7 @@ data class SettingsUiState(
     val signingIn: Boolean = false,
     val signInError: String? = null,
     val testing: Boolean = false,
+    /** The last [SettingsViewModel.testConnection]'s answer, for the URL now in the field; editing the URL drops it. */
     val testResult: String? = null,
     val profiles: List<ProfileDto> = emptyList(),
     val profile: String = "default",
@@ -140,6 +141,14 @@ data class SettingsUiState(
     val urlChangedWithoutSignIn: Boolean
         get() = storedUrl.isNotEmpty() && serverUrl.isNotBlank() &&
             (ServerUrl.normalize(serverUrl) ?: serverUrl) != storedUrl
+
+    /**
+     * An account operation (sign-in or sign-out) is running. The two are one flag in effect: each is refused while
+     * either runs, since a sign-out landing under a sign-in (or the reverse) leaves the stored credentials and the
+     * form disagreeing about who is signed in.
+     */
+    val accountBusy: Boolean
+        get() = signingIn || signingOut
 }
 
 class SettingsViewModel(
@@ -260,13 +269,17 @@ class SettingsViewModel(
 
     // ---- form ----------------------------------------------------------------------------
 
-    fun setServerUrl(v: String) = _state.update { it.copy(serverUrl = v, signInError = null) }
+    /** A different URL also drops [SettingsUiState.testResult]: it answered for the URL that was there before. */
+    fun setServerUrl(v: String) = _state.update {
+        it.copy(serverUrl = v, signInError = null, testResult = if (v == it.serverUrl) it.testResult else null)
+    }
     fun setUsername(v: String) = _state.update { it.copy(username = v, signInError = null) }
     fun setPassword(v: String) = _state.update { it.copy(password = v, signInError = null) }
 
     /**
      * Health check against the form's server; the result is "Hermes <version>" or the error text. An HTTP refusal
-     * (e.g. the Host guard's 400) shows the server's reason; only a failure with no reply is "Can't reach".
+     * (e.g. the Host guard's 400) shows the server's reason; only a failure with no reply is "Can't reach". A result
+     * that lands after the URL field changed is dropped: it would be shown under a URL it never tested.
      */
     fun testConnection() {
         if (_state.value.testing) return
@@ -284,7 +297,7 @@ class SettingsViewModel(
                     onFailure = { e -> refusalText(e)?.let { "Hermes at $target answered: $it" } ?: "Can't reach Hermes at $target" },
                 )
             }
-            _state.update { it.copy(testing = false, testResult = text) }
+            _state.update { it.copy(testing = false, testResult = if (it.serverUrl == input) text else null) }
         }
     }
 
@@ -295,11 +308,13 @@ class SettingsViewModel(
 
     /**
      * Signs in with the form's values. Nothing is saved unless the server accepts them (see
-     * [HermesRepository.signIn]). Failure leaves [SettingsUiState.signInError] set and the form intact.
+     * [HermesRepository.signIn]). Failure leaves [SettingsUiState.signInError] set and the form intact. Refused
+     * while a sign-in or a sign-out runs ([SettingsUiState.accountBusy]).
      */
     suspend fun signIn(): Result<Unit> {
         val s = _state.value
         if (s.signingIn) return Result.failure(IllegalStateException("Sign-in already in progress"))
+        if (s.signingOut) return Result.failure(IllegalStateException("Sign-out in progress"))
         if (s.password.isEmpty()) {
             val e = IllegalArgumentException("Enter your password")
             _state.update { it.copy(signInError = e.message) }
@@ -348,10 +363,14 @@ class SettingsViewModel(
     /**
      * Signs out ([HermesRepository.signOut]: credentials cleared, gateway disconnected, back to first run), then
      * [onSignedOut] clears notifications and stops the foreground service. The form forgets the password and every
-     * server-side list; the URL and username stay for the next sign-in.
+     * server-side list; the URL and username stay for the next sign-in. Refused while a sign-in or a sign-out runs
+     * ([SettingsUiState.accountBusy]); a confirmation tapped during a sign-in just closes.
      */
     fun signOut() {
-        if (_state.value.signingOut) return
+        if (_state.value.accountBusy) {
+            _state.update { it.copy(confirmSignOut = false) }
+            return
+        }
         _state.update { it.copy(confirmSignOut = false, signingOut = true) }
         loadJob?.cancel()
         viewModelScope.launch {

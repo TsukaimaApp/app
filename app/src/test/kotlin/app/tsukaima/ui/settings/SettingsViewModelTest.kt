@@ -792,6 +792,78 @@ class SettingsViewModelTest {
         connection.stop()
     }
 
+    /** [sm-b59] A sign-in tapped while a sign-out is still ending the server session is refused: nothing is sent. */
+    @Test
+    fun signInIsRefusedWhileASignOutRuns() = runBlocking<Unit> {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        routes["/auth/logout"] = { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); json("{}") }
+        routes["/auth/password-login"] = ::loginOk
+        signedInStore()
+        val vm = vm()
+        vm.await { it.passwordSaved }
+        try {
+            vm.signOut()
+            assertTrue(vm.state.value.accountBusy)
+            vm.setServerUrl(hostPort()); vm.setUsername("alice"); vm.setPassword("pw")
+            assertTrue(vm.signIn().isFailure)
+            assertFalse(vm.state.value.signingIn)
+        } finally {
+            gate.countDown()
+        }
+        withTimeout(STORE_TIMEOUT_MS) { vm.signedOut.first() }
+        assertFalse("POST /auth/password-login" in requests)
+        assertNull(creds.password())
+        assertFalse(vm.state.value.accountBusy)
+    }
+
+    /** [sm-b59] A sign-out confirmed while a sign-in is waiting on the server is refused; the sign-in lands. */
+    @Test
+    fun signOutIsRefusedWhileASignInRuns() = runBlocking<Unit> {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        routes["/auth/password-login"] = { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); loginOk() }
+        val vm = seededVm()
+        vm.setServerUrl(hostPort()); vm.setUsername("alice"); vm.setPassword("pw")
+        try {
+            vm.onSignIn()
+            vm.await { it.signingIn }
+            vm.askSignOut(true)
+            vm.signOut()
+            assertFalse(vm.state.value.signingOut)
+            assertFalse(vm.state.value.confirmSignOut)
+        } finally {
+            gate.countDown()
+        }
+        withTimeout(STORE_TIMEOUT_MS) { vm.signedIn.first() }
+        vm.await { !it.accountBusy }
+        assertEquals("pw", creds.password())
+        assertTrue(awaitStore { it.onboarded }.onboarded)
+    }
+
+    /** [sm-b60] A test result answers for the URL it tested: editing the URL drops it, also one still in flight. */
+    @Test
+    fun aConnectionTestResultDoesNotOutliveAnEditOfItsUrl() = runBlocking<Unit> {
+        val gate = java.util.concurrent.CountDownLatch(1)
+        routes["/api/health"] = { gate.await(10, java.util.concurrent.TimeUnit.SECONDS); json("""{"ok":true,"version":"0.9.2"}""") }
+        val vm = vm()
+        vm.setServerUrl(hostPort())
+        try {
+            vm.testConnection()
+            vm.await { it.testing }
+            vm.setServerUrl("other.example:9119") // edited while the test runs
+        } finally {
+            gate.countDown()
+        }
+        assertNull(vm.await { !it.testing }.testResult)
+
+        vm.setServerUrl(hostPort())
+        vm.testConnection()
+        assertEquals("Hermes 0.9.2", vm.await { it.testResult != null && !it.testing }.testResult)
+        vm.setServerUrl(hostPort()) // no change: kept
+        assertEquals("Hermes 0.9.2", vm.state.value.testResult)
+        vm.setServerUrl("${hostPort()}/")
+        assertNull(vm.state.value.testResult)
+    }
+
     // ---- v0.5.0 --------------------------------------------------------------------------------------------
 
     @Test
