@@ -175,6 +175,9 @@ data class ChatUiState(
     /** How many background commands are running now: the status line's "2 running". */
     val runningProcesses: Int get() = processes.count { it.running }
 
-    /** A new chat with nothing in it yet (shows the working-directory picker). */
-    val empty: Boolean get() = isNew && chat.items.isEmpty() && !loading
+    /**
+     * A new chat with nothing in it yet (shows the working-directory picker). A message sent offline counts as
+     * something: it waits in the transcript, with its Cancel, rather than vanishing behind the picker.
+     */
+    val empty: Boolean get() = isNew && chat.items.isEmpty() && outbox.isEmpty() && !loading
 }

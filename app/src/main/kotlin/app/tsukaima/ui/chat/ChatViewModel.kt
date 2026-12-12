@@ -290,6 +290,10 @@ class ChatViewModel(
     @OptIn(FlowPreview::class)
     private fun startOffline() {
         offline.start(transcript = storedSessionId != null)
+        // A new chat keeps its draft and waiting messages under "new" only until it has a stored id; then they move
+        // there, so they neither leak into the next new chat nor go missing when this one is reopened. The first id
+        // only: a later rotation (compaction) keeps the key, as it does for a resumed chat.
+        if (storedSessionId == null) launch { _state.map { it.chat.storedSessionId }.filterNotNull().first().let(offline::rekey) }
         launch {
             backend.settings.filterNotNull().map { it.offlineSendMinutes }.distinctUntilChanged()
                 .collect { minutes -> _state.update { it.copy(offlineSendMinutes = minutes) } }
@@ -351,11 +355,18 @@ class ChatViewModel(
             } catch (_: GatewayClosedException) {
                 notConnected = true // not connected yet, or dropped: retried on Connected
             } catch (e: Exception) {
-                val message = "Couldn’t open the chat: ${e.message ?: "gateway error"}"
-                backend.toast(message)
-                _state.update { it.copy(openError = message) } // nothing retries while the socket stays up: the chat offers Retry
-                // Voice stops waiting for the history and shows why (a later Connected may still retry the open).
-                if (history.value == ChatHistory.Loading) history.value = ChatHistory.Failed(message)
+                if (backend.connection.value != ConnectionState.Connected) {
+                    // Hermes unreachable: the request waited out its timeout rather than failing closed. The chat
+                    // stays as it is offline (a stored one with no saved copy shows an empty transcript) and opens
+                    // on Connected, without a technical toast.
+                    notConnected = true
+                } else {
+                    val message = "Couldn’t open the chat: ${e.message ?: "gateway error"}"
+                    backend.toast(message)
+                    _state.update { it.copy(openError = message) } // nothing retries while the socket stays up: the chat offers Retry
+                    // Voice stops waiting for the history and shows why (a later Connected may still retry the open).
+                    if (history.value == ChatHistory.Loading) history.value = ChatHistory.Failed(message)
+                }
             } finally {
                 opening = false
                 _state.update { it.copy(loading = false) }

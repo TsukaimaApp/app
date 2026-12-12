@@ -1,5 +1,6 @@
 package app.tsukaima.ui.chat
 
+import app.tsukaima.data.ChatStore
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.OutboxMessage
 import app.tsukaima.domain.chat.SavedChat
@@ -12,7 +13,8 @@ import kotlinx.coroutines.launch
 
 /**
  * The chat without Hermes: the transcript saved on the phone, the composer's draft, and the messages written offline
- * (the outbox). [key] names the chat in the store: its stored session id, or [app.tsukaima.data.ChatStore.NEW_CHAT].
+ * (the outbox). [key] names the chat in the store: its stored session id, or [app.tsukaima.data.ChatStore.NEW_CHAT]
+ * until a new chat first binds one ([rekey]).
  *
  * An offline message waits [app.tsukaima.data.prefs.Settings.offlineSendMinutes] for the connection. Back in time,
  * it is sent like a typed one ([deliver]); too late, it returns to the composer as a draft, because a message that
@@ -23,7 +25,7 @@ internal class ChatOffline(
     private val backend: ChatBackend,
     private val scope: CoroutineScope,
     private val state: MutableStateFlow<ChatUiState>,
-    private val key: String,
+    private var key: String,
     private val deliver: (String) -> Boolean,
     private val nextId: () -> String,
 ) {
@@ -31,17 +33,24 @@ internal class ChatOffline(
     private val timers = mutableMapOf<String, Job>()
     private val minutes get() = state.value.offlineSendMinutes
 
+    /** The last outbox write: each waits for it, so the snapshots land in the order taken ([persist]). */
+    private var outboxWrite: Job? = null
+
+    /** [start]'s load: [rekey] waits for it, so what the phone kept under the old key is read before it is forgotten. */
+    private var loading: Job? = null
+
     /**
      * Loads what the phone kept for this chat: the draft (unless the composer already has text), the waiting
      * messages (those past their wait go to the composer), and with [transcript] the saved copy, shown until
      * Hermes' history replaces it. Nothing is shown over a transcript that is already there.
      */
     fun start(transcript: Boolean) {
-        scope.launch {
-            store.draft(key)?.takeIf { it.isNotBlank() }?.let { draft ->
+        loading = scope.launch {
+            val at = key // read once: a [rekey] meanwhile must not split the draft and the outbox between two keys
+            store.draft(at)?.takeIf { it.isNotBlank() }?.let { draft ->
                 state.update { if (it.input.isEmpty()) it.copy(input = draft) else it }
             }
-            val kept = store.outbox(key)
+            val kept = store.outbox(at)
             if (kept.isNotEmpty()) {
                 state.update { it.copy(outbox = kept) }
                 // One whose wait ran out while the app was closed is a draft again, without a word; the rest wait on.
@@ -49,7 +58,7 @@ internal class ChatOffline(
                 kept.forEach { m -> if (minutes <= 0 || now >= SavedChat.expiresAt(m, minutes)) toComposer(m.id) else arm(m) }
             }
             if (!transcript) return@launch
-            val saved = store.transcript(key) ?: return@launch
+            val saved = store.transcript(at) ?: return@launch
             state.update {
                 if (it.chat.items.isNotEmpty() || it.chat.liveSessionId != null) it
                 else it.copy(chat = it.chat.copy(items = SavedChat.items(saved)), savedAt = saved.at)
@@ -95,6 +104,27 @@ internal class ChatOffline(
         scope.launch { store.saveTranscript(storedId, SavedChat.save(items, WallClock.now())) }
     }
 
+    /**
+     * A new chat got its stored id [storedId]: its draft and waiting messages move there from
+     * [app.tsukaima.data.ChatStore.NEW_CHAT], which is forgotten, so the next new chat starts clean. Once only:
+     * a chat already keyed by a stored id keeps it.
+     */
+    fun rekey(storedId: String) {
+        if (key != ChatStore.NEW_CHAT) return
+        val old = key
+        key = storedId
+        val load = loading
+        val previous = outboxWrite
+        // After the load and any outbox write still going to the old key, so none lands there once it is forgotten.
+        outboxWrite = scope.launch {
+            load?.join()
+            previous?.join()
+            store.saveDraft(storedId, state.value.input)
+            store.saveOutbox(storedId, state.value.outbox)
+            store.forget(old)
+        }
+    }
+
     /** The session was deleted: nothing of it stays on the phone. */
     fun forget(storedId: String) {
         timers.values.forEach(Job::cancel)
@@ -135,8 +165,18 @@ internal class ChatOffline(
         state.update { it.copy(input = if (it.input.isBlank()) text else it.input.trimEnd() + "\n\n" + text) }
     }
 
+    /**
+     * Writes the outbox as it is now. The writes are chained: each replaces the whole outbox, and the store runs them
+     * on IO threads that may take them out of order, so an older snapshot landing last would bring back messages
+     * already sent.
+     */
     private fun persist() {
         val messages = state.value.outbox
-        scope.launch { store.saveOutbox(key, messages) }
+        val at = key
+        val previous = outboxWrite
+        outboxWrite = scope.launch {
+            previous?.join()
+            store.saveOutbox(at, messages)
+        }
     }
 }

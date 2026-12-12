@@ -215,7 +215,11 @@ class ChatViewModelTest {
                 if (text.isNullOrBlank()) savedDrafts.remove(key) else savedDrafts[key] = text
             }
             override suspend fun outbox(key: String) = outboxes[key].orEmpty()
+
+            /** One-shot: the next outbox write waits for this gate, as a write still on its way to the disk does. */
+            var nextOutboxGate: CompletableDeferred<Unit>? = null
             override suspend fun saveOutbox(key: String, messages: List<app.tsukaima.domain.chat.OutboxMessage>) {
+                nextOutboxGate?.let { gate -> nextOutboxGate = null; gate.await() }
                 outboxes[key] = messages
             }
             override suspend fun forget(key: String) {
@@ -1860,6 +1864,105 @@ class ChatViewModelTest {
         advanceTimeBy(1_000)
         runCurrent()
         assertNull(b.store.savedDrafts[stored])
+    }
+
+    @Test
+    fun aMessageSentOfflineInANewChatShowsAsWaitingInsteadOfThePicker() = runTest(dispatcher) {
+        virtualClock()
+        val b = backend().apply {
+            connection.value = ConnectionState.Reconnecting
+            hermes.value = HermesState(reachable = false)
+            transport.failing += "session.create"
+        }
+        val vm = vm(b)
+        runCurrent()
+        assertTrue(vm.state.value.empty)
+        assertTrue(vm.state.value.sendsOffline)
+
+        vm.setInput("Book the table for eight.")
+        vm.send()
+        runCurrent()
+        val s = vm.state.value
+        assertEquals(1, s.outbox.size)
+        assertTrue(s.chat.items.isEmpty())
+        assertFalse(s.empty) // the transcript shows the waiting message and its Cancel
+    }
+
+    @Test
+    fun aNewChatsDraftMovesToItsStoredIdOnceCreated() = runTest(dispatcher) {
+        val newChat = app.tsukaima.data.ChatStore.NEW_CHAT
+        val b = backend()
+        val vm = vm(b)
+        runCurrent()
+        assertEquals(stored, vm.state.value.chat.storedSessionId)
+
+        vm.setInput("a thought for this chat only")
+        advanceTimeBy(1_000)
+        runCurrent()
+        assertEquals("a thought for this chat only", b.store.savedDrafts[stored])
+        assertFalse(newChat in b.store.savedDrafts)
+        assertFalse(newChat in b.store.outboxes)
+    }
+
+    @Test
+    fun aNewChatsOfflineMessageWaitsUnderItsStoredIdNotTheNextNewChats() = runTest(dispatcher) {
+        virtualClock()
+        val newChat = app.tsukaima.data.ChatStore.NEW_CHAT
+        val b = backend().apply { store.savedDrafts[newChat] = "left in the new chat" }
+        val vm = vm(b)
+        runCurrent()
+        assertEquals("left in the new chat", vm.state.value.input) // loaded from "new", then moved
+        assertEquals("left in the new chat", b.store.savedDrafts[stored])
+        assertFalse(newChat in b.store.savedDrafts)
+
+        b.hermes.value = HermesState(reachable = false)
+        runCurrent()
+        vm.send()
+        runCurrent()
+        assertEquals(1, b.store.outboxes[stored]?.size)
+        assertFalse(newChat in b.store.outboxes)
+    }
+
+    @Test
+    fun outboxWritesLandInTheOrderTaken() = runTest(dispatcher) {
+        virtualClock()
+        val b = backend().apply { transport.on("session.resume", obj(resumeJson)) }
+        val vm = vm(b, stored)
+        runCurrent()
+        b.hermes.value = HermesState(reachable = false)
+        runCurrent()
+
+        // The first write is slow; the second, taken later with both messages, must not be overwritten by it.
+        val gate = CompletableDeferred<Unit>()
+        b.store.nextOutboxGate = gate
+        vm.setInput("first")
+        vm.send()
+        runCurrent()
+        vm.setInput("second")
+        vm.send()
+        runCurrent()
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(listOf("first", "second"), b.store.outboxes[stored]?.map { it.text })
+    }
+
+    @Test
+    fun openingWhileHermesIsUnreachableWaitsForTheConnectionWithoutAnError() = runTest(dispatcher) {
+        val b = backend().apply {
+            connection.value = ConnectionState.Reconnecting
+            transport.crashing += "session.create" // stands in for the request's timeout while unreachable
+        }
+        val vm = vm(b)
+        advanceUntilIdle()
+        assertNull(vm.state.value.openError)
+        assertTrue(b.toasts.isEmpty())
+        assertTrue(vm.state.value.empty) // still the new chat's picker, not the open-failed screen
+
+        b.transport.crashing -= "session.create"
+        b.connection.value = ConnectionState.Connected
+        advanceUntilIdle()
+        assertNull(vm.state.value.openError)
+        assertEquals(stored, vm.state.value.chat.storedSessionId)
     }
 
     @Test
