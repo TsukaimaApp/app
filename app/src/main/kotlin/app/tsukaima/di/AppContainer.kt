@@ -406,7 +406,7 @@ class AppContainer(context: Context) {
         appContext, appScope, turnEvents, connection.serverRequests, gateway.state, settings,
     ).also { updater ->
         updater.start()
-        answeredRequestIds.addListener { updater.closeApprovals() }
+        answeredRequestIds.addListener(updater::closeApproval)
     }
 
     /** Answers approvals from notification buttons, by srq id only, at most once. */
@@ -466,10 +466,12 @@ class AppContainer(context: Context) {
 
     /**
      * App-wide half of a sign-out, after [HermesRepository.signOut] cleared the credentials and dropped the socket:
-     * no notification (or its dead buttons) survives and the foreground service goes.
+     * no notification (or its dead buttons) survives, phone access is off with no grant left, and the foreground
+     * service goes.
      */
     fun signedOut() {
         notifications.signedOut()
+        devices.signedOut() // phone access switches and grants were given for the account that left
         GatewayService.stop(appContext)
         visibleLiveSessionId.value = null
         appScope.launch {

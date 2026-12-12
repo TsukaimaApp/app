@@ -404,6 +404,34 @@ class DeviceControllerTest {
     }
 
     @Test
+    fun signingOutClearsTheSwitchesAndEveryGrant() = runTest {
+        val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health), always = setOf("health.write:weight"))))
+        rig.api.queue += request("r1", "health.summary", steps)
+        rig.controller.start()
+        runCurrent()
+        rig.controller.answer(DeviceChoice.Session)
+        runCurrent()
+        assertEquals(1, rig.api.completed.size)
+
+        rig.controller.signedOut()
+        runCurrent()
+        assertTrue(rig.store.state.enabled.isEmpty() && rig.store.state.always.isEmpty())
+        assertEquals("tsukaima-test", rig.store.state.deviceId)
+        assertEquals(DeviceUiState(), rig.controller.state.value)
+
+        // Turned on again for the next account: neither the session grant nor Always answers unasked.
+        assertTrue(rig.controller.setEnabled(Capability.Health, true))
+        rig.api.queue += request("r2", "health.summary", steps)
+        advanceTimeBy(3_000)
+        assertEquals("r2", rig.controller.state.value.prompt!!.request.id)
+        rig.controller.answer(DeviceChoice.Deny)
+        rig.api.queue += request("r3", "health.log", weight)
+        advanceTimeBy(3_000)
+        assertEquals("r3", rig.controller.state.value.prompt!!.request.id)
+        assertEquals(0, rig.health.logged)
+    }
+
+    @Test
     fun aFailedClaimIsLoggedAndPollingGoesOn() = runTest {
         val rig = Rig(this, store = Store(DeviceState("tsukaima-test", "t".repeat(48), enabled = setOf(Capability.Health))))
         rig.api.failClaim = java.io.IOException("connection reset")

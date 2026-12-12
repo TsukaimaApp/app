@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 
@@ -35,17 +36,36 @@ class WidgetUpdater(
     private val _state = MutableStateFlow(WidgetState())
     val state: StateFlow<WidgetState> = _state.asStateFlow()
     private val titles = LinkedHashMap<String, String>()
+
+    /** Approval ids already shown (the latest [SEEN]), so a re-sent one is not shown again until it is closed. */
     private val approvals = LinkedHashSet<String>()
 
+    /** Approvals still waiting for an answer, by server-request id, oldest first: closed one by one. */
+    private val pending = LinkedHashMap<String, Pending>()
+
+    /** One waiting approval: its chat, its `request_id` (what `approval.cancelled` names) and what the widget shows. */
+    private class Pending(val session: String?, val requestId: String?, val title: String?, val command: String?)
+
     /**
-     * Guards [titles] and [approvals]: the two collectors run on different [scope] workers, and [closeApprovals] runs
-     * on whichever thread answered. Held only around the collections, never across `_state.update` or a render.
+     * Guards [titles], [approvals] and [pending]: the collectors run on different [scope] workers, and [closeApproval]
+     * runs on whichever thread answered. Held only around the collections, never across `_state.update` or a render.
      */
     private val lock = Any()
 
     @OptIn(FlowPreview::class)
     fun start() {
-        scope.launch { connection.collect { c -> _state.update { it.copy(connected = c == ConnectionState.Connected) } } }
+        // A reconnect: a turn that ended while the socket was down sent no end, so Working is not trusted past it.
+        scope.launch {
+            var was: ConnectionState? = null
+            connection.collect { c ->
+                val reconnected = c == ConnectionState.Connected && was != ConnectionState.Connected
+                was = c
+                val waiting = reconnected && synchronized(lock) { pending.isNotEmpty() }
+                _state.update { s ->
+                    s.copy(connected = c == ConnectionState.Connected).let { if (reconnected) WidgetState.onReconnected(it, waiting) else it }
+                }
+            }
+        }
         scope.launch {
             events.collect { ev ->
                 when (ev.type) {
@@ -59,7 +79,13 @@ class WidgetUpdater(
                             titles[ev.sessionId] = title
                         }
                     }
-                    "request.cancel", "approval.cancelled" -> closeApprovals()
+                    "request.cancel" -> (ev.payload["id"] as? JsonPrimitive)?.contentOrNull?.let { close(listOf(it)) }
+                    "approval.cancelled" -> {
+                        val named = (ev.payload["request_ids"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        close(synchronized(lock) { pending.filterValues { it.requestId != null && it.requestId in named }.keys.toList() })
+                    }
+                    // The turn ended: its approvals were settled one way or another. Their ids stay seen.
+                    "message.complete", "error" -> synchronized(lock) { pending.values.removeAll { it.session == ev.sessionId } }
                 }
                 _state.update { WidgetState.onEvent(it, ev, titles) }
             }
@@ -69,9 +95,11 @@ class WidgetUpdater(
                 if (req.method != "approval") return@collect
                 val session = (req.params["session_id"] as? JsonPrimitive)?.contentOrNull
                 val command = (req.params["command"] as? JsonPrimitive)?.contentOrNull
+                val requestId = (req.params["request_id"] as? JsonPrimitive)?.contentOrNull
                 val title = synchronized(lock) {
                     if (!approvals.add(req.id)) return@collect
-                    titles[session]
+                    if (approvals.size > SEEN) approvals.remove(approvals.first())
+                    titles[session].also { pending[req.id] = Pending(session, requestId, it, command) }
                 }
                 _state.update { WidgetState.onApproval(it, title, command) }
             }
@@ -85,10 +113,23 @@ class WidgetUpdater(
         }
     }
 
-    /** An approval was answered here or withdrawn by the server. */
-    fun closeApprovals() {
-        synchronized(lock) { approvals.clear() }
-        _state.update(WidgetState::onApprovalClosed)
+    /** Approval [srqId] was answered here (from any surface). */
+    fun closeApproval(srqId: String) = close(listOf(srqId))
+
+    /**
+     * Approvals [ids] were answered or withdrawn: only they close, and each may be shown again if re-sent. One still
+     * waiting takes the widget back; with none left it goes on to Working. Ids of no waiting approval change nothing.
+     */
+    private fun close(ids: List<String>) {
+        val left = synchronized(lock) {
+            ids.forEach { approvals.remove(it) }
+            if (ids.count { pending.remove(it) != null } == 0) return
+            pending.values.lastOrNull()
+        }
+        _state.update {
+            if (left != null && it.status == WidgetStatus.Approval) WidgetState.onApproval(it, left.title, left.command)
+            else WidgetState.onApprovalClosed(it)
+        }
     }
 
     /** False for a 1.0 receipt whose `session_id` names another session than [Frame.Event.sessionId]. */
@@ -100,6 +141,7 @@ class WidgetUpdater(
 
     private companion object {
         const val KEPT = 32
+        const val SEEN = 64
         const val REDRAW_MS = 300L
     }
 }

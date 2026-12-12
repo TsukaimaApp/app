@@ -190,6 +190,23 @@ class DeviceController(
         scope.launch { logging("register") { register() } }
     }
 
+    /**
+     * Signed out: the switches and every grant (the session's and Always) were given for the account that left, so
+     * the next one is asked afresh and finds phone access off. The card, the queue and the kept answers go too. The
+     * device id and token stay. The reset is applied at once and again under [lock], after an answer that was running
+     * then, so that answer cannot bring a grant back.
+     */
+    fun signedOut() {
+        reset()
+        scope.launch { lock.withLock { reset(); waiting.clear(); claimedAt.clear(); kept.clear() } }
+    }
+
+    private fun reset() {
+        grants = DeviceGrants()
+        persist(saved.copy(enabled = emptySet(), always = emptySet()))
+        _state.value = DeviceUiState()
+    }
+
     private suspend fun register(enabled: Set<Capability>) {
         val shared = handlers.filter { it.capability in enabled }.associate { it.capability to runCatching { it.shared() }.getOrDefault(Shared()) }
         api.register(saved.deviceId, registration(shared.values))

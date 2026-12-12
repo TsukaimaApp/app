@@ -27,8 +27,9 @@ import org.robolectric.annotation.Config
 /**
  * [WidgetUpdater] keeps the widget's state from the gateway's events and requests, and [StatusWidget.views] draws it.
  * BeyondChatTest covers the pure [WidgetState] reducers; this covers what sits around them: an approval request id is
- * shown once until the approvals are closed, `request.cancel` and `approval.cancelled` close them, only `approval`
- * requests count, at most 32 chat titles are kept, and with the app lock on the widget hides the chat.
+ * shown once until it is closed, `request.cancel`, `approval.cancelled` and an answer close only the approval they
+ * name, only `approval` requests count, a reconnect does not keep a stale Working, at most 32 chat titles are kept,
+ * and with the app lock on the widget hides the chat.
  *
  * The flows are buffered and every emit is followed by `runCurrent()`, so the collectors have subscribed before
  * anything is sent and each frame is handled before the next one. The redraw collector also runs, but it is debounced
@@ -46,9 +47,9 @@ class WidgetUpdaterTest {
     private inner class Rig(private val test: TestScope) {
         private val events = MutableSharedFlow<Frame.Event>(extraBufferCapacity = 8)
         private val requests = MutableSharedFlow<Frame.ServerRequest>(extraBufferCapacity = 8)
+        val connection = MutableStateFlow(ConnectionState.Connected)
         val updater = WidgetUpdater(
-            ctx, test.backgroundScope, events, requests,
-            MutableStateFlow(ConnectionState.Connected), MutableStateFlow<Settings?>(Settings()),
+            ctx, test.backgroundScope, events, requests, connection, MutableStateFlow<Settings?>(Settings()),
         ).also { it.start() }
 
         init {
@@ -67,8 +68,13 @@ class WidgetUpdaterTest {
             test.runCurrent()
         }
 
-        fun approval(id: String, session: String = "s1", command: String = "ls") =
-            request(id, "approval", """{"session_id":"$session","command":"$command"}""")
+        fun approval(id: String, session: String = "s1", command: String = "ls", requestId: String = "r-$id") =
+            request(id, "approval", """{"session_id":"$session","command":"$command","request_id":"$requestId"}""")
+
+        fun connection(state: ConnectionState) {
+            connection.value = state
+            test.runCurrent()
+        }
     }
 
     @Test
@@ -95,7 +101,7 @@ class WidgetUpdaterTest {
         rig.approval("srq-2")
         assertEquals(WidgetStatus.Approval, rig.state.status)
 
-        rig.event("approval.cancelled")
+        rig.event("approval.cancelled", payload = """{"request_ids":["r-srq-2"]}""")
         assertEquals(WidgetState(WidgetStatus.Working, "T", null, connected = true), rig.state)
 
         rig.approval("srq-2")
@@ -119,11 +125,60 @@ class WidgetUpdaterTest {
     fun `closing the approvals from the app returns the widget to working`() = runTest {
         val rig = Rig(this)
         rig.approval("srq-1")
-        rig.updater.closeApprovals()
+        rig.updater.closeApproval("srq-1")
         assertEquals(WidgetState(WidgetStatus.Working, null, null, connected = true), rig.state)
 
         rig.approval("srq-1")
         assertEquals(WidgetStatus.Approval, rig.state.status)
+    }
+
+    @Test
+    fun `closing one approval leaves the others waiting and another request's cancel closes none`() = runTest {
+        val rig = Rig(this)
+        rig.approval("srq-1", command = "ls")
+        rig.approval("srq-2", command = "rm -rf build")
+
+        // A cancelled clarify (or any other request) is not one of the widget's approvals.
+        rig.event("request.cancel", payload = """{"id":"p-other"}""")
+        rig.event("approval.cancelled", payload = """{"request_ids":["r-unknown"]}""")
+        assertEquals(WidgetState(WidgetStatus.Approval, null, "rm -rf build", connected = true), rig.state)
+
+        // Answering the shown one brings back the one still waiting; withdrawing that one too lets the turn go on.
+        rig.updater.closeApproval("srq-2")
+        assertEquals(WidgetState(WidgetStatus.Approval, null, "ls", connected = true), rig.state)
+        rig.event("approval.cancelled", payload = """{"request_ids":["r-srq-1"]}""")
+        assertEquals(WidgetState(WidgetStatus.Working, null, null, connected = true), rig.state)
+
+        // srq-2 was closed, so a re-sent copy shows again; srq-3, still open, is not re-shown.
+        rig.approval("srq-3", command = "make")
+        rig.approval("srq-3", command = "make")
+        rig.approval("srq-2", command = "rm -rf build")
+        assertEquals(WidgetState(WidgetStatus.Approval, null, "rm -rf build", connected = true), rig.state)
+    }
+
+    @Test
+    fun `a reconnect drops a working status the lost socket never ended, but not a waiting approval`() = runTest {
+        val rig = Rig(this)
+        rig.event("session.title", payload = """{"title":"T"}""")
+        rig.event("tool.start", payload = """{"name":"terminal"}""")
+        assertEquals(WidgetStatus.Working, rig.state.status)
+
+        rig.connection(ConnectionState.Connecting)
+        assertEquals("Not connected", rig.state.line)
+        rig.connection(ConnectionState.Connected)
+        assertEquals(WidgetState(WidgetStatus.Idle, "T", null, connected = true), rig.state)
+
+        rig.approval("srq-1")
+        rig.connection(ConnectionState.Connecting)
+        rig.connection(ConnectionState.Connected)
+        assertEquals(WidgetState(WidgetStatus.Approval, "T", "ls", connected = true), rig.state)
+
+        // Its turn ended: the approval is settled, so the next reconnect does not keep it.
+        rig.event("message.complete", payload = """{"text":"done"}""")
+        rig.event("message.start")
+        rig.connection(ConnectionState.Connecting)
+        rig.connection(ConnectionState.Connected)
+        assertEquals(WidgetState(WidgetStatus.Idle, "T", null, connected = true), rig.state)
     }
 
     @Test

@@ -61,6 +61,13 @@ data class WidgetState(
         fun onApprovalClosed(state: WidgetState): WidgetState =
             if (state.status == WidgetStatus.Approval) state.copy(status = WidgetStatus.Working, detail = null) else state
 
+        /**
+         * [state] once the app connected again: a turn that ended meanwhile sent no end, so Working (or an approval
+         * no longer waiting) goes back to Idle. With an approval still waiting ([approvalPending]) nothing changes.
+         */
+        fun onReconnected(state: WidgetState, approvalPending: Boolean): WidgetState =
+            if (approvalPending || state.status == WidgetStatus.Idle) state else state.copy(status = WidgetStatus.Idle, detail = null)
+
         private fun String.line(): String? =
             replace(Regex("\\s+"), " ").trim().takeIf { it.isNotEmpty() }?.let { if (it.length > MAX_DETAIL) it.take(MAX_DETAIL - 1) + "…" else it }
 
