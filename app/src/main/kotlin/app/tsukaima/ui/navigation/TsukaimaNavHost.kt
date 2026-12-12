@@ -81,6 +81,7 @@ fun TsukaimaNavHost(
                                 container.connection,
                                 container.gateway.events.ticks(ServerChanges.PLATFORMS),
                                 configuredUrl = { container.settings.value?.serverUrl.orEmpty() },
+                                cached = { container.chatStore.sessions() },
                             ),
                             toast = container.toastState::show,
                         )

@@ -72,7 +72,11 @@ class StatusViewModelTest {
             if (statusCalls >= flipOnCall) hermes.value = hermes.value.copy(status = flipTo)
         }
         override suspend fun systemStats() = stats?.let { Result.success(it) } ?: Result.failure(IllegalStateException())
-        override suspend fun sessions(limit: Int) = Result.success(sessions)
+        var sessionsFail = false
+        var cached: List<SessionDto> = emptyList()
+        override suspend fun sessions(limit: Int) =
+            if (sessionsFail) Result.failure(IllegalStateException("offline")) else Result.success(sessions)
+        override suspend fun cachedSessions() = cached
         override suspend fun pairing() = Result.success(pairing)
         var pairingResult: Result<Unit> = Result.success(Unit)
         override var serverUrl = ""
@@ -275,6 +279,32 @@ class StatusViewModelTest {
         advanceUntilIdle()
         assertTrue(vm.state.value.offlineCaption, vm.state.value.offlineCaption.startsWith("Hermes at 100.64.1.2:9119 didn’t answer."))
         assertTrue(StatusUiState().offlineCaption.startsWith("Hermes didn’t answer."))
+    }
+
+    @Test
+    fun offlineAtColdStartFallsBackToTheNewestCachedChat() = runTest {
+        val src = FakeSource(HermesState(reachable = false)).apply {
+            sessionsFail = true
+            cached = listOf(
+                SessionDto(id = "gone", archived = true),
+                SessionDto(id = "cron_daily_1", source = app.tsukaima.data.api.CRON_SOURCE),
+                SessionDto(id = "kept"),
+            )
+        }
+        val vm = vm(src)
+        advanceUntilIdle()
+        assertEquals("kept", vm.state.value.lastSession?.id)
+    }
+
+    @Test
+    fun cachedChatsAreNotConsultedWhenTheServerAnswers() = runTest {
+        val src = FakeSource(HermesState(status = running(), lastSeenAt = 0L)).apply {
+            sessions = listOf(SessionDto(id = "live"))
+            cached = listOf(SessionDto(id = "kept"))
+        }
+        val vm = vm(src)
+        advanceUntilIdle()
+        assertEquals("live", vm.state.value.lastSession?.id)
     }
 
     @Test

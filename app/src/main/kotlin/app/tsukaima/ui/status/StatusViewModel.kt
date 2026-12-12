@@ -45,6 +45,12 @@ interface StatusSource {
     suspend fun refreshNow()
     suspend fun systemStats(): Result<SystemStatsDto>
     suspend fun sessions(limit: Int): Result<List<SessionDto>>
+
+    /**
+     * The chat list as last kept on the phone (the drawer's cache), newest first; empty when none was kept. The
+     * offline fallback for [sessions], so the offline card can still offer a cached chat at a cold start.
+     */
+    suspend fun cachedSessions(): List<SessionDto> = emptyList()
     suspend fun pairing(): Result<PairingDto>
     suspend fun approvePairing(platform: String, requestId: String): Result<Unit>
     suspend fun revokePairing(platform: String, userId: String): Result<Unit>
@@ -58,12 +64,14 @@ class HermesStatusSource(
     private val connection: ConnectionManager,
     override val changes: Flow<Unit> = emptyFlow(),
     private val configuredUrl: () -> String = { "" },
+    private val cached: suspend () -> List<SessionDto> = { emptyList() },
 ) : StatusSource {
     override val hermes get() = connection.hermes
     override val serverUrl get() = configuredUrl()
     override suspend fun refreshNow() = connection.refreshNow()
     override suspend fun systemStats() = repo.systemStats()
     override suspend fun sessions(limit: Int) = repo.sessions(limit)
+    override suspend fun cachedSessions() = cached()
     override suspend fun pairing() = repo.pairing()
     override suspend fun approvePairing(platform: String, requestId: String) = repo.approvePairing(platform, requestId)
     override suspend fun revokePairing(platform: String, userId: String) = repo.revokePairing(platform, userId)
@@ -212,8 +220,14 @@ class StatusViewModel(
                     async { source.refreshNow() },
                     async { source.systemStats().onSuccess { s -> _state.update { it.copy(stats = s) } } },
                     async {
-                        source.sessions(LAST_SESSION_LIMIT).onSuccess { list ->
+                        val result = source.sessions(LAST_SESSION_LIMIT).onSuccess { list ->
                             _state.update { it.copy(lastSession = list.firstOrNull { s -> !s.archived }) }
+                        }
+                        // Offline at a cold start there is no last session yet: offer the newest cached chat instead.
+                        if (result.isFailure && _state.value.lastSession == null) {
+                            source.cachedSessions().firstOrNull { s -> !s.archived && !s.isCron }?.let { s ->
+                                _state.update { if (it.lastSession == null) it.copy(lastSession = s) else it }
+                            }
                         }
                     },
                     async { source.pairing().onSuccess { p -> _state.update { it.copy(pairing = p) } } },

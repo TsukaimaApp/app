@@ -268,7 +268,8 @@ private fun OfflineBody(state: StatusUiState, lastKnownLabel: String, actions: S
             }
         }
         if (session != null) ContinueRow(session, "Open cached copy") { actions.onOpenCached(session.id) }
-        Column {
+        // Without a status ever seen (offline at a cold start) there is nothing to show under the heading.
+        if (state.hermes.status != null) Column {
             SectionLabel(lastKnownLabel)
             Column(Modifier.alpha(0.55f)) { state.facts().take(3).forEach { FactRow(it) } }
         }
