@@ -3,6 +3,7 @@ package app.tsukaima.domain.livevoice
 import app.tsukaima.domain.chat.AgentStatus
 import app.tsukaima.domain.chat.ChatItem
 import app.tsukaima.domain.chat.ChatState
+import app.tsukaima.domain.chat.awaitsUser
 import app.tsukaima.domain.chat.turnLive
 import app.tsukaima.domain.voice.LiveInfo
 import app.tsukaima.domain.voice.SentenceChunker
@@ -550,11 +551,6 @@ class LiveVoiceController(
             else -> false
         }
 
-    /** The chat waits for the user; unlike the phone engine's helper, a connection card counts too. */
-    private val AgentStatus.awaitingUser: Boolean
-        get() = this == AgentStatus.Approval || this == AgentStatus.Question || this is AgentStatus.Secret ||
-            this == AgentStatus.Connection
-
     private fun clearDelegation() {
         delegationId = null
         offlineSince = null
@@ -639,7 +635,7 @@ class LiveVoiceController(
         val s = _state.value
         val phase = when {
             ended || !up -> VoicePhase.Idle
-            chat.value.status.awaitingUser -> VoicePhase.Approval
+            chat.value.status.awaitsUser -> VoicePhase.Approval
             transport.speaking.value -> VoicePhase.Speaking
             delegationId != null || deferredId != null -> VoicePhase.Thinking
             s.muted -> VoicePhase.Muted

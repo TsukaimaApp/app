@@ -3,7 +3,11 @@ package app.tsukaima.domain.chat
 /** Colour family of the status-line dot (mapped to theme colours by the UI). */
 enum class StatusTone { Grey, Accent, Amber, Red }
 
-/** What the agent is doing right now, as shown in the chat status line. */
+/**
+ * What the agent is doing right now, as shown in the chat status line.
+ *
+ * State machine: AgentStatus (docs/state-machines.md#agentstatus)
+ */
 sealed interface AgentStatus {
     val label: String
     val tone: StatusTone
@@ -83,9 +87,17 @@ val AgentStatus.running: Boolean
     get() = this is AgentStatus.Thinking || this is AgentStatus.Tool || this == AgentStatus.Replying
 
 /**
- * The server's turn is live: [running], or paused on the user (approval, question, masked prompt, connection). A send
- * now must be queued behind it (`prompt.submit {queued: true}`); a plain one would interrupt it.
+ * The turn is paused on a request card that waits for the user: an approval, a question, a masked prompt or a
+ * connection. The phone voice phase ([app.tsukaima.domain.voice.voicePhase]) and live voice show it as
+ * [app.tsukaima.domain.voice.VoicePhase.Approval], and the assistant sheet in live voice opens the app for it.
+ */
+val AgentStatus.awaitsUser: Boolean
+    get() = this == AgentStatus.Approval || this == AgentStatus.Question || this is AgentStatus.Secret ||
+        this == AgentStatus.Connection
+
+/**
+ * The server's turn is live: [running], or paused on the user ([awaitsUser]). A send now must be queued behind it
+ * (`prompt.submit {queued: true}`); a plain one would interrupt it.
  */
 val AgentStatus.turnLive: Boolean
-    get() = running || this == AgentStatus.Approval || this == AgentStatus.Question || this is AgentStatus.Secret ||
-        this == AgentStatus.Connection
+    get() = running || awaitsUser

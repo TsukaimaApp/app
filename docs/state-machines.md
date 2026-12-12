@@ -109,7 +109,7 @@ catalogued but its file has not been given the marker yet. The test reads this t
 | ChatReducer | chatreducer | app/src/main/kotlin/app/tsukaima/domain/chat/ChatReducer.kt | reducer | pending |
 | NotificationCoordinator | notificationcoordinator | app/src/main/kotlin/app/tsukaima/notifications/NotificationCoordinator.kt | decision table / per-kind bookkeeping | yes |
 | GatewayClient | gatewayclient | app/src/main/kotlin/app/tsukaima/data/gateway/GatewayClient.kt | actor with sealed Input and epoch; publishes ConnectionState | pending |
-| AgentStatus | agentstatus | app/src/main/kotlin/app/tsukaima/domain/chat/AgentStatus.kt | projection | pending |
+| AgentStatus | agentstatus | app/src/main/kotlin/app/tsukaima/domain/chat/AgentStatus.kt | projection | yes |
 | VideoPhase | videophase | app/src/main/kotlin/app/tsukaima/ui/chat/components/VideoPhase.kt | Step machine (UI-only, next to its composable) | yes |
 | GatewayOp | gatewayop | app/src/main/kotlin/app/tsukaima/ui/status/GatewayOp.kt | Step machine (UI-only, next to its view model) | yes |
 
@@ -164,10 +164,17 @@ The long-lived chat WebSocket and the `ConnectionState` it publishes.
 What the agent is doing, as shown in the chat status line, and the predicates derived from it.
 
 - File: `domain/chat/AgentStatus.kt`. Produced by `ChatReducer`; read by the chat, voice and live voice screens.
-- Form: projection. Each status carries its own label and tone; `running` and `turnLive` are extension vals
-  declared once in this file. `voicePhase` in `domain/voice/VoiceState.kt` is a further projection.
-- Tests: `AgentStatusTest`.
-- Marker: pending.
+- Form: projection. Each status carries its own label and tone; `running`, `awaitsUser` and `turnLive` are
+  extension vals declared once in this file. `voicePhase` in `domain/voice/VoiceState.kt` is a further projection.
+- `running`: thinking, a tool or a reply (what Stop interrupts). `awaitsUser`: a request card waits for the user
+  (Approval, Question, Secret, Connection). `turnLive` is `running || awaitsUser`: a send is queued behind the turn.
+- `voicePhase` and `LiveVoiceController` read `awaitsUser` for `VoicePhase.Approval`, and the assistant sheet in live
+  voice opens the app on it. `ChatReducer` still has its own private copy of the set (sm-w15).
+- sm-b13: the phone voice's old copy lacked Connection. A pending connection request now shows `VoicePhase.Approval`
+  ("Waiting for a connection", amber) instead of Idle, and the assistant sheet in live voice opens the app for a
+  connection card.
+- Tests: `AgentStatusTest` (a table over every status), `VoicePhaseAwaitsUserTest`.
+- Marker: yes.
 
 ### VideoPhase
 
@@ -208,7 +215,6 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 
 | Id | Title | Note |
 |---|---|---|
-| sm-w02 | One public AgentStatus.awaitsUser (Connection included) used by reducer, voice, live voice and the sheet | |
 | sm-w03 | Gateway prompt lifecycle: no silent loss after a reconnect (CanonicalWire PromptBook + re-attach) | sm-b01 fixed in place |
 | sm-w04 | Explicit attachments on the 1.0 wire: drop CanonicalWire.staged | sm-b02 fixed in place |
 | sm-w05 | AssistSheet phase: explicit SheetPhase for AssistActivity | sm-b04, sm-b05 fixed in place |
@@ -218,7 +224,7 @@ unit deletes its row here and adds its catalogue entry above in the same commit.
 | sm-w12 | Device request queue with per-request leases (DeviceQueue) | sm-b14 fixed in place |
 | sm-w13 | Live session stage: LiveStage reducer, LiveEvent.Lost, mute re-apply | |
 | sm-w14 | Live delegation: the old turn's end never settles a capped delegation | |
-| sm-w15 | Chat reducer fixes: restored status, failed echoes, fallback exit | |
+| sm-w15 | Chat reducer fixes: restored status, failed echoes, fallback exit | ChatReducer's private `waiting` copy is still to be replaced by `AgentStatus.awaitsUser` |
 | sm-w17 | Connection manager account scoping: auth epoch, account pointers, wake drain, per-URL poll | |
 | sm-w18 | Drawer list and search: one superseding load per server | |
 | sm-w19 | Cron editor session id and a single load slot | |

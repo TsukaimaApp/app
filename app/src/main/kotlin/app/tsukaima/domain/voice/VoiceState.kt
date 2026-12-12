@@ -1,6 +1,7 @@
 package app.tsukaima.domain.voice
 
 import app.tsukaima.domain.chat.AgentStatus
+import app.tsukaima.domain.chat.awaitsUser
 import app.tsukaima.domain.chat.running
 
 /** What the voice indicator shows. */
@@ -46,7 +47,7 @@ data class LiveInfo(val voice: String, val seconds: Int, val ended: String? = nu
  */
 @Suppress("UNUSED_PARAMETER")
 fun voicePhase(mode: VoiceMode, muted: Boolean, listening: Boolean, speaking: Boolean, status: AgentStatus): VoicePhase = when {
-    status.waiting -> VoicePhase.Approval
+    status.awaitsUser -> VoicePhase.Approval
     speaking -> VoicePhase.Speaking
     status.running || status == AgentStatus.Compacting -> VoicePhase.Thinking
     status == AgentStatus.Offline || status == AgentStatus.Stopped -> VoicePhase.Idle
@@ -54,7 +55,3 @@ fun voicePhase(mode: VoiceMode, muted: Boolean, listening: Boolean, speaking: Bo
     listening -> VoicePhase.Listening
     else -> VoicePhase.Idle
 }
-
-/** A server request waits for the user (approval, clarify, secret). */
-internal val AgentStatus.waiting: Boolean
-    get() = this == AgentStatus.Approval || this == AgentStatus.Question || this is AgentStatus.Secret

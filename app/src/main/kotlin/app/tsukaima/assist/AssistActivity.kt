@@ -47,7 +47,7 @@ import app.tsukaima.domain.assist.ScreenAsk
 import app.tsukaima.domain.assist.ScreenAskEffect
 import app.tsukaima.domain.assist.ScreenAskState
 import app.tsukaima.domain.assist.ScreenShot
-import app.tsukaima.domain.voice.waiting
+import app.tsukaima.domain.chat.awaitsUser
 import app.tsukaima.ui.chat.FileInfo
 import app.tsukaima.ui.chat.PickedFile
 import app.tsukaima.MainActivity
@@ -291,8 +291,8 @@ class AssistActivity : ComponentActivity() {
             if (live != null && model != null) vm.applyAssistModel(model)
         }
         // A request card in live voice: the phone voice hands off through its controller, the live voice only says so.
-        LaunchedEffect(state.status.waiting, state.voice?.live != null) {
-            if (state.status.waiting && state.voice?.live != null) openApp()
+        LaunchedEffect(state.status.awaitsUser, state.voice?.live != null) {
+            if (state.status.awaitsUser && state.voice?.live != null) openApp()
         }
 
         val voice = state.voice ?: return

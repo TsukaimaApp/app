@@ -12,7 +12,7 @@ import java.io.File
  */
 class StateMachineCatalogueTest {
     /** Catalogued, marker not added yet: their files are changed by other units, which add the marker. */
-    private val pending = setOf("ChatReducer", "GatewayClient", "AgentStatus")
+    private val pending = setOf("ChatReducer", "GatewayClient")
 
     private data class Entry(val name: String, val anchor: String, val file: String, val marker: String)
 
