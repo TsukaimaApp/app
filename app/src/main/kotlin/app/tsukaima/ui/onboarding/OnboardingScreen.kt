@@ -2,6 +2,8 @@ package app.tsukaima.ui.onboarding
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -53,9 +55,12 @@ fun OnboardingScreen(onConnect: () -> Unit, modifier: Modifier = Modifier) {
         ) {
             "使い魔".forEach { Text(it.toString(), style = TsukaimaType.kanji, color = colors.ink3) }
         }
+        // Scrolls so nothing is cut off in landscape or at large font scales. fillMaxSize's min height
+        // passes through verticalScroll, so Arrangement.Center still centres the content when it fits.
         Column(
             Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 36.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center,
