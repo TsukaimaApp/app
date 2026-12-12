@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -74,6 +75,7 @@ fun ThoughtBlock(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
             .clickable(role = Role.Button, onClickLabel = if (open) "Fold reasoning" else "Show all reasoning", onClick = onToggle)
             .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
             .defaultMinSize(minHeight = Dimens.hit)

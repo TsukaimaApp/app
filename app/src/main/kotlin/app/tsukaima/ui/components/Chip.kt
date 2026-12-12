@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -41,7 +42,8 @@ import app.tsukaima.ui.theme.tsukaima
  * (and without the `selected` semantics). A null [selected] is a plain button, such as a picker
  * opener: it looks unselected but announces no selected state.
  *
- * Visual height follows `Chip.jsx` (min 36dp, 7/12 padding); the touch target is 44dp.
+ * Visual height follows `Chip.jsx` (min 36dp, 7/12 padding) in a 44dp-tall wrapper; a clickable chip takes 48dp of
+ * room ([minimumInteractiveComponentSize], D4): Android's touch minimum, same look. A passive chip keeps its 44dp.
  */
 @Composable
 fun Chip(
@@ -65,9 +67,10 @@ fun Chip(
     val content = if (on) colors.ink1 else colors.ink2
     val border = if (on || borderless) Color.Transparent else colors.hairline
 
-    // The visual pill is 36dp; the clickable wrapper guarantees the 44dp touch target.
+    // The visual pill is 36dp in a 44dp-tall wrapper; a clickable one takes 48dp of room (D4).
     Box(
         modifier = modifier
+            .then(if (onClick == null) Modifier else Modifier.minimumInteractiveComponentSize())
             .sizeIn(minHeight = Dimens.hit)
             .then(
                 // A passive chip is a label, and a null `selected` is a plain button: neither has a

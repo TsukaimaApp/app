@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -119,9 +120,11 @@ private fun PillButton(
     val border = if (variant == ButtonVariant.Secondary) colors.hairline else Color.Transparent
     val shape = TsukaimaShapes.pill
 
-    // The visual pill is 36dp (sm) / 44dp (md); the wrapper guarantees a 44dp touch target.
+    // The visual pill is 36dp (sm) / 44dp (md) in a 44dp-tall clickable wrapper, which takes 48dp of room
+    // ([minimumInteractiveComponentSize], D4): Android's touch minimum, same look.
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .alpha(if (enabled) 1f else 0.45f)
             .sizeIn(minHeight = Dimens.hit)
             .clickable(
@@ -138,7 +141,7 @@ private fun PillButton(
     ) {
         Row(
             modifier = Modifier
-                // ...but only the width: the 44dp touch-target min height must not stretch a 36dp (sm) pill.
+                // ...but only the width: the wrapper's 44dp min height must not stretch a 36dp (sm) pill.
                 .layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints.copy(minHeight = 0))
                     layout(placeable.width, placeable.height) { placeable.place(0, 0) }
@@ -169,7 +172,8 @@ private fun PillButton(
 /**
  * 44dp circular icon button. Transparent with a press wash by default; [filled] gives the
  * lavender accent fill (the send button only), or the danger red with [Tone.Danger] (Stop).
- * [size] is the visual circle; below 44dp it is drawn centred in a 44dp touch target (the assist sheet's 40dp).
+ * [size] is the visual circle; below 44dp it is drawn centred in a 44dp clickable (the assist sheet's 40dp). The
+ * clickable takes 48dp of room ([minimumInteractiveComponentSize], D4): Android's touch minimum, same look.
  */
 @Composable
 fun IconButton44(
@@ -197,6 +201,7 @@ fun IconButton44(
     )
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(maxOf(size, Dimens.hit))
             .clickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick),
         contentAlignment = Alignment.Center,

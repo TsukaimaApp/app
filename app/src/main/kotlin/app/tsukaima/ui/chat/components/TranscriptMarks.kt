@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -88,6 +89,7 @@ fun StepsLine(row: TranscriptRow.Steps, onToggle: () -> Unit, modifier: Modifier
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
             .clickable(role = Role.Button, onClickLabel = if (row.open) "Fold steps" else "Show steps", onClick = onToggle)
             .clearAndSetSemantics {
                 contentDescription = spoken
@@ -140,6 +142,7 @@ fun LatestButton(visible: Boolean, unseen: Boolean, onClick: () -> Unit, modifie
     ) {
         Row(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .shadow(6.dp, CircleShape)
                 .clip(CircleShape)
                 .background(colors.surfaceRaised)

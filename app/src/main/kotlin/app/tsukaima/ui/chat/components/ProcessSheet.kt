@@ -22,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +62,7 @@ fun ProcessChip(running: Int, onClick: () -> Unit, modifier: Modifier = Modifier
     val colors = MaterialTheme.tsukaima
     Row(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .clip(TsukaimaShapes.pill)
             .clickable(role = Role.Button, onClick = onClick)
             .clearAndSetSemantics { contentDescription = "$running running in the background" }

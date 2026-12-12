@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -169,6 +170,7 @@ fun ApprovalCard(
                 style = TsukaimaType.caption,
                 color = colors.accent,
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .heightIn(min = Dimens.hit)
                     .clickable(role = Role.Button) { expanded = !expanded }
                     .padding(horizontal = 4.dp)
@@ -223,6 +225,7 @@ fun ApprovalCard(
                     color = if (blocked) colors.ink3 else colors.accent,
                     modifier = Modifier
                         .weight(1f)
+                        .minimumInteractiveComponentSize()
                         .heightIn(min = Dimens.hit)
                         .clickable(enabled = !blocked, role = Role.Button) { scopesOpen = true }
                         .padding(horizontal = 4.dp)

@@ -22,6 +22,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -87,6 +88,7 @@ fun SubagentView(
             ) {
                 Box(
                     Modifier
+                        .minimumInteractiveComponentSize()
                         .size(Dimens.hit)
                         .clickable(role = Role.Button, onClickLabel = "Close", onClick = onClose),
                     contentAlignment = Alignment.Center,

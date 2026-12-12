@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -285,6 +286,7 @@ private fun clippedContent(
             }
             Box(
                 Modifier
+                    .minimumInteractiveComponentSize()
                     .width(Dimens.hit)
                     .fillMaxHeight()
                     .clickable(onClick = { open = true })

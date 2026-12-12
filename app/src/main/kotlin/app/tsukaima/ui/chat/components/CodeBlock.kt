@@ -16,6 +16,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -130,12 +131,13 @@ fun CodeBlock(
 /** A code block of at least this many lines repeats Copy at its end. */
 internal const val LONG_CODE_LINES = 16
 
-/** One text action of a code block's header or footer, in the code well's ink, with a 44dp touch target. */
+/** One text action of a code block's header or footer, in the code well's ink, 44dp tall in 48dp of room (D4). */
 @Composable
 private fun CodeAction(label: String, icon: IconName?, onClickLabel: String, onClick: () -> Unit) {
     val colors = MaterialTheme.tsukaima
     Row(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clickable(role = Role.Button, onClickLabel = onClickLabel, onClick = onClick)
             .heightIn(min = Dimens.hit)
             .padding(horizontal = 8.dp, vertical = 6.dp),

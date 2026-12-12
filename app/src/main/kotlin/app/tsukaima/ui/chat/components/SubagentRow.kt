@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -71,6 +72,7 @@ fun SubagentRow(item: ChatItem.Subagent, modifier: Modifier = Modifier, onWatch:
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .minimumInteractiveComponentSize()
                 .defaultMinSize(minHeight = Dimens.hit)
                 .pressWash(source)
                 .clickable(interactionSource = source, indication = null, role = Role.Button, onClickLabel = if (open) "Fold" else "Show details") { open = !open }

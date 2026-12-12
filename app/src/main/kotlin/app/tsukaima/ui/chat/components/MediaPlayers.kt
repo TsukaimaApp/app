@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -171,6 +172,7 @@ private fun PlayButton(playing: Boolean, loading: Boolean, label: String, onClic
     val colors = MaterialTheme.tsukaima
     Box(
         Modifier
+            .minimumInteractiveComponentSize()
             .size(Dimens.hit)
             .clip(CircleShape)
             .background(colors.accent)

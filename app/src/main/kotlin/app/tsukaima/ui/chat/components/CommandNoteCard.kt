@@ -15,6 +15,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -107,6 +108,7 @@ fun CommandSuggestions(matches: List<SlashCommand>, onPick: (SlashCommand) -> Un
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
                     .heightIn(min = Dimens.hit)
                     .clickable(role = Role.Button) { onPick(command) }
                     .padding(horizontal = Dimens.gutter, vertical = 6.dp),

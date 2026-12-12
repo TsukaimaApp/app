@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -101,6 +102,7 @@ private fun ImageCardContent(
     Box(
         modifier = modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
             .defaultMinSize(minHeight = Dimens.hit)
             .clip(shape)
             .background(colors.surfaceRaised, shape)

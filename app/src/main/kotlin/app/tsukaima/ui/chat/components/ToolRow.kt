@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -102,6 +103,7 @@ fun ToolRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .minimumInteractiveComponentSize()
                 .defaultMinSize(minHeight = Dimens.hit)
                 .pressWash(source)
                 .clickable(interactionSource = source, indication = null, role = Role.Button, onClickLabel = if (open) "Fold" else "Show details") {
@@ -284,13 +286,14 @@ private fun ToolImage(item: ChatItem.ToolCall, raw: String, host: MediaHost) {
     }
 }
 
-/** A one-line ink3 caption with an image icon that is a 44dp tap target ([ToolImage]'s tap to load / retry). */
+/** A one-line ink3 caption with an image icon that is a 44dp tap target in 48dp of room, D4 ([ToolImage]'s tap to load / retry). */
 @Composable
 private fun TapCaption(text: String, clickLabel: String, onClick: () -> Unit) {
     val colors = MaterialTheme.tsukaima
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .minimumInteractiveComponentSize()
             .defaultMinSize(minHeight = Dimens.hit)
             .clickable(role = Role.Button, onClickLabel = clickLabel, onClick = onClick)
             .padding(start = 12.dp, end = 12.dp, bottom = 10.dp),

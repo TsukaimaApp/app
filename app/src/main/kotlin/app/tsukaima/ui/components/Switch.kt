@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -34,7 +35,8 @@ import app.tsukaima.ui.theme.tsukaima
 
 /**
  * 44x26 track with an 18dp thumb; accent track when on, sunken track with a hairline when off.
- * The control sits in a 44dp-tall hit area. Label it from the surrounding row; the whole row
+ * The control sits in a 44dp hit area that takes 48dp of room ([minimumInteractiveComponentSize], D4): Android's
+ * touch minimum, same look. Label it from the surrounding row; the whole row
  * should be the toggle target when it has a title.
  */
 @Composable
@@ -59,6 +61,7 @@ fun TsukaimaSwitch(
 
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .size(Dimens.hit)
             .alpha(if (enabled) 1f else 0.5f)
             .toggleable(

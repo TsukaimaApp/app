@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -126,6 +127,7 @@ fun TodoCard(item: ChatItem.Todos, modifier: Modifier = Modifier) {
         if (collapsible && doneCount > 0) {
             Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
                     .heightIn(min = Dimens.hit)
                     .clickable(role = Role.Button) { showDone = !showDone },
                 contentAlignment = Alignment.CenterStart,
