@@ -14,6 +14,7 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import app.tsukaima.data.api.HermesApi
 import app.tsukaima.data.api.HermesJson
+import app.tsukaima.data.api.StatusDto
 import app.tsukaima.data.gateway.ConnectionState
 import app.tsukaima.data.gateway.GatewayClient
 import app.tsukaima.data.prefs.CredentialStore
@@ -53,6 +54,9 @@ class ConnectionManagerTest {
 
     @Volatile private var statusBody = STATUS_RUNNING
 
+    /** The next this many `/api/status` polls fail with a 502, as from a proxy while the gateway is restarting. */
+    private val failStatusPolls = AtomicInteger()
+
     /** Server side of the chat socket: answers capabilities with ready, then pushes one approval request. */
     @Volatile private var wsListener: WebSocketListener? = null
 
@@ -61,7 +65,9 @@ class ConnectionManagerTest {
         server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when (request.url.encodedPath) {
-                "/api/status" -> MockResponse.Builder().also { statusPolls.incrementAndGet() }
+                "/api/status" -> if (failStatusPolls.getAndUpdate { maxOf(0, it - 1) } > 0) {
+                    MockResponse.Builder().code(502).build()
+                } else MockResponse.Builder().also { statusPolls.incrementAndGet() }
                     .addHeader("Content-Type", "application/json")
                     .body(statusBody)
                     .build()
@@ -111,6 +117,17 @@ class ConnectionManagerTest {
     }
 
     private suspend fun <T> await(block: suspend () -> T): T = withTimeout(TIMEOUT_MS) { block() }
+
+    /** Server side of the chat socket that answers the capabilities frame with ready and nothing else. */
+    private fun readyListener() = object : WebSocketListener() {
+        override fun onMessage(webSocket: WebSocket, text: String) {
+            if (method(text) == "client.capabilities") webSocket.send(READY)
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+            webSocket.close(1000, null) // finish the handshake so the server can shut down promptly
+        }
+    }
 
     @Test
     fun pollMarksUnreachableOnIoError() = runBlocking<Unit> {
@@ -217,6 +234,57 @@ class ConnectionManagerTest {
         val cm = manager()
         cm.refreshNow()
         assertNull(cm.hermes.value.gatewayStatus())
+    }
+
+    @Test
+    fun aDegradedStartingOrDrainingGatewayThatStillRunsLeavesTheStatusLineToTheChat() {
+        for (state in listOf("degraded", "starting", "draining", null)) {
+            val polled = HermesState(status = StatusDto(gatewayRunning = true, gatewayState = state))
+            assertNull("gateway_state $state", polled.gatewayStatus())
+        }
+    }
+
+    @Test
+    fun aGatewayThatIsNotRunningOrFailedToStartShowsStopped() {
+        for (status in listOf(
+            StatusDto(gatewayRunning = false, gatewayState = "degraded"),
+            StatusDto(gatewayRunning = false, gatewayState = null),
+            StatusDto(gatewayRunning = true, gatewayState = "startup_failed"),
+            StatusDto(gatewayState = "stopped"),
+        )) {
+            assertEquals(status.toString(), AgentStatus.Stopped, HermesState(status = status).gatewayStatus())
+        }
+    }
+
+    @Test
+    fun aConnectedSocketKeepsTheServerReachableThroughAFailedPoll() = runBlocking<Unit> {
+        wsListener = readyListener()
+        creds.save("pw", "tok", serverUrl())
+        val cm = manager()
+        cm.start()
+        await { cm.hermes.first { it.connection == ConnectionState.Connected && it.status != null } }
+
+        failStatusPolls.set(1)
+        cm.refreshNow()
+        assertTrue("the socket is live: not offline", cm.hermes.value.reachable)
+        assertNull(cm.hermes.value.gatewayStatus())
+
+        cm.stop() // without the socket the failed poll counts again
+        val down = await { cm.hermes.first { it.connection == ConnectionState.Disconnected } }
+        assertEquals(AgentStatus.Offline, down.gatewayStatus())
+    }
+
+    @Test
+    fun aSocketConnectingAfterAFailedPollWakesThePollAtOnce() = runBlocking<Unit> {
+        wsListener = readyListener()
+        creds.save("pw", "tok", serverUrl())
+        failStatusPolls.set(1) // the first poll fails; the socket connects right after it
+        val cm = manager() // 20 s poll: only the socket coming up can trigger the second poll in time
+        cm.start()
+        val polled = await { cm.hermes.first { it.status != null } }
+        assertTrue(polled.reachable)
+        assertEquals("1.0", polled.status?.version)
+        assertNull(polled.gatewayStatus())
     }
 
     @Test

@@ -35,6 +35,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * What the app knows about the Hermes server.
  *
  * [reachable] starts true with [status] null ("not polled yet"), so the UI does not flash "offline" at launch.
+ * It is also true while the chat socket is [ConnectionState.Connected], whatever the last `/api/status` poll said:
+ * a socket that just reconnected, or keeps streaming through one timed-out poll, proves the server is there.
  * [status] and [lastSeenAt] keep the last successful poll when the server becomes unreachable.
  */
 data class HermesState(
@@ -46,14 +48,22 @@ data class HermesState(
 
 /**
  * Server-level status for the chat status line: Offline when unreachable, Stopped when the polled gateway
- * is not running, else null so the chat's own status (idle, thinking, ...) wins. Null before the first poll.
+ * is down, else null so the chat's own status (idle, thinking, ...) wins. Null before the first poll.
+ *
+ * Down means `gateway_running == false` or a `gateway_state` of [STOPPED_GATEWAY_STATES]. Every other state is up:
+ * Hermes keeps serving chats while `degraded` (a messaging platform is parked or retrying), `starting` and
+ * `draining` (a restart finishing running turns), and reports a null state with `gateway_running` true when it
+ * has no runtime record. Showing "Gateway stopped" for those would hide the chat's approval or reply status.
  */
 fun HermesState.gatewayStatus(): AgentStatus? = when {
     !reachable -> AgentStatus.Offline
     status == null -> null
-    status.gatewayState != "running" -> AgentStatus.Stopped
+    status.gatewayRunning == false || status.gatewayState in STOPPED_GATEWAY_STATES -> AgentStatus.Stopped
     else -> null
 }
+
+/** `gateway_state` values that mean the gateway is not serving (see [gatewayStatus]). */
+private val STOPPED_GATEWAY_STATES = setOf("stopped", "startup_failed")
 
 /** The lifecycle half of [ConnectionManager], a seam for the background hand-off. */
 interface ConnectionControl {
@@ -143,14 +153,23 @@ class ConnectionManager(
     private val forwarding = AtomicBoolean(false)
     private val refreshMutex = Mutex()
 
-    /** Wakes the poll loop early (URL change, auth cleared). */
+    /** Wakes the poll loop early (URL change, auth cleared, socket back after a failed poll). */
     private val wake = Channel<Unit>(Channel.CONFLATED)
 
     /** URL the gateway was last asked to connect to; null when we last asked it to disconnect. Guarded by [lock]. */
     private var connectedUrl: String? = null
 
     init {
-        scope.launch { gateway.state.collect { publish() } }
+        scope.launch {
+            gateway.state.collect { state ->
+                publish()
+                // The socket is back after a failed poll: poll now so status and lastSeenAt catch up at once,
+                // not after up to a full interval. A healthy poll needs no extra round trip.
+                if (state == ConnectionState.Connected) synchronized(lock) {
+                    if (!poll.reachable && pollJob?.isActive == true) wake.trySend(Unit)
+                }
+            }
+        }
         scope.launch { simulateOffline.collect { publish() } }
     }
 
@@ -318,11 +337,13 @@ class ConnectionManager(
 
     private fun publish() {
         synchronized(lock) {
+            val connection = gateway.state.value
             _hermes.value = HermesState(
-                reachable = poll.reachable && !simulateOffline.value,
+                // A connected socket counts as reachable even if the last poll failed (see HermesState).
+                reachable = (poll.reachable || connection == ConnectionState.Connected) && !simulateOffline.value,
                 status = poll.status,
                 lastSeenAt = poll.lastSeenAt,
-                connection = gateway.state.value,
+                connection = connection,
             )
         }
     }
