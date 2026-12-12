@@ -30,15 +30,29 @@ object Selection {
         return Frame(max(0f, left - pad), max(0f, top - pad), min(width, right + pad), min(height, bottom + pad))
     }
 
-    /** [frame] with one corner dragged to ([x], [y]): on the screen, and never closer than [min] to its opposite. */
+    /**
+     * [frame] with one corner dragged to ([x], [y]): on the screen, and never closer than [min] to its opposite.
+     *
+     * The frame may have been drawn on a screen of another shape (a rotation keeps the frame but swaps [width] and
+     * [height]), so it can lie partly or wholly off this one. It is first pulled onto the screen, keeping at least
+     * [min] on each side, and only then is the corner moved; otherwise the allowed range for the corner could be
+     * empty and `coerceIn` would throw. On a screen narrower or shorter than [min], that side's minimum is the
+     * screen itself.
+     */
     fun moveCorner(frame: Frame, corner: Int, x: Float, y: Float, width: Float, height: Float, min: Float): Frame {
         val leftSide = corner == TOP_LEFT || corner == BOTTOM_LEFT
         val topSide = corner == TOP_LEFT || corner == TOP_RIGHT
-        return frame.copy(
-            left = if (leftSide) x.coerceIn(0f, frame.right - min) else frame.left,
-            right = if (leftSide) frame.right else x.coerceIn(frame.left + min, width),
-            top = if (topSide) y.coerceIn(0f, frame.bottom - min) else frame.top,
-            bottom = if (topSide) frame.bottom else y.coerceIn(frame.top + min, height),
+        val minWidth = min(min, width)
+        val minHeight = min(min, height)
+        val left = frame.left.coerceIn(0f, width - minWidth)
+        val right = frame.right.coerceIn(left + minWidth, width)
+        val top = frame.top.coerceIn(0f, height - minHeight)
+        val bottom = frame.bottom.coerceIn(top + minHeight, height)
+        return Frame(
+            left = if (leftSide) x.coerceIn(0f, right - minWidth) else left,
+            right = if (leftSide) right else x.coerceIn(left + minWidth, width),
+            top = if (topSide) y.coerceIn(0f, bottom - minHeight) else top,
+            bottom = if (topSide) bottom else y.coerceIn(top + minHeight, height),
         )
     }
 }
