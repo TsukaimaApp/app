@@ -186,10 +186,12 @@ class AppContainer(context: Context) {
         client = webSocketClient,
         baseUrl = baseUrl,
         ticket = {
+            // Read before the call, so a ticket refused for credentials a sign-in has since replaced is ignored.
+            val epoch = connection.authEpoch
             try {
                 api.wsTicket()
             } catch (e: AuthException) {
-                connection.reportAuthFailure()
+                connection.reportAuthFailure(epoch)
                 throw e
             }
         },
