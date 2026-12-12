@@ -26,6 +26,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,7 +73,8 @@ fun SubagentRow(item: ChatItem.Subagent, modifier: Modifier = Modifier, onWatch:
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = Dimens.hit)
                 .pressWash(source)
-                .clickable(interactionSource = source, indication = null, role = Role.Button) { open = !open }
+                .clickable(interactionSource = source, indication = null, role = Role.Button, onClickLabel = if (open) "Fold" else "Show details") { open = !open }
+                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -9,8 +9,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import app.tsukaima.domain.chat.ChatItem
@@ -39,7 +39,7 @@ fun NoticeLine(item: ChatItem.Notice, modifier: Modifier = Modifier) {
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = Dimens.gutter, vertical = 6.dp)
-            .semantics(mergeDescendants = true) { contentDescription = (if (item.error) "Error: " else if (item.warning) "Warning: " else "Notice: ") + item.text },
+            .clearAndSetSemantics { contentDescription = (if (item.error) "Error: " else if (item.warning) "Warning: " else "Notice: ") + item.text },
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.Top,
     ) {

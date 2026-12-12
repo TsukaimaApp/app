@@ -13,8 +13,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
@@ -68,7 +68,7 @@ fun AssistantMessage(
         MarkdownText(blocks, streaming = streaming, media = media)
         if (model != null && !streaming) {
             Row(
-                modifier = Modifier.semantics(mergeDescendants = true) { contentDescription = "Answered by $model" },
+                modifier = Modifier.clearAndSetSemantics { contentDescription = "Answered by $model" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {

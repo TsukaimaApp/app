@@ -19,15 +19,17 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -113,17 +115,27 @@ private fun LiveHeader(since: Long?) {
         Text(label, style = TsukaimaType.ui, color = colors.accent, maxLines = 1)
         return
     }
-    val shift by rememberInfiniteTransition(label = "thoughtSheen")
+    // The shift is read only while drawing, so each frame redraws the label without recomposing it.
+    val shift = rememberInfiniteTransition(label = "thoughtSheen")
         .animateFloat(0f, 1f, infiniteRepeatable(tween(SHEEN_MS, easing = LinearEasing), RepeatMode.Restart), label = "thoughtSheenShift")
     val span = with(LocalDensity.current) { 220.dp.toPx() }
-    val brush = remember(shift, span, colors.accent, colors.ink1) {
-        val x = (shift * 2f - 0.5f) * span
-        Brush.linearGradient(
-            0f to colors.accent, 0.5f to colors.ink1, 1f to colors.accent,
-            start = Offset(x - span / 3, 0f), end = Offset(x + span / 3, 0f),
-        )
-    }
-    Text(label, style = TsukaimaType.ui.copy(brush = brush), color = Color.Unspecified, maxLines = 1)
+    Text(
+        label, style = TsukaimaType.ui, color = colors.accent, maxLines = 1,
+        modifier = Modifier
+            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent {
+                drawContent()
+                // The sheen over the letters only: SrcIn keeps the gradient where the text is.
+                val x = (shift.value * 2f - 0.5f) * span
+                drawRect(
+                    Brush.linearGradient(
+                        0f to colors.accent, 0.5f to colors.ink1, 1f to colors.accent,
+                        start = Offset(x - span / 3, 0f), end = Offset(x + span / 3, 0f),
+                    ),
+                    blendMode = BlendMode.SrcIn,
+                )
+            },
+    )
 }
 
 private const val SHEEN_MS = 2200

@@ -125,7 +125,9 @@ private fun ImageCardContent(
                     Log.w("Tsukaima", "image: cannot open a link on ${url.toHttpUrlOrNull()?.host} (${e.javaClass.simpleName})")
                 }
             }
-            .semantics(mergeDescendants = true) { contentDescription = label },
+            // The label only while the skeleton stands in: every other state already says it (the Image's description,
+            // the label Text), and the card's own copy would make TalkBack read it twice.
+            .semantics(mergeDescendants = true) { if (load == ImageLoad.Loading) contentDescription = label },
         contentAlignment = Alignment.Center,
     ) {
         when (load) {

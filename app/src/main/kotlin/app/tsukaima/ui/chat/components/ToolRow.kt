@@ -38,6 +38,8 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,10 +104,11 @@ fun ToolRow(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = Dimens.hit)
                 .pressWash(source)
-                .clickable(interactionSource = source, indication = null, role = Role.Button) {
+                .clickable(interactionSource = source, indication = null, role = Role.Button, onClickLabel = if (open) "Fold" else "Show details") {
                     open = !open
                     onToggle(open)
                 }
+                .semantics { stateDescription = if (open) "Expanded" else "Collapsed" }
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),

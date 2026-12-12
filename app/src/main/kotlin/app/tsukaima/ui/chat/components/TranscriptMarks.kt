@@ -38,6 +38,7 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -88,7 +89,7 @@ fun StepsLine(row: TranscriptRow.Steps, onToggle: () -> Unit, modifier: Modifier
         modifier = modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClickLabel = if (row.open) "Fold steps" else "Show steps", onClick = onToggle)
-            .semantics(mergeDescendants = true) {
+            .clearAndSetSemantics {
                 contentDescription = spoken
                 stateDescription = if (row.open) "Expanded" else "Collapsed"
             }
@@ -144,7 +145,7 @@ fun LatestButton(visible: Boolean, unseen: Boolean, onClick: () -> Unit, modifie
                 .background(colors.surfaceRaised)
                 .border(1.dp, colors.hairline, CircleShape)
                 .clickable(role = Role.Button, onClick = onClick)
-                .semantics(mergeDescendants = true) { contentDescription = if (unseen) "Jump to latest, new messages below" else "Jump to latest" }
+                .clearAndSetSemantics { contentDescription = if (unseen) "Jump to latest, new messages below" else "Jump to latest" }
                 .defaultMinSize(minHeight = Dimens.hit)
                 .padding(start = 12.dp, end = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -192,7 +193,7 @@ fun OfflineBar(savedAt: Long?, onClick: () -> Unit, modifier: Modifier = Modifie
             .background(colors.surfaceRaised)
             .border(1.dp, colors.warn.copy(alpha = 0.45f), TsukaimaShapes.row)
             .clickable(role = Role.Button, onClickLabel = "Server status", onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = listOfNotNull("Offline", copy).joinToString(", ") }
+            .clearAndSetSemantics { contentDescription = listOfNotNull("Offline", copy).joinToString(", ") }
             .defaultMinSize(minHeight = Dimens.hit)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -249,10 +250,11 @@ fun RecordingBar(since: Long, onStop: () -> Unit, onCancel: () -> Unit, modifier
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         StatusDot(StatusVisual(colors.danger, pulsing = true))
-        Text(
-            "Recording ${elapsedText(seconds)}", style = TsukaimaType.ui, color = colors.ink1, maxLines = 1,
-            modifier = Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite },
-        )
+        // The live region says "Recording" once: with the ticking time in it, TalkBack would speak every second, over
+        // the user and into the clip.
+        Box(Modifier.weight(1f).clearAndSetSemantics { contentDescription = "Recording"; liveRegion = LiveRegionMode.Polite }) {
+            Text("Recording ${elapsedText(seconds)}", style = TsukaimaType.ui, color = colors.ink1, maxLines = 1)
+        }
         GhostButton("Cancel", onCancel, size = ButtonSize.Sm)
         SecondaryButton("Stop", onStop, size = ButtonSize.Sm, icon = IconName.Stop)
     }
