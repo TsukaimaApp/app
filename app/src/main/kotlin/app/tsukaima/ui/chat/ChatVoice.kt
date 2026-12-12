@@ -18,6 +18,7 @@ import app.tsukaima.domain.livevoice.LiveText
 import app.tsukaima.domain.livevoice.LiveTransport
 import app.tsukaima.domain.livevoice.LiveVoiceController
 import app.tsukaima.domain.voice.LiveInfo
+import app.tsukaima.domain.voice.PhoneVoiceOwner
 import app.tsukaima.domain.voice.VoiceController
 import app.tsukaima.domain.voice.VoiceMode
 import app.tsukaima.domain.voice.VoicePhase
@@ -52,6 +53,10 @@ sealed interface VoiceEngine {
  * (`ChatViewModel.sendText` as a voice turn; [send]'s `interrupted` is its barge-in flag), the live engine through
  * [sendLive] (`ChatViewModel.sendLive`) and stops the running turn with [interrupt]. Driven from the VM's
  * single-threaded [scope]; [now] is the live meter's clock (milliseconds, monotonic).
+ *
+ * The phone engine runs one controller per process ([phoneVoice]): opening it here closes another chat's phone voice,
+ * and another chat opening its own runs [onTakenOver] here (the VM's `closeVoice`, as leaving the screen does; null:
+ * [close]). The live engine claims nothing.
  */
 internal class ChatVoice(
     private val backend: ChatBackend,
@@ -62,6 +67,8 @@ internal class ChatVoice(
     private val sendLive: (prompt: String, context: String) -> Boolean = { _, _ -> false },
     private val interrupt: () -> Unit = {},
     private val now: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val phoneVoice: PhoneVoiceOwner = PhoneVoiceOwner.Process,
+    private val onTakenOver: (() -> Unit)? = null,
 ) {
     private var controller: VoiceController? = null
     private var live: LiveSession? = null
@@ -127,6 +134,8 @@ internal class ChatVoice(
         var info: LiveInfo? = null
         when (engine) {
             VoiceEngine.Chained -> {
+                // Before the controller exists: the old one's stop() resets the shared output's hook and speech.
+                phoneVoice.claim(this, onTakenOver ?: { close() })
                 val c = VoiceController(
                     backend.speechInput(), backend.speechOutput(), scope, chat, send, mode, onApprovalNeeded,
                 )
@@ -243,6 +252,7 @@ internal class ChatVoice(
         controller = null
         live = null
         c?.stop()
+        if (c != null) phoneVoice.release(this)
         mirror?.cancel()
         mirror = null
         state.update { it.copy(voice = null) }

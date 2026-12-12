@@ -205,6 +205,7 @@ class ChatViewModel(
         sendLive = ::sendLive,
         interrupt = ::interrupt,
         now = now,
+        onTakenOver = ::closeVoice, // another chat opened phone voice: close as ON_STOP does
     )
 
     /** The Mic tap's status call in flight ([openVoice]). */
