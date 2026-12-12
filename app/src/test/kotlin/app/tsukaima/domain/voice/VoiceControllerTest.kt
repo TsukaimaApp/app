@@ -711,6 +711,20 @@ class VoiceControllerTest {
         assertEquals(2, r.input.listenCount)
     }
 
+    @Test fun restartListeningWhileTranscribingKeepsTheRunSoTheUtteranceIsSent() = runTest {
+        val r = rig()
+        r.input.emit(SpeechEvent.Transcribing)
+        advanceUntilIdle()
+        r.controller.restartListening() // the voice language changed while the server transcribes
+        advanceUntilIdle()
+        assertTrue(r.input.active)
+        assertEquals(1, r.input.listenCount)
+        assertTrue(r.state.transcribing)
+        r.input.emit(SpeechEvent.Final("what time is it"))
+        advanceUntilIdle()
+        assertEquals(listOf("what time is it"), r.sent)
+    }
+
     @Test fun transcribingIsShownUntilTheFinal() = runTest {
         val r = rig()
         r.input.emit(SpeechEvent.Transcribing)

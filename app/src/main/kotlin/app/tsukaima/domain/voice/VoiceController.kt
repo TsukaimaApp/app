@@ -137,10 +137,12 @@ class VoiceController(
 
     /**
      * Ends the recogniser run in progress and listens again with a fresh one (the voice language changed: the next
-     * run picks it up). No-op when the mic is not open.
+     * run picks it up). No-op when the mic is not open, and while the run is transcribing: the utterance is already
+     * recorded and on its way to server recognition (which ignores the language anyway), so cancelling would throw
+     * it away; it is sent as heard, and the run after it starts with the new language.
      */
     fun restartListening() {
-        if (!started) return
+        if (!started || _state.value.transcribing) return
         val job = listenJob ?: return
         job.cancel()
         listenJob = null

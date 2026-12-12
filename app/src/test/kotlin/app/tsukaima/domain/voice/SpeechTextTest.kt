@@ -112,6 +112,24 @@ class SpeechTextTest {
         assertEquals(listOf("~~ not a fence.", "A."), SentenceChunker().feed("~~ not a fence. A. B"))
     }
 
+    @Test fun aSentenceThatStartsWithInlineTripleBackticksIsSpokenNotTakenForAFence() {
+        assertEquals("x is it.", SpeechText.plain("```x``` is it."))
+        assertEquals("Use:\nx is it.\nNext one.", SpeechText.plain("Use:\n```x``` is it.\nNext one."))
+        // A real fence still toggles, also after indentation and with an info string.
+        assertEquals("Run:\nDone.", SpeechText.plain("Run:\n  ```sh\nrm -rf x\n  ```\nDone."))
+    }
+
+    @Test fun plainAndTheChunkerShareOneFenceRule() {
+        val lines = listOf("```", "````kotlin", "~~~", "  ~~~~ sh", "```x``` is it.", "~~~x~~~", "``x``", "~~ y", "text")
+        for (line in lines) {
+            val chunks = SentenceChunker().feed("$line\nA. B")
+            val fenced = SpeechText.opensFence(line)
+            // A fence holds every boundary after it back, so the chunker emits nothing; any other line is a sentence.
+            assertEquals(line, fenced, chunks.isEmpty())
+            assertEquals(line, fenced, SpeechText.plain(line).isEmpty())
+        }
+    }
+
     @Test fun mathIsNotSpoken() =
         assertEquals(
             "The area is and the sum:\nDone.",

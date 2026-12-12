@@ -5,7 +5,6 @@ import app.tsukaima.domain.markdown.MarkdownTables
 
 /** Turns Hermes' markdown replies into what text-to-speech should say. */
 object SpeechText {
-    private val fence = Regex("^\\s*(```|~~~)")
     private val media = Regex("^\\s*MEDIA:")
 
     /**
@@ -46,7 +45,7 @@ object SpeechText {
         val unclosed = HashMap<String, IntRange>(2)
         for ((index, raw) in lines.withIndex()) {
             if (index <= mathEnd) continue
-            if (fence.containsMatchIn(raw)) {
+            if (opensFence(raw)) {
                 inFence = !inFence
                 continue
             }
@@ -83,6 +82,20 @@ object SpeechText {
             if (s.isNotEmpty()) out += s
         }
         return out.joinToString("\n")
+    }
+
+    /**
+     * Whether [line] opens or closes a fenced code block: after indentation, a run of 3+ backticks or tildes not
+     * followed by another such run on the same line (`` ```x``` is it. `` is inline code, not a fence). The one rule
+     * [plain] and [SentenceChunker] share, so a sentence the chunker emits as text is never silenced as a fence.
+     */
+    internal fun opensFence(line: String): Boolean {
+        val j = line.indexOfFirst { !it.isWhitespace() }
+        if (j < 0) return false
+        val mark = line[j].takeIf { it == '`' || it == '~' } ?: return false
+        var k = j
+        while (k < line.length && line[k] == mark) k++
+        return k - j >= 3 && line.indexOf(mark.toString().repeat(3), k) < 0
     }
 
     /** A trimmed line's display math: a whole one-line formula, or the opener of a block that [Opens.closer] ends. */
@@ -241,19 +254,10 @@ class SentenceChunker {
         return out
     }
 
-    /**
-     * Whether the line starting at [start] opens or closes a fence: after indentation, a run of 3+ backticks or
-     * tildes not followed by another such run on the same line (`` ```x``` `` is inline, not a fence).
-     */
+    /** Whether the line starting at [start] opens or closes a fence ([SpeechText.opensFence], the rule `plain` uses). */
     private fun togglesFence(text: String, start: Int): Boolean {
-        var j = start
-        while (j < text.length && text[j] != '\n' && text[j].isWhitespace()) j++
-        val mark = text.getOrNull(j)?.takeIf { it == '`' || it == '~' } ?: return false
-        var k = j
-        while (k < text.length && text[k] == mark) k++
-        if (k - j < 3) return false
-        val lineEnd = text.indexOf('\n', k).let { if (it < 0) text.length else it }
-        return text.substring(k, lineEnd).indexOf(mark.toString().repeat(3)) < 0
+        val lineEnd = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+        return SpeechText.opensFence(text.substring(start, lineEnd))
     }
 
     /**
