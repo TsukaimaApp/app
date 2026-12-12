@@ -160,6 +160,13 @@ internal class ShareModel(private val container: AppContainer, private val app: 
     /** Every copy made, as it is made (the copying runs on IO), so a cancelled share deletes them all. */
     private val copies: MutableList<SharedFile> = Collections.synchronizedList(mutableListOf())
 
+    /**
+     * The share was cancelled ([onCleared] ran). The blocking copy on IO outlives the cancelled scope, so a copy that
+     * finishes after [onCleared] took its snapshot deletes itself, and no further stream is copied.
+     */
+    @Volatile
+    private var cleared = false
+
     fun prepare(request: ShareRequest, fallbackMime: String?) {
         viewModelScope.launch {
             val skipped = mutableListOf<String>() // toasts, one per stream left out
@@ -189,6 +196,7 @@ internal class ShareModel(private val container: AppContainer, private val app: 
         fallbackMime: String?,
         skipped: MutableList<String>,
     ): SharedFile? {
+        if (cleared) return null
         val uri = raw.toUri()
         val authority = uri.authority
         if (uri.scheme != ContentResolver.SCHEME_CONTENT ||
@@ -207,6 +215,11 @@ internal class ShareModel(private val container: AppContainer, private val app: 
             val copied = container.sharedFiles.copy(info.name, info.mime ?: fallbackMime, info.size) { picked.open() }
             // Unreadable, or of unknown size and over the cap once read.
             if (copied == null) skipped += "Skipped ${info.name}" else copies += copied
+            // Checked after the add, so the copy is either in onCleared's snapshot or deleted here (or both).
+            if (copied != null && cleared) {
+                container.sharedFiles.delete(copied)
+                return null
+            }
             copied
         } catch (c: CancellationException) {
             throw c
@@ -233,6 +246,7 @@ internal class ShareModel(private val container: AppContainer, private val app: 
 
     override fun onCleared() {
         if (handedOff) return
+        cleared = true
         val made = synchronized(copies) { copies.toList() }
         container.appScope.launch(Dispatchers.IO) { made.forEach(container.sharedFiles::delete) }
     }

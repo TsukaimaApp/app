@@ -37,6 +37,12 @@ class WidgetUpdater(
     private val titles = LinkedHashMap<String, String>()
     private val approvals = LinkedHashSet<String>()
 
+    /**
+     * Guards [titles] and [approvals]: the two collectors run on different [scope] workers, and [closeApprovals] runs
+     * on whichever thread answered. Held only around the collections, never across `_state.update` or a render.
+     */
+    private val lock = Any()
+
     @OptIn(FlowPreview::class)
     fun start() {
         scope.launch { connection.collect { c -> _state.update { it.copy(connected = c == ConnectionState.Connected) } } }
@@ -44,8 +50,10 @@ class WidgetUpdater(
             events.collect { ev ->
                 when (ev.type) {
                     "session.title" -> (ev.payload["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.let { title ->
-                        if (titles.size >= KEPT) titles.remove(titles.keys.first())
-                        titles[ev.sessionId] = title
+                        synchronized(lock) {
+                            if (titles.size >= KEPT) titles.remove(titles.keys.first())
+                            titles[ev.sessionId] = title
+                        }
                     }
                     "request.cancel", "approval.cancelled" -> closeApprovals()
                 }
@@ -54,10 +62,14 @@ class WidgetUpdater(
         }
         scope.launch {
             requests.collect { req ->
-                if (req.method != "approval" || !approvals.add(req.id)) return@collect
+                if (req.method != "approval") return@collect
                 val session = (req.params["session_id"] as? JsonPrimitive)?.contentOrNull
                 val command = (req.params["command"] as? JsonPrimitive)?.contentOrNull
-                _state.update { WidgetState.onApproval(it, titles[session], command) }
+                val title = synchronized(lock) {
+                    if (!approvals.add(req.id)) return@collect
+                    titles[session]
+                }
+                _state.update { WidgetState.onApproval(it, title, command) }
             }
         }
         // Redrawn at most a few times a second: a streaming turn changes nothing the widget shows.
@@ -71,7 +83,7 @@ class WidgetUpdater(
 
     /** An approval was answered here or withdrawn by the server. */
     fun closeApprovals() {
-        approvals.clear()
+        synchronized(lock) { approvals.clear() }
         _state.update(WidgetState::onApprovalClosed)
     }
 
